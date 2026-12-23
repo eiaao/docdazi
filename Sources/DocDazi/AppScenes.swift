@@ -10,8 +10,7 @@ struct DocDaziApp: App {
         WindowGroup(Text(prefs.t("DocDazi")), id: "reader", for: DocumentTarget.self) { $target in
             WorkbenchScene(target: target)
         } defaultValue: {
-            let last = UserDefaults.standard.string(forKey: "lastWorkspace").map { URL(fileURLWithPath: $0, isDirectory: true) }
-            return DocumentTarget(workspace: last.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil })
+            DocumentTarget(workspace: DocumentTarget.lastFolder)
         }
         .defaultSize(width: 1180, height: 820)
         .windowStyle(.hiddenTitleBar)
@@ -293,6 +292,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated { DocumentRouter.shared.confirmQuit() } ? .terminateNow : .terminateCancel
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if hasVisibleWindows { return true }
+        return !MainActor.assumeIsolated { DocumentRouter.shared.reopen() }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) {

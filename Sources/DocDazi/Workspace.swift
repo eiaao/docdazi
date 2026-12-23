@@ -10,6 +10,12 @@ struct DocumentTarget: Codable, Hashable {
     /// Bring back the tabs the folder had when it was last left. Off for New Window, which only
     /// shares the folder of the window it came from.
     var reopensFolderTabs = true
+
+    /// The working folder used last, when it still exists.
+    static var lastFolder: URL? {
+        UserDefaults.standard.string(forKey: "lastWorkspace").map { URL(fileURLWithPath: $0, isDirectory: true) }
+            .flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+    }
 }
 
 /// Secondary windows (Settings, About). SwiftUI opens them, but leaves them behind the
@@ -215,7 +221,7 @@ final class Workbench: ObservableObject {
         let adopted = DocumentRouter.shared.takeAdoption()
         let first = adopted ?? ReaderStore()
         // Only the first window greets with the welcome page; later ones start empty.
-        if adopted == nil, !DocumentRouter.shared.workbenches.isEmpty, target.url == nil { first.makeBlank() }
+        if adopted == nil, DocumentRouter.shared.hadWindow, target.url == nil { first.makeBlank() }
         let pane = Pane(first)
         panes = [pane]
         focusedPaneID = pane.id
@@ -505,6 +511,8 @@ final class Workbench: ObservableObject {
 final class DocumentRouter {
     static let shared = DocumentRouter()
     var openWindow: ((DocumentTarget) -> Void)?
+    /// A window has been open since the app started, even if it is closed by now.
+    private(set) var hadWindow = false
     private let benches = NSHashTable<Workbench>.weakObjects()
     private var pending: [URL] = []
 
@@ -550,6 +558,7 @@ final class DocumentRouter {
 
     func register(_ bench: Workbench) {
         benches.add(bench)
+        hadWindow = true
         sessionWatchers.append(bench.objectWillChange.sink { _ in Task { @MainActor in Session.scheduleSave() } })
         flush()
     }
@@ -557,6 +566,14 @@ final class DocumentRouter {
     private var sessionWatchers: [AnyCancellable] = []
 
     func unregister(_ bench: Workbench) { benches.remove(bench) }
+
+    /// The Dock icon was clicked and no window shows. SwiftUI opens none by itself once the last one
+    /// is closed, so a blank page opens here. False when macOS has a minimized window to bring back.
+    func reopen() -> Bool {
+        guard workbenches.isEmpty, let openWindow else { return false }
+        openWindow(DocumentTarget(workspace: DocumentTarget.lastFolder, reopensFolderTabs: false))
+        return true
+    }
 
     func enqueue(_ urls: [URL]) {
         pending += urls
