@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Document windows: dialogs and event listening; everything else goes through Rust commands",
+  "windows": ["doc-*"],
+  "permissions": [
+    "core:default",
+    "dialog:default"
+  ]
+}
