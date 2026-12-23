@@ -63,6 +63,9 @@ final class HoverTipTests: XCTestCase {
                 XCTAssertGreaterThan(anchor.bounds.width, 15, anchor.text)
                 let event = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
                                                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+                // Away from the edges of the screen, where a tip is moved aside to stay on it.
+                let area = try XCTUnwrap(window.screen ?? NSScreen.main).visibleFrame
+                window.setFrameOrigin(NSPoint(x: window.frame.minX + area.midX - window.convertToScreen(anchor.convert(anchor.bounds, to: nil)).midX, y: 200))
                 anchor.mouseEntered(with: event)
                 if HoverTip.shared.panel == nil { try await Task.sleep(for: .seconds(HoverTip.delay + 0.2)) }
                 let panel = try XCTUnwrap(HoverTip.shared.panel, anchor.text)

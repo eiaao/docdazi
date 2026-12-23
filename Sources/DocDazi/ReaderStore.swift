@@ -74,6 +74,8 @@ final class ReaderStore: ObservableObject {
     var gitStale = false
     /// How long typing has to pause before the text is compared again.
     var lineChangesDelay: TimeInterval = 1
+    /// How long after typing the text is rendered; nil goes by the mode.
+    var renderDelay: TimeInterval?
     private var lineChangesWork: DispatchWorkItem?
     private var showsLineChanges: Bool
     private var localKind: DocumentKind = .text
@@ -788,7 +790,7 @@ final class ReaderStore: ObservableObject {
         renderWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.renderNow() }
         renderWork = work
-        let delay: Double = mode == .read ? 0.05 : (mode == .split ? 0.18 : 0.35)
+        let delay = renderDelay ?? (mode == .read ? 0.05 : (mode == .split ? 0.18 : 0.35))
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
         scheduleAutosave()
     }

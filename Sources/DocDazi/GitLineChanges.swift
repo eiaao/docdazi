@@ -230,6 +230,9 @@ enum GitLines {
         task.standardOutput = output
         task.standardError = errors
         task.standardInput = input == nil ? FileHandle.nullDevice : stdin
+        // waitUntilExit notices the end up to 65 ms late on a background thread; the handler is told at once.
+        let exited = DispatchSemaphore(value: 0)
+        task.terminationHandler = { _ in exited.signal() }
         do { try task.run() } catch {
             NSLog("DocDazi: %@", error.localizedDescription)
             return (-1, Data(), error.localizedDescription)
@@ -248,7 +251,7 @@ enum GitLines {
         DispatchQueue.global(qos: .utility).async(group: writing) { errorData = errors.fileHandleForReading.readDataToEndOfFile() }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         writing.wait()
-        task.waitUntilExit()
+        exited.wait()
         return (task.terminationStatus, data, String(decoding: errorData, as: UTF8.self))
     }
 }

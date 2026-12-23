@@ -5,6 +5,7 @@ import AppKit
 struct DocDaziApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var prefs = AppPreferences.shared
+    @ObservedObject private var router = DocumentRouter.shared
 
     var body: some Scene {
         WindowGroup(Text(prefs.t("DocDazi")), id: "reader", for: DocumentTarget.self) { $target in
@@ -16,8 +17,9 @@ struct DocDaziApp: App {
         .windowStyle(.hiddenTitleBar)
         // Opening a file from Finder needs a scene that accepts the event, or a cold launch shows no
         // window at all. The windows themselves take the event (below), so a running app does not
-        // spawn a window per file; DocumentRouter then puts the file in a tab.
-        .handlesExternalEvents(matching: ["*"])
+        // spawn a window per file; DocumentRouter then puts the file in a tab. After the first window the
+        // router opens them all: one that SwiftUI makes for an event does not take the files that follow.
+        .handlesExternalEvents(matching: router.hadWindow ? [] : ["*"])
         .commands { AppCommands(prefs: prefs) }
 
         Window(Text(prefs.t("Acerca de DocDazi")), id: "about") {

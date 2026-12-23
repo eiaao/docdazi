@@ -463,7 +463,8 @@ final class MoreFileTypesTests: XCTestCase {
         store.resetZoom()
         window.contentView!.layoutSubtreeIfNeeded()
         XCTAssertEqual(picture.magnification, min(768.0 / 2000, 368.0 / 1000), accuracy: 0.001)
-        settle()
+        let deadline = Date().addingTimeInterval(5)
+        while store.viewerController.status.isEmpty, Date() < deadline { settle() }
         XCTAssertTrue(store.viewerController.status.hasPrefix("2000 × 1000"), store.viewerController.status)
     }
 

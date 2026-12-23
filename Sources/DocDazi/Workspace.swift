@@ -508,11 +508,13 @@ final class Workbench: ObservableObject {
 /// Routes documents to windows: focuses a tab that already shows the file, reuses an empty tab,
 /// or adds a tab to the frontmost window.
 @MainActor
-final class DocumentRouter {
+final class DocumentRouter: ObservableObject {
     static let shared = DocumentRouter()
     var openWindow: ((DocumentTarget) -> Void)?
     /// A window has been open since the app started, even if it is closed by now.
-    private(set) var hadWindow = false
+    @Published private(set) var hadWindow = false
+    /// A window was asked for and is not there yet.
+    private var openingWindow = false
     private let benches = NSHashTable<Workbench>.weakObjects()
     private var pending: [URL] = []
 
@@ -558,7 +560,8 @@ final class DocumentRouter {
 
     func register(_ bench: Workbench) {
         benches.add(bench)
-        hadWindow = true
+        openingWindow = false
+        if !hadWindow { hadWindow = true }
         sessionWatchers.append(bench.objectWillChange.sink { _ in Task { @MainActor in Session.scheduleSave() } })
         flush()
     }
@@ -570,9 +573,15 @@ final class DocumentRouter {
     /// The Dock icon was clicked and no window shows. SwiftUI opens none by itself once the last one
     /// is closed, so a blank page opens here. False when macOS has a minimized window to bring back.
     func reopen() -> Bool {
-        guard workbenches.isEmpty, let openWindow else { return false }
-        openWindow(DocumentTarget(workspace: DocumentTarget.lastFolder, reopensFolderTabs: false))
+        guard workbenches.isEmpty, openWindow != nil else { return false }
+        openOnlyWindow(DocumentTarget(workspace: DocumentTarget.lastFolder, reopensFolderTabs: false))
         return true
+    }
+
+    private func openOnlyWindow(_ target: DocumentTarget) {
+        guard !openingWindow, let openWindow else { return }
+        openingWindow = true
+        openWindow(target)
     }
 
     func enqueue(_ urls: [URL]) {
@@ -581,7 +590,12 @@ final class DocumentRouter {
     }
 
     private func flush() {
-        guard !pending.isEmpty, keyBench != nil else { return }
+        guard !pending.isEmpty else { return }
+        guard keyBench != nil else {
+            // At launch the first window is on its way; later on there may be none left.
+            if hadWindow { openOnlyWindow(DocumentTarget(workspace: DocumentTarget.lastFolder)) }
+            return
+        }
         let urls = pending
         pending = []
         for url in urls { open(url) }
