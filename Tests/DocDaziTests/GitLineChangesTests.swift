@@ -61,15 +61,22 @@ final class GitLineDiffTests: XCTestCase {
         for index in stride(from: 7, to: 100_000, by: 33) { current[index] += " changed" }
         let old = base.joined(separator: "\n") + "\n", new = current.joined(separator: "\n") + "\n"
         let expected = stride(from: 7, to: 100_000, by: 33).map { LineChange(kind: .modified, lines: $0..<($0 + 1)) }
-        // Other work on the machine only ever adds time, so the quickest run is the cost of the comparison.
-        var quickest = TimeInterval.infinity
-        for _ in 0..<3 {
-            let start = Date()
-            let changes = compare(old, new)
-            quickest = min(quickest, Date().timeIntervalSince(start))
-            XCTAssertEqual(changes, expected)
+        let comparison = quickest { XCTAssertEqual(compare(old, new), expected) }
+
+        // Most of the time is git's own, however fast the machine is.
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for (name, text) in [("old", old), ("new", new)] { try text.write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        let git = try quickest {
+            let task = Process(), ended = DispatchSemaphore(value: 0)
+            task.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            task.arguments = ["-C", folder.path, "diff", "--no-index", "-U0", "--ignore-space-at-eol", "--ignore-blank-lines", "--output=out", "old", "new"]
+            task.terminationHandler = { _ in ended.signal() }
+            try task.run()
+            ended.wait()
+            XCTAssertEqual(task.terminationStatus, 1)
         }
-        XCTAssertLessThan(quickest, 0.1)
+        XCTAssertLessThan(comparison, 3 * git, "git alone takes \(git)")
     }
 
     /// The user's environment and global configuration cannot change what is compared or start other programs.

@@ -196,10 +196,14 @@ final class MoreFileTypesTests: XCTestCase {
         // The Chinese comes late in a long file.
         let late = Data(String(repeating: "log line ok\n", count: 20_000).utf8) + "错误：文件不存在\n".data(using: Self.gbk)!
         XCTAssertEqual(FileTypes.decode(late)?.encoding, .gbk)
-        let long = String(repeating: "这是一份没有换行的说明文档，", count: 20_000)
-        let start = Date()
-        XCTAssertEqual(FileTypes.decode(try XCTUnwrap(("a" + long).data(using: Self.gbk)))?.text, "a" + long)
-        XCTAssertLessThan(Date().timeIntervalSince(start), 0.5)
+        // The system's detector is slow, so it is given a part of a long text, never all of it.
+        let long = "a" + String(repeating: "这是一份没有换行的说明文档，", count: 20_000)
+        let data = try XCTUnwrap(long.data(using: Self.gbk))
+        let decoding = quickest(of: 3) { XCTAssertEqual(FileTypes.decode(data)?.text, long) }
+        let detectingAll = quickest(of: 3) {
+            XCTAssertNotEqual(NSString.stringEncoding(for: data, encodingOptions: [.likelyLanguageKey: "zh-Hans"], convertedString: nil, usedLossyConversion: nil), 0)
+        }
+        XCTAssertLessThan(decoding, detectingAll / 2, "the detector takes \(detectingAll) for all of it")
     }
 
     func testACharacterOutsideGBKAsksHowToSaveIt() throws {
