@@ -845,6 +845,7 @@ final class ReaderStore: ObservableObject {
         let ext = kind.isMarkdown ? "md" : (original?.pathExtension.isEmpty == false ? original!.pathExtension : "txt")
         panel.allowedContentTypes = [UTType(filenameExtension: ext) ?? .plainText]
         panel.nameFieldStringValue = (fileURL.map { $0.deletingPathExtension().lastPathComponent } ?? (remoteURL != nil ? title : suggestedName)) + "." + ext
+        if fileURL == nil, let folder = workbench?.workspace { panel.directoryURL = folder }
         guard panel.runModal() == .OK, let url = panel.url else { return false }
         guard write(to: url) else { return false }
         // The file may be new to the working folder, and the tree only lists what a scan found.

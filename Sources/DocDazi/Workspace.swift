@@ -244,6 +244,11 @@ final class Workbench: ObservableObject {
     var allStores: [ReaderStore] { panes.flatMap(\.tabs) }
     func pane(of store: ReaderStore) -> Pane? { panes.first { $0.tabs.contains { $0 === store } } }
 
+    /// Starts a note in the current tab when it is free, or in a new one.
+    func newNote() {
+        (focusedStore.canReuseForNewDocument ? focusedStore : newTab()).newNote()
+    }
+
     func attach(_ window: NSWindow) {
         guard self.window !== window else { return }
         self.window = window

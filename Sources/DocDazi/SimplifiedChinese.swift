@@ -177,7 +177,6 @@ extension ReaderLanguage {
         "Enlace web…": "网页链接…",
         "Carpeta de trabajo…": "工作文件夹…",
         "Abrir desde un archivo, un enlace o una carpeta": "打开文件、链接或文件夹",
-        "Más formas de abrir": "更多打开方式",
         "Abrir en Terminal": "在终端中打开",
         "Ejecutar": "运行",
         "¿Ejecutar %@?": "要运行“%@”吗？",

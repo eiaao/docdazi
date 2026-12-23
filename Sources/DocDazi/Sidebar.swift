@@ -46,6 +46,8 @@ struct Sidebar: View {
     @Environment(\.openWindow) private var openSettingsWindow
     @AppStorage("recentExpanded") private var recentExpanded = false
     @FocusState private var focusedAction: String?
+    /// The control reached with the keyboard. A new window focuses its first control by itself, which would look selected.
+    @State private var keyboardAction: String?
     @Environment(\.colorScheme) private var colorScheme
 
     private var palette: SidebarPalette { SidebarPalette(scheme: colorScheme) }
@@ -61,41 +63,18 @@ struct Sidebar: View {
                     Color.clear.frame(width: 0, height: 0)
                 }
                 Spacer(minLength: 2)
-                headerAction("Abrir documento", symbol: "folder", keys: "⌘O", action: store.openPanel)
-                Menu {
-                    Button { store.openPanel() } label: {
-                        Label(store.t("Archivo de este Mac…"), systemImage: "doc")
-                    }
-                    Button { store.promptForLink() } label: {
-                        Label(store.t("Enlace web…"), systemImage: "globe")
-                    }
-                    Divider()
-                    Button { store.openWorkspacePanel() } label: {
-                        Label(store.t("Carpeta de trabajo…"), systemImage: "folder")
-                    }
-                    if !prefs.recentFolders.isEmpty {
-                        Menu {
-                            RecentFolderItems(prefs: prefs, bench: bench)
-                        } label: {
-                            Label(store.t("Carpetas recientes"), systemImage: "clock")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                        .frame(width: 18, height: 26).contentShape(Rectangle())
+                Button(action: bench.newNote) {
+                    Image(systemName: "square.and.pencil")
+                        .foregroundStyle(keyboardAction == "Nueva nota" ? store.accentColor : palette.text)
+                        .frame(width: 26, height: 26).contentShape(Rectangle())
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .focused($focusedAction, equals: "Más formas de abrir")
-                .tint(focusedAction == "Más formas de abrir" ? store.accentColor : palette.text)
-                .fixedSize()
-                .tip(store.t("Abrir desde un archivo, un enlace o una carpeta"))
-                .accessibilityLabel(store.t("Más formas de abrir"))
-                headerAction("Nueva nota", symbol: "square.and.pencil", keys: "⌘N", action: store.newNote)
-                headerAction("Pegar", symbol: "doc.on.clipboard", keys: "⇧⌘V", action: store.presentPasteEditor)
-                headerAction("Ajustes", symbol: "gearshape", keys: "⌘,") { AppWindows.showSettings(openSettingsWindow) }
+                .focused($focusedAction, equals: "Nueva nota")
+                .buttonStyle(SidebarRowStyle(palette: palette))
+                .tip(store.t("Nueva nota") + " · ⌘N").accessibilityLabel(store.t("Nueva nota"))
+                openMenu.padding(.leading, 4)
             }
             .focusEffectDisabled()
+            .onChange(of: focusedAction) { _, action in keyboardAction = NSApp.currentEvent?.type == .keyDown ? action : nil }
             .font(.system(size: 13))
             .padding(.horizontal, 10).padding(.top, 6)
 
@@ -113,6 +92,7 @@ struct Sidebar: View {
                     recentSection(maxHeight: listHeight)
                 }
             }
+            bottomBar
         }
         .foregroundStyle(palette.text)
     }
@@ -169,16 +149,56 @@ struct Sidebar: View {
         .overlay(alignment: .top) { Rectangle().fill(palette.rail).frame(height: 1) }
     }
 
-    private func headerAction(_ key: String, symbol: String, keys: String, action: @escaping () -> Void) -> some View {
-        let title = store.t(key)
-        return Button(action: action) {
-            Image(systemName: symbol)
-                .foregroundStyle(focusedAction == key ? store.accentColor : palette.text)
-                .frame(width: 26, height: 26).contentShape(Rectangle())
+    /// Everything that can be opened, in one place. The word says what the icon alone would not.
+    private var openMenu: some View {
+        Menu {
+            Button { store.openPanel() } label: {
+                Label(store.t("Archivo de este Mac…"), systemImage: "doc")
+            }
+            Button { store.openWorkspacePanel() } label: {
+                Label(store.t("Carpeta de trabajo…"), systemImage: "folder")
+            }
+            Button { store.promptForLink() } label: {
+                Label(store.t("Enlace web…"), systemImage: "globe")
+            }
+            if !prefs.recentFolders.isEmpty {
+                Divider()
+                Menu {
+                    RecentFolderItems(prefs: prefs, bench: bench)
+                } label: {
+                    Label(store.t("Carpetas recientes"), systemImage: "clock")
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(store.t("Abrir")).font(.system(size: 12, weight: .medium))
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+            }
+            .foregroundStyle(keyboardAction == "Abrir" ? store.accentColor : palette.text)
+            .padding(.horizontal, 8).frame(height: 24)
+            .sidebarCard(palette, radius: 7)
+            .contentShape(Rectangle())
         }
-        .focused($focusedAction, equals: key)
-        .buttonStyle(SidebarRowStyle(palette: palette))
-        .tip("\(title) · \(keys)").accessibilityLabel(title)
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .focused($focusedAction, equals: "Abrir")
+        .fixedSize()
+        .tip(store.t("Abrir desde un archivo, un enlace o una carpeta"))
+        .accessibilityLabel(store.t("Abrir"))
+    }
+
+    /// Settings belong to the whole app, so they sit apart, level with the footer of the document.
+    private var bottomBar: some View {
+        HStack(spacing: 0) {
+            Button { AppWindows.showSettings(openSettingsWindow) } label: {
+                Label(store.t("Ajustes"), systemImage: "gearshape").font(.system(size: 11.5))
+                    .padding(.horizontal, 8).frame(height: 24).contentShape(Rectangle())
+            }
+            .buttonStyle(SidebarRowStyle(palette: palette))
+            .tip(store.t("Ajustes") + " · ⌘,")
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 6).frame(height: 30)
+        .overlay(alignment: .top) { Rectangle().fill(palette.rail).frame(height: 1) }
     }
 }
 

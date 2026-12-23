@@ -203,7 +203,6 @@ enum ReaderLanguage {
         "Enlace web…": "Web Link…",
         "Carpeta de trabajo…": "Working Folder…",
         "Abrir desde un archivo, un enlace o una carpeta": "Open from a file, a link or a folder",
-        "Más formas de abrir": "More ways to open",
         "Abrir en Terminal": "Open in Terminal",
         "Ejecutar": "Run",
         "¿Ejecutar %@?": "Run %@?",

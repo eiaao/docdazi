@@ -116,8 +116,7 @@ struct AppCommands: Commands {
             Button(t("Nueva ventana")) { openWindow(value: DocumentTarget(workspace: bench?.workspace, reopensFolderTabs: false)) }.keyboardShortcut("n", modifiers: [.command, .shift])
             Button(t("Nueva nota")) {
                 guard let bench = bench ?? DocumentRouter.shared.keyBench else { return }
-                let target = bench.focusedStore.canReuseForNewDocument ? bench.focusedStore : bench.newTab()
-                target.newNote()
+                bench.newNote()
                 bench.window?.makeKeyAndOrderFront(nil)
             }.keyboardShortcut("n")
             Button(t("Abrir Markdown…")) { (store ?? DocumentRouter.shared.keyStore)?.openPanel() }.keyboardShortcut("o")
