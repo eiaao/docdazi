@@ -508,11 +508,13 @@ final class Workbench: ObservableObject {
 /// Routes documents to windows: focuses a tab that already shows the file, reuses an empty tab,
 /// or adds a tab to the frontmost window.
 @MainActor
-final class DocumentRouter: ObservableObject {
+final class DocumentRouter {
     static let shared = DocumentRouter()
     var openWindow: ((DocumentTarget) -> Void)?
     /// A window has been open since the app started, even if it is closed by now.
-    @Published private(set) var hadWindow = false
+    private(set) var hadWindow = false
+    /// How long a file that starts the app waits for the first window.
+    static let launchWait: TimeInterval = 1
     /// A window was asked for and is not there yet.
     private var openingWindow = false
     private let benches = NSHashTable<Workbench>.weakObjects()
@@ -561,7 +563,7 @@ final class DocumentRouter: ObservableObject {
     func register(_ bench: Workbench) {
         benches.add(bench)
         openingWindow = false
-        if !hadWindow { hadWindow = true }
+        hadWindow = true
         sessionWatchers.append(bench.objectWillChange.sink { _ in Task { @MainActor in Session.scheduleSave() } })
         flush()
     }
@@ -578,6 +580,11 @@ final class DocumentRouter: ObservableObject {
         return true
     }
 
+    private func openWindowForPending() {
+        guard !pending.isEmpty, workbenches.isEmpty else { return }
+        openOnlyWindow(DocumentTarget(workspace: DocumentTarget.lastFolder))
+    }
+
     private func openOnlyWindow(_ target: DocumentTarget) {
         guard !openingWindow, let openWindow else { return }
         openingWindow = true
@@ -592,8 +599,9 @@ final class DocumentRouter: ObservableObject {
     private func flush() {
         guard !pending.isEmpty else { return }
         guard keyBench != nil else {
-            // At launch the first window is on its way; later on there may be none left.
-            if hadWindow { openOnlyWindow(DocumentTarget(workspace: DocumentTarget.lastFolder)) }
+            // At launch the first window is on its way, though some systems open none when a file starts the app.
+            if hadWindow { openWindowForPending() }
+            else { DispatchQueue.main.asyncAfter(deadline: .now() + Self.launchWait) { [weak self] in self?.openWindowForPending() } }
             return
         }
         let urls = pending
