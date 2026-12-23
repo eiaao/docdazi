@@ -43,12 +43,29 @@ test.describe('2.2 sidebar', () => {
     await dragBy(page, page.locator('#sidebar-divider'), -340);
     await expect.poll(width).toBe(172);
     // Every button is still there at the narrowest.
-    for (const id of ['open-button', 'open-more', 'new-button', 'paste-button', 'sidebar-settings']) {
+    for (const id of ['new-button', 'open-more', 'sidebar-settings']) {
       const box = await page.locator(`#${id}`).boundingBox();
       expect(box.x + box.width).toBeLessThanOrEqual(172);
     }
     await page.locator('#sidebar-divider').dblclick({ position: { x: 5, y: 300 } });
     await expect.poll(width).toBe(262);
+    expect(app.errors).toEqual([]);
+  });
+
+  test('a new note and one named Open menu at the top, Settings at the bottom', async ({ app, page }) => {
+    await expect(page.locator('.sidebar-head button:visible')).toHaveCount(2);
+    await expect(page.locator('#open-more')).toHaveText('Open');
+    const [sidebar, settings] = [await page.locator('#sidebar').boundingBox(), await page.locator('#sidebar-settings').boundingBox()];
+    expect(sidebar.y + sidebar.height - settings.y - settings.height).toBeLessThan(8);
+    await page.locator('#sidebar-settings').click();
+    await expect(page.locator('#settings')).toBeVisible();
+    await page.keyboard.press('Escape');
+    // The note leaves the document in front open.
+    await app.open('/docs/mine.md', '# Mine');
+    const tabs = page.locator('.p-tabs .tab');
+    const before = await tabs.count();
+    await page.locator('#new-button').click();
+    await expect(tabs).toHaveCount(before + 1);
     expect(app.errors).toEqual([]);
   });
 

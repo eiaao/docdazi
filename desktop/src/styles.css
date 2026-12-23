@@ -92,7 +92,12 @@ html { overflow: hidden; }
 }
 .sidebar-head { display: flex; align-items: center; padding: 10px 10px 0; flex: none; }
 .sidebar-head .icon-button { width: 26px; height: 26px; color: var(--sidebar-text); }
-.sidebar-head #open-more { width: 18px; }
+.sidebar-head .text-button { display: flex; align-items: center; gap: 4px; height: 24px; margin-left: 4px; padding: 0 8px; flex: none; border: 1px solid var(--card-border); border-radius: 7px; background: var(--card); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.sidebar-head .text-button:hover { background: var(--hover); }
+/* Level with the status bar of the document. */
+.sidebar-foot { display: flex; align-items: center; height: 30px; padding: 0 6px; flex: none; border-top: 1px solid var(--hairline); }
+.sidebar-foot button { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 7px; font-size: 11.5px; }
+.sidebar-foot button:hover { background: var(--hover); }
 .brand-mark { width: 24px; height: 24px; flex: none; }
 .brand-name { margin-left: 6px; font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; }
 @container (max-width: 225px) { .brand-name { display: none; } }

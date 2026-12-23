@@ -14,16 +14,12 @@
   const folders = $derived(wb.recent.folders);
 </script>
 
-{#snippet action(id, icon, label, keys, run)}
-  <button {id} class="icon-button" data-tip="{label} · {keys}" aria-label={label} onclick={run}><Icon name={icon} /></button>
-{/snippet}
-
 <aside id="sidebar">
   <div class="sidebar-head">
     <img class="brand-mark" src={mark} alt=""><span class="brand-name">{t('DocDazi')}</span>
     <span class="spacer"></span>
-    {@render action('open-button', 'folder', t('Abrir documento'), 'Ctrl+O', actions.openDialog)}
-    <PopMenu id="open-more" icon="down" size={11} label={t('Más formas de abrir')}>
+    <button id="new-button" class="icon-button" data-tip="{t('Nueva nota')} · Ctrl+N" aria-label={t('Nueva nota')} onclick={actions.newNote}><Icon name="note" /></button>
+    <PopMenu id="open-more" icon="down" size={10} text={t('Abrir')} label={t('Abrir desde un archivo, un enlace o una carpeta')}>
       <button role="menuitem" onclick={actions.openDialog}><span>{t('Archivo de este equipo…')}</span><kbd>Ctrl+O</kbd></button>
       <button role="menuitem" onclick={actions.openFolder}><span>{t('Carpeta de trabajo…')}</span><kbd>Ctrl+Shift+O</kbd></button>
       <button role="menuitem" onclick={actions.openLink}><span>{t('Abrir enlace…')}</span><kbd>Ctrl+L</kbd></button>
@@ -40,13 +36,13 @@
         <button role="menuitem" onclick={() => wb.act(wb.invoke('clear_recent_folders'))}><span>{t('Vaciar la lista de carpetas recientes')}</span></button>
       {/if}
     </PopMenu>
-    {@render action('new-button', 'note', t('Nueva nota'), 'Ctrl+N', actions.newNote)}
-    {@render action('paste-button', 'clipboard', t('Pegar'), 'Ctrl+Shift+V', actions.openPaste)}
-    {@render action('sidebar-settings', 'gear', t('Ajustes'), 'Ctrl+,', actions.openSettings)}
   </div>
   <!-- One per folder: the search and the open folders belong to it. -->
   {#key wb.folder}<WorkspaceTree openFolder={actions.openFolder} />{/key}
   <Favorites />
   <Mentions />
   <Recent />
+  <div class="sidebar-foot">
+    <button id="sidebar-settings" data-tip="{t('Ajustes')} · Ctrl+," onclick={actions.openSettings}><Icon name="gear" size={14} />{t('Ajustes')}</button>
+  </div>
 </aside>

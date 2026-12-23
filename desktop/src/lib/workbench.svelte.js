@@ -594,7 +594,9 @@ export class Workbench {
     // There is no text yet.
     if (tab.doc.link && tab.doc.page !== 'ready') return false;
     const extension = saveExtension(tab.doc);
-    const path = await this.platform.saveDialog(suggestedName(tab.doc) + (extension && `.${extension}`), extension);
+    const name = suggestedName(tab.doc) + (extension && `.${extension}`);
+    // What is not a file yet goes to the working folder, unless another place is chosen.
+    const path = await this.platform.saveDialog(!tab.doc.path && this.workspace ? linkedPath(`${this.workspace}/.`, name) : name, extension);
     if (!path) return false;
     if ((await tab.doc.saveAs(path)) !== 'saved') return false;
     tab.fitMode();

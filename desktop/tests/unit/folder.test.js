@@ -222,6 +222,15 @@ describe('2.8 the same questions before a switch as before a quit', () => {
     expect(workbench.recent.folders).toEqual(['/p/alpha']);
   });
 
+  it('the first save of a note is offered in the working folder, and a file stays where it is', async () => {
+    const { platform, workbench } = await inAlpha('one');
+    platform.saveDialog = vi.fn(async () => null);
+    await workbench.saveAs();
+    workbench.newNote().doc.edited('# Plan');
+    await workbench.saveAs();
+    expect(platform.saveDialog.mock.calls.map(([name]) => name)).toEqual(['one.md', '/p/alpha/Plan.md']);
+  });
+
   it('"Don’t save" on every draft goes through and leaves no recovery record', async () => {
     const { platform, workbench } = await inAlpha();
     const draft = workbench.newNote();
