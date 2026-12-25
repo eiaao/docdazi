@@ -299,8 +299,7 @@ final class ReaderStore: ObservableObject {
     func preserveUnsavedWork() {
         guard isDirty else { return }
         if fileURL != nil { _ = save(); return }
-        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("DocDazi/Recovered", isDirectory: true)
+        let folder = AppData.folder.appendingPathComponent("Recovered", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
         let url = folder.appendingPathComponent("\(suggestedName) \(stamp).md")

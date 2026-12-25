@@ -13,10 +13,7 @@ enum History {
     private static let keep = 50
     private static let spacing: TimeInterval = 180
 
-    private static var root: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("DocDazi/History", isDirectory: true)
-    }
+    private static var root: URL { AppData.folder.appendingPathComponent("History", isDirectory: true) }
 
     static func folder(for file: URL) -> URL {
         let digest = SHA256.hash(data: Data(file.standardizedFileURL.path.utf8)).prefix(10).map { String(format: "%02x", $0) }.joined()
