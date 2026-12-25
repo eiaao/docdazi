@@ -224,6 +224,8 @@ macOS、Windows 和 Linux 的安装包由 `.github/workflows/desktop.yml` 从同
 
 重复运行会用新草稿替换旧草稿，在网页上改过的说明不保留，要改就改 `.github/release-notes.md`。已公开的版本不会被改动，要重新发布就提高版本号。直接推送 `v*` 标签也会构建，标签必须与版本号一致。
 
+macOS 任务若显示 “not acquired by Runner”，是 GitHub 当时没有空闲的 macOS 机器，与代码无关，点 Re-run failed jobs 即可，用的仍是同一个提交。
+
 Linux 包只经过自动测试和构建，没有在实际桌面上测试过。
 
 ### 自动更新的签名
