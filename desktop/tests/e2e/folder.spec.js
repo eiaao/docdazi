@@ -88,6 +88,50 @@ test.describe('2.2 sidebar', () => {
   });
 });
 
+test('folders open in a new window from the Open menu, the tree and the recent folders; this window stays as it is', async ({ app, page }) => {
+  await openFolder(app, page, { '/r/old/o.md': 'o' }, '/r/old');
+  await openFolder(app, page, { '/ws/sub/a.md': 'a', '/ws/one.md': '1', '/other/b.md': 'b' });
+  await app.open('/ws/one.md');
+  await page.evaluate(() => {
+    const { platform } = window.docdazi;
+    window.opened = [];
+    platform.core.openWindow = ({ session }) => window.opened.push(session.workspace);
+    window.picked = null;
+    platform.folderDialog = async () => window.picked;
+  });
+  const opened = () => page.evaluate(() => window.opened);
+  const pick = async (path) => {
+    await page.evaluate((folder) => { window.picked = folder; }, path);
+    await page.locator('#open-more').click();
+    await page.getByRole('menuitem', { name: 'Open Folder in New Window…' }).click();
+  };
+  const inNewWindow = page.locator('#context-menu').getByRole('menuitem', { name: 'Open in New Window' });
+
+  await pick(null);
+  await pick('/other');
+  await expect.poll(opened).toEqual(['/other']);
+  await tree(page).filter({ hasText: 'sub' }).click({ button: 'right' });
+  await inNewWindow.click();
+  await expect.poll(opened).toEqual(['/other', '/ws/sub']);
+  await page.locator('#open-more').click();
+  await page.locator('#open-more-menu .recent-folder', { hasText: 'old' }).click({ button: 'right' });
+  await expect(page.locator('#open-more-menu')).toBeHidden();
+  await inNewWindow.click();
+  await expect.poll(opened).toEqual(['/other', '/ws/sub', '/r/old']);
+  await expect(tree(page)).toHaveText(['sub', 'a', 'one']);
+  await expect(page.locator('.p-doc-title')).toHaveText('one');
+
+  await page.keyboard.press(`${mod}+t`);
+  const recent = page.locator('.p-empty .empty-folder', { hasText: 'old' });
+  await recent.click({ button: 'right' });
+  await inNewWindow.click();
+  await expect.poll(opened).toEqual(['/other', '/ws/sub', '/r/old', '/r/old']);
+  await recent.click({ button: 'right' });
+  await page.locator('#context-menu').getByRole('menuitem', { name: 'Remove from List' }).click();
+  await expect(recent).toHaveCount(0);
+  expect(app.errors).toEqual([]);
+});
+
 test('2.3 typing finds files by name or path; Enter opens the first, Escape brings the tree back as it was', async ({ app, page }) => {
   await openFolder(app, page, { '/ws/docs/guide/setup.md': 'setup', '/ws/docs/readme.md': 'docs', '/ws/readme.md': 'root', '/ws/zeta.md': 'z' });
   await tree(page).filter({ hasText: 'guide' }).click();

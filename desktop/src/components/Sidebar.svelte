@@ -8,6 +8,7 @@
   import Recent from './Recent.svelte';
   import Favorites from './Favorites.svelte';
   import Mentions from './Mentions.svelte';
+  import { openMenu } from '../lib/contextMenu.svelte.js';
   import { folderTitle } from '../lib/folder.svelte.js';
   let { actions } = $props();
   const wb = getContext('wb');
@@ -22,6 +23,7 @@
     <PopMenu id="open-more" icon="down" size={10} text={t('Abrir')} label={t('Abrir desde un archivo, un enlace o una carpeta')}>
       <button role="menuitem" onclick={actions.openDialog}><span>{t('Archivo de este equipo…')}</span><kbd>Ctrl+O</kbd></button>
       <button role="menuitem" onclick={actions.openFolder}><span>{t('Carpeta de trabajo…')}</span><kbd>Ctrl+Shift+O</kbd></button>
+      <button role="menuitem" onclick={actions.openFolderInNewWindow}><span>{t('Abrir carpeta en una ventana nueva…')}</span></button>
       <button role="menuitem" onclick={actions.openLink}><span>{t('Abrir enlace…')}</span><kbd>Ctrl+L</kbd></button>
       <hr>
       <button role="menuitem" onclick={() => actions.openPicker('files')}><span>{t('Abrir rápido…')}</span><kbd>Ctrl+Alt+P</kbd></button>
@@ -30,7 +32,7 @@
         <hr>
         <div class="menu-label">{t('Carpetas recientes')}</div>
         {#each folders as path (path)}
-          <button role="menuitem" class="recent-folder" title="{path}\n{t('Ctrl+clic: en una ventana nueva')}" onclick={(event) => actions.openRecentFolder(event, path)}><span>{folderTitle(path, folders)}</span></button>
+          <button role="menuitem" class="recent-folder" title="{path}\n{t('Ctrl+clic: en una ventana nueva')}" onclick={(event) => actions.openRecentFolder(event, path)} oncontextmenu={(event) => openMenu(event, { recentFolder: path })}><span>{folderTitle(path, folders)}</span></button>
         {/each}
         <hr>
         <button role="menuitem" onclick={() => wb.act(wb.invoke('clear_recent_folders'))}><span>{t('Vaciar la lista de carpetas recientes')}</span></button>

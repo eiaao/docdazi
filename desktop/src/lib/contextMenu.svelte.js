@@ -1,6 +1,6 @@
 // The menu under the pointer and the place of a file: one of each for the window.
 
-/** `target` is `{ tab }`, `{ path, recent? }` for a file that is read here, `{ node }` for any other, or `{ folder, root? }`. */
+/** `target` is `{ tab }`, `{ path, recent? }` for a file that is read here, `{ node }` for any other, `{ folder, root? }`, or `{ recentFolder }`. */
 export const contextMenu = $state({ target: null, x: 0, y: 0 });
 
 export function openMenu(event, target) {

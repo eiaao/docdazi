@@ -118,9 +118,14 @@
       {@render item(t('Cerrar carpeta'), () => wb.closeFolder())}
     {:else}
       {@render item(t('Usar como carpeta de trabajo'), () => wb.openFolder(path))}
+      {@render item(t('Abrir en una ventana nueva'), () => wb.openFolder(path, { newWindow: true }))}
     {/if}
     <hr>
     {@render place(path)}
     {@render terminal(path)}
+  {:else if target?.recentFolder}
+    {const path = $derived(target.recentFolder)}
+    {@render item(t('Abrir en una ventana nueva'), () => wb.openFolder(path, { newWindow: true }))}
+    {@render item(t('Quitar de la lista'), () => wb.invoke('remove_recent_folder', { path }))}
   {/if}
 </div>

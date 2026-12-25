@@ -158,6 +158,9 @@ struct Sidebar: View {
             Button { store.openWorkspacePanel() } label: {
                 Label(store.t("Carpeta de trabajo…"), systemImage: "folder")
             }
+            Button { DocumentRouter.shared.openFolderPanel(in: bench, newWindow: true) } label: {
+                Label(store.t("Abrir carpeta en una ventana nueva…"), systemImage: "macwindow.badge.plus")
+            }
             Button { store.promptForLink() } label: {
                 Label(store.t("Enlace web…"), systemImage: "globe")
             }
@@ -671,6 +674,7 @@ struct WorkspaceSection: View {
             Button(store.t("Mostrar en Finder")) { NSWorkspace.shared.activateFileViewerSelecting([node.url]) }
             Button(store.t("Abrir en Terminal")) { TerminalLauncher.open(node.url) }
             Button(store.t("Usar como carpeta de trabajo")) { DocumentRouter.shared.openFolder(node.url, in: bench) }
+            Button(store.t("Abrir en una ventana nueva")) { DocumentRouter.shared.openFolder(node.url, in: bench, newWindow: true) }
             Button(store.t("Copiar ruta")) {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(node.url.path, forType: .string)

@@ -62,7 +62,7 @@ Search every file in the folder and jump to the line. Connect notes with `[[wiki
 
 - Git states in the file tree, and change marks beside the text
 - Filter the tree to supported files, show hidden ones, or leave out what Git ignores
-- Each folder brings back its own tabs, and each file the place you stopped reading
+- Open a folder in this window or a new one; each brings back its own tabs, and each file the place you stopped reading
 
 ### Beyond the folder
 

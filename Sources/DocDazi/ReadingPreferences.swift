@@ -263,6 +263,7 @@ enum ReaderLanguage {
         "DIVIDIDA": "SPLIT",
         "Nueva pestaña": "New Tab",
         "Abrir carpeta…": "Open Folder…",
+        "Abrir carpeta en una ventana nueva…": "Open Folder in New Window…",
         "Abrir carpeta": "Open Folder",
         "Abrir carpeta de trabajo": "Open a working folder",
         "Actualizar carpeta": "Refresh folder",

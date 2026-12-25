@@ -90,9 +90,9 @@
     await wb.openPaths(await wb.platform.openDialog());
   }
 
-  async function openFolder() {
+  async function openFolder(options) {
     const path = await wb.platform.folderDialog();
-    if (path) await wb.openFolder(path);
+    if (path) await wb.openFolder(path, options);
   }
 
   async function newNote() {
@@ -124,6 +124,7 @@
   const actions = {
     openDialog: () => wb.act(openDialog()),
     openFolder: () => wb.act(openFolder()),
+    openFolderInNewWindow: () => wb.act(openFolder({ newWindow: true })),
     newNote: () => wb.act(newNote()),
     openPaste,
     openPicker,

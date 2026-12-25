@@ -59,6 +59,33 @@ final class FolderSwitchTests: XCTestCase {
         XCTAssertEqual(AppPreferences.shared.recentFolders.prefix(2).map(\.lastPathComponent), ["alpha", "beta"])
     }
 
+    func testAFolderPickedForANewWindowLeavesThisOneAlone() {
+        let router = DocumentRouter.shared, previous = router.openWindow
+        var opened: [URL?] = []
+        router.openWindow = { opened.append($0.workspace) }
+        defer { router.openWindow = previous }
+        let bench = Workbench(target: DocumentTarget(workspace: folder("alpha"), reopensFolderTabs: false))
+        router.register(bench)
+        defer { router.unregister(bench) }
+        bench.open(folder("alpha").appendingPathComponent("one.md"))
+
+        router.openFolderPanel(in: bench, newWindow: true) { _ in nil }
+        XCTAssertEqual(opened, [], "a cancelled panel opens no window")
+        router.openFolderPanel(in: bench, newWindow: true) { _ in self.folder("beta") }
+        XCTAssertEqual(opened, [folder("beta")])
+        XCTAssertEqual(bench.workspace?.lastPathComponent, "alpha")
+        XCTAssertEqual(openFiles(bench), ["one.md"])
+        // A folder some window shows is brought to the front there.
+        router.openFolderPanel(in: bench, newWindow: true) { _ in self.folder("alpha") }
+        XCTAssertEqual(opened.count, 1)
+
+        router.openFolderPanel(in: bench) { _ in self.folder("beta") }
+        XCTAssertEqual(opened.count, 1)
+        XCTAssertEqual(bench.workspace?.lastPathComponent, "beta")
+        XCTAssertEqual(["zh-Hans", "en"].map { ReaderLanguage.text("Abrir carpeta en una ventana nueva…", language: $0) },
+                       ["在新窗口打开文件夹…", "Open Folder in New Window…"])
+    }
+
     func testWindowWithoutFolderKeepsItsTabs() {
         let bench = Workbench(target: DocumentTarget())
         bench.open(folder("beta").appendingPathComponent("two.md"))

@@ -121,6 +121,7 @@ struct AppCommands: Commands {
             }.keyboardShortcut("n")
             Button(t("Abrir Markdown…")) { (store ?? DocumentRouter.shared.keyStore)?.openPanel() }.keyboardShortcut("o")
             Button(t("Abrir carpeta…")) { (store ?? DocumentRouter.shared.keyStore)?.openWorkspacePanel() }.keyboardShortcut("o", modifiers: [.command, .shift])
+            Button(t("Abrir carpeta en una ventana nueva…")) { DocumentRouter.shared.openFolderPanel(in: bench, newWindow: true) }
             Button(t("Abrir enlace…")) { document?.promptForLink() }.keyboardShortcut("o", modifiers: [.command, .option])
             Button(t("Abrir rápido…")) { document?.showQuickOpen = true }.keyboardShortcut("p", modifiers: [.command, .option])
             Button(t("Buscar en la carpeta…")) { document?.showFolderSearch = true }.keyboardShortcut("f", modifiers: [.command, .option, .shift])

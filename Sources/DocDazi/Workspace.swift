@@ -435,14 +435,7 @@ final class Workbench: ObservableObject {
 
     // MARK: Working folder
 
-    func openWorkspacePanel() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = focusedStore.t("Abrir carpeta")
-        if panel.runModal() == .OK, let url = panel.url { DocumentRouter.shared.openFolder(url, in: self) }
-    }
+    func openWorkspacePanel() { DocumentRouter.shared.openFolderPanel(in: self) }
 
     /// Changes the folder the way an editor switches projects: the tabs are kept under the folder
     /// being left and closed, then the tabs the new folder had come back. A window without a folder
@@ -664,6 +657,17 @@ final class DocumentRouter {
     /// Opens a working folder like an editor opens a project: a window already showing it comes to
     /// the front; otherwise it replaces the folder of `bench` (or of the front window), or opens in
     /// a window of its own.
+    /// Asks for a folder and opens it in `bench`, or in a new window that leaves `bench` as it is.
+    func openFolderPanel(in bench: Workbench?, newWindow: Bool = false,
+                         ask: (NSOpenPanel) -> URL? = { $0.runModal() == .OK ? $0.url : nil }) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = AppPreferences.shared.t("Abrir carpeta")
+        if let url = ask(panel) { openFolder(url, in: bench, newWindow: newWindow) }
+    }
+
     func openFolder(_ url: URL, in bench: Workbench? = nil, newWindow: Bool = false) {
         let prefs = AppPreferences.shared
         guard FileManager.default.fileExists(atPath: url.path) else {

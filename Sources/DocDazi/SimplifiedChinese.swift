@@ -237,6 +237,7 @@ extension ReaderLanguage {
         "DIVIDIDA": "分屏",
         "Nueva pestaña": "新建标签页",
         "Abrir carpeta…": "打开文件夹…",
+        "Abrir carpeta en una ventana nueva…": "在新窗口打开文件夹…",
         "Abrir carpeta": "打开文件夹",
         "Abrir carpeta de trabajo": "打开工作文件夹",
         "Actualizar carpeta": "刷新文件夹",

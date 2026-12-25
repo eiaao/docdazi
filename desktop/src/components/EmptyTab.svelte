@@ -2,6 +2,7 @@
   import { getContext } from 'svelte';
   import { t } from '../i18n.svelte.js';
   import Icon from './Icon.svelte';
+  import { openMenu } from '../lib/contextMenu.svelte.js';
   import { folderName, parentOf } from '../lib/folder.svelte.js';
   import { fileName, iconOf, kindOfName } from '../lib/fileTypes.js';
   // A new tab: drop a file here, or open, create or paste one.
@@ -31,7 +32,7 @@
         <div class="empty-label"><span>{t('CARPETAS RECIENTES')}</span><span>{t('Ctrl+clic: en una ventana nueva')}</span></div>
         {#each folders as path (path)}
           <div class="empty-row">
-            <button class="empty-folder" title={path} onclick={(event) => actions.openRecentFolder(event, path)}><Icon name="folder" size={14} /><span class="name">{folderName(path)}</span><span class="where">{parentOf(path)}</span></button>
+            <button class="empty-folder" title={path} onclick={(event) => actions.openRecentFolder(event, path)} oncontextmenu={(event) => openMenu(event, { recentFolder: path })}><Icon name="folder" size={14} /><span class="name">{folderName(path)}</span><span class="where">{parentOf(path)}</span></button>
             <button class="icon-button tiny" title={t('Quitar de la lista')} aria-label="{t('Quitar de la lista')}: {folderName(path)}" onclick={() => wb.act(wb.invoke('remove_recent_folder', { path }))}><Icon name="close" size={11} /></button>
           </div>
         {/each}
