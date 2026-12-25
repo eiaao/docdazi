@@ -16,7 +16,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3B4A86" alt="License: MIT"></a>
 </p>
 
-<p align="center"><a href="#highlights">Highlights</a> · <a href="#build-from-source">Build from source</a> · <a href="#macos-and-windows">macOS and Windows</a> · <a href="#shortcuts">Shortcuts</a></p>
+<p align="center"><a href="#download">Download</a> · <a href="#highlights">Highlights</a> · <a href="#build-from-source">Build from source</a> · <a href="#macos-and-windows">macOS and Windows</a> · <a href="#shortcuts">Shortcuts</a></p>
 
 <p align="center">
   <img src="docs/screenshots/reading-en.webp" alt="DocDazi reading a Markdown guide, with the folder tree on the left and the outline on the right" width="920">
@@ -25,7 +25,21 @@
 A project folder is rarely just Markdown. DocDazi opens the README, the script, the CSV, the growing log and the PDF in one place, and shows each the way it reads best.
 
 > [!NOTE]
-> DocDazi is at 0.1.0 and has no published installers yet, so [build it from source](#build-from-source). The screenshots show the Windows interface with sample documents.
+> DocDazi is at 0.1.0. The screenshots show the Windows interface with sample documents.
+
+## Download
+
+Get the newest version from [Releases](https://github.com/eiaao/docdazi/releases/latest).
+
+| | Needs | File |
+| --- | --- | --- |
+| macOS | macOS 14 or later, Apple silicon or Intel | `.dmg` |
+| Windows | 64-bit Windows 10 or 11 | `-setup.exe` |
+
+The installers are not signed by a registered developer, so the first launch may be blocked:
+
+- **macOS**: open the app once and close the message. Then open System Settings › Privacy & Security, scroll down and click **Open Anyway**.
+- **Windows**: if SmartScreen appears, click **More info**, then **Run anyway**.
 
 ## Highlights
 
@@ -91,8 +105,6 @@ npm run tauri dev      # run it while developing
 npm run tauri build    # installer in src-tauri\target\release\bundle\nsis
 ```
 
-The Windows installer is not code-signed, so SmartScreen may ask you to confirm the first launch.
-
 ## macOS and Windows
 
 Both versions have the features above, in English, Spanish and Simplified Chinese. They differ here:
@@ -103,6 +115,7 @@ Both versions have the features above, in English, Spanish and Simplified Chines
 | Word, Excel, PowerPoint | Shown in the tab, read-only | Open in their default app |
 | Pages, Numbers, Keynote, PSD | Shown in the tab, read-only | Cannot be viewed |
 | Quick Look and Finder tags | Yes | No |
+| Updates | Download the new version yourself | In the app, when you ask or turn them on |
 | Running shell code | Built in | Needs [Git for Windows](https://git-scm.com/download/win) |
 
 Windows progress and known limits are in the [roadmap](desktop/ROADMAP.md) (in Chinese).

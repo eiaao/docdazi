@@ -16,7 +16,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3B4A86" alt="许可证：MIT"></a>
 </p>
 
-<p align="center"><a href="#核心特性">核心特性</a> · <a href="#从源码构建">从源码构建</a> · <a href="#macos-与-windows-的差异">平台差异</a> · <a href="#快捷键">快捷键</a></p>
+<p align="center"><a href="#下载">下载</a> · <a href="#核心特性">核心特性</a> · <a href="#从源码构建">从源码构建</a> · <a href="#macos-与-windows-的差异">平台差异</a> · <a href="#快捷键">快捷键</a></p>
 
 <p align="center">
   <img src="docs/screenshots/reading-zh.webp" alt="文档搭子的阅读界面：左侧是文件树，中间是排版后的 Markdown，右侧是文档大纲" width="920">
@@ -25,7 +25,21 @@
 项目文件夹里很少只有 Markdown。README、脚本、CSV、不断增长的日志、别人发来的 PDF，文档搭子都能打开，并用适合阅读的样子显示。
 
 > [!NOTE]
-> 当前版本是 0.1.0，还没有发布安装包，请先[从源码构建](#从源码构建)。截图为 Windows 版界面，内容是示例文档。
+> 当前版本是 0.1.0。截图为 Windows 版界面，内容是示例文档。
+
+## 下载
+
+到 [Releases](https://github.com/eiaao/docdazi/releases/latest) 下载最新版本。
+
+| | 要求 | 文件 |
+| --- | --- | --- |
+| macOS | macOS 14 或更新版本，Apple 芯片或 Intel | `.dmg` |
+| Windows | 64 位 Windows 10 或 11 | `-setup.exe` |
+
+安装包没有苹果或微软认可的开发者签名，首次打开可能被系统拦住：
+
+- **macOS**：先打开一次，关掉提示。再到“系统设置 › 隐私与安全性”，往下滚，点“仍要打开”。
+- **Windows**：如果出现 SmartScreen 提示，点“更多信息”，再点“仍要运行”。
 
 ## 核心特性
 
@@ -91,8 +105,6 @@ npm run tauri dev      # 调试运行
 npm run tauri build    # 安装程序在 src-tauri\target\release\bundle\nsis
 ```
 
-Windows 安装程序没有代码签名，首次启动时 SmartScreen 可能要求确认。
-
 ## macOS 与 Windows 的差异
 
 以上特性两个版本都有，界面支持简体中文、英语和西班牙语。不同之处：
@@ -103,6 +115,7 @@ Windows 安装程序没有代码签名，首次启动时 SmartScreen 可能要�
 | Word、Excel、PPT | 在标签页里只读查看 | 用默认应用打开 |
 | Pages、Numbers、Keynote、PSD | 在标签页里只读查看 | 不能查看 |
 | 快速查看、访达标签 | 支持 | 不支持 |
+| 更新 | 自己下载新版本 | 在应用内检查，或打开自动更新 |
 | 运行 Shell 代码 | 直接可用 | 需要 [Git for Windows](https://git-scm.com/download/win) |
 
 Windows 版的进度和已知限制见[路线图](desktop/ROADMAP.md)。
