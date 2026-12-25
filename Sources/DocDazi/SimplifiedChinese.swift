@@ -245,6 +245,7 @@ extension ReaderLanguage {
         "Archivos compatibles": "支持的文件",
         "Todos los archivos": "全部文件",
         "Mostrar archivos ocultos": "显示隐藏文件",
+        "Ocultar archivos ignorados por Git": "隐藏 Git 忽略的文件",
         "Abrir con la aplicación predeterminada": "使用默认应用打开",
         "No hay archivos visibles.": "没有可显示的文件。",
         "⌘-clic para abrir en una pestaña nueva": "按住 ⌘ 点击，在新标签页中打开",

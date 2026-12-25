@@ -57,6 +57,7 @@ struct WorkbenchView: View {
             bench.allStores.forEach { $0.setDarkAppearance(colorScheme == .dark) }
         }
         .onChange(of: prefs.workspaceFilter) { bench.refreshWorkspace() }
+        .onChange(of: prefs.hidesIgnored) { bench.showTree() }
         .onChange(of: colorScheme) { _, scheme in bench.allStores.forEach { $0.setDarkAppearance(scheme == .dark) } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             prefs.refreshDefaultApp()

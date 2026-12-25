@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createMemoryPlatform } from '../../src/platform/memory.js';
 import { Workbench } from '../../src/lib/workbench.svelte.js';
-import { GitStatus, folderTitle, searchFiles } from '../../src/lib/folder.svelte.js';
+import { GitStatus, folderTitle, searchFiles, withoutIgnored } from '../../src/lib/folder.svelte.js';
 import { merged } from '../../src/lib/merged.js';
 import { calls, openFile, settle, setup, until } from './helpers.js';
 
@@ -83,6 +83,81 @@ describe('2.6 Git status', () => {
     expect(job).toHaveBeenCalledTimes(2);
     ends[1]('new');
     expect(await Promise.all([second, third])).toEqual(['new', 'new']);
+  });
+});
+
+describe('hiding what Git ignores', () => {
+  // What Git says of the folder `inAlpha` opens, with a rule for a folder, one with `!`, one in a folder of its own, and a tracked file that matches.
+  const status = { entries: { 'out/': 'ignored', 'debug.log': 'ignored', 'keep.log': 'untracked', 'new/': 'untracked', 'new/run.log': 'ignored', 'docs/private.md': 'ignored', 'tracked.log': 'modified' }, dirtyFolders: ['new'] };
+  const project = Object.fromEntries(['one.md', 'out/page.md', 'out/deep/more.md', 'debug.log', 'keep.log', 'new/draft.md', 'new/run.log', 'docs/private.md', 'docs/guide.md', 'private.md', 'tracked.log'].map((name) => [`/p/${name}`, name]));
+  const shown = ['docs/guide.md', 'new/draft.md', 'keep.log', 'one.md', 'private.md', 'tracked.log'];
+  const listed = (workbench) => workbench.folder.files.map((path) => path.slice('/p/'.length));
+
+  async function open(gitStatus, hideIgnored = true) {
+    const { platform, workbench } = await setup({ files: project });
+    platform.state.gitStatus = gitStatus;
+    await workbench.prefs.update({ hideIgnored });
+    await workbench.openFolder('/p');
+    await until(() => workbench.folder.tree.length && !workbench.folder.scanning, 'the tree');
+    return { platform, workbench };
+  }
+
+  it('is off at first, and leaves ignored items out of the tree and both searches', async () => {
+    const { platform, workbench } = await open(status, false);
+    expect(workbench.prefs.values.hideIgnored).toBe(false);
+    expect(listed(workbench)).toHaveLength(11);
+    await until(() => workbench.folder.git, 'the status');
+    await workbench.prefs.update({ hideIgnored: true });
+    expect(listed(workbench)).toEqual(shown);
+    expect(workbench.folder.texts).toHaveLength(shown.length);
+    expect(searchFiles('more', workbench.folder.tree)).toEqual([]);
+    expect(calls(platform, 'scan_folder')).toHaveLength(1);
+    await workbench.prefs.update({ hideIgnored: false });
+    expect(listed(workbench)).toHaveLength(11);
+  });
+
+  it('a new scan is shown once Git has answered, also when Git fails', async () => {
+    const { platform, workbench } = await open(status);
+    expect(listed(workbench)).toEqual(shown);
+    platform.writeFile('/p/later.log', 'x');
+    platform.state.gitStatus = { ...status, entries: { ...status.entries, 'later.log': 'ignored' } };
+    platform.hold('git_status');
+    const refreshing = workbench.refreshWorkspace();
+    await settle();
+    expect(listed(workbench)).toEqual(shown);
+    expect(workbench.folder.scanning).toBe(true);
+    platform.resume('git_status');
+    await refreshing;
+    expect(listed(workbench)).toEqual(shown);
+    platform.writeFile('/p/another.md', 'x');
+    platform.failNext('git_status', 'io');
+    await workbench.refreshWorkspace();
+    expect(listed(workbench)).toContain('another.md');
+    expect(workbench.message.text).toContain('io');
+  });
+
+  it('changed rules count after a save, and open tabs stay', async () => {
+    const { platform, workbench } = await open(status);
+    const tab = await openFile(workbench, '/p/one.md');
+    platform.state.gitStatus = { entries: { 'one.md': 'ignored' }, dirtyFolders: [] };
+    tab.doc.edited('typed');
+    await tab.doc.save();
+    await until(() => !listed(workbench).includes('one.md'), 'the new rules');
+    expect(listed(workbench)).toHaveLength(10);
+    expect(workbench.doc.path).toBe('/p/one.md');
+  });
+
+  it('shows everything outside a repository', async () => {
+    const { workbench } = await open(null);
+    expect(listed(workbench)).toHaveLength(11);
+  });
+
+  it('folders left empty go with supported files only; an ignored working folder has nothing', () => {
+    const tree = [{ name: 'a', path: 'C:\\p\\a', children: [{ name: 'x.log', path: 'C:\\p\\a\\x.log', open: 'reader' }] }];
+    const git = new GitStatus({ entries: { 'a/x.log': 'ignored' }, dirtyFolders: [] });
+    expect(withoutIgnored(tree, git, false)).toEqual([]);
+    expect(withoutIgnored(tree, git, true)).toEqual([{ ...tree[0], children: [] }]);
+    expect(withoutIgnored(tree, new GitStatus({ entries: { '': 'ignored' }, dirtyFolders: [] }), true)).toEqual([]);
   });
 });
 

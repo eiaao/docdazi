@@ -101,6 +101,25 @@ struct GitStatus: Equatable {
         return false
     }
 
+    /// The tree without what Git ignores. `keepsEmptyFolders` is for the listing of all files; supported
+    /// files are listed without the folders that have none.
+    func withoutIgnored(_ tree: [FileNode], keepsEmptyFolders: Bool) -> [FileNode] {
+        guard entries[""] != .ignored else { return [] }
+        // From the top down, so an ignored folder takes everything inside with it.
+        func walk(_ nodes: [FileNode], inside folder: String) -> [FileNode] {
+            nodes.compactMap { node in
+                let path = folder + node.name
+                guard (entries[path] ?? entries[path + "/"]) != .ignored else { return nil }
+                guard node.isDirectory else { return node }
+                var kept = node
+                let children = walk(node.children ?? [], inside: path + "/")
+                kept.children = children
+                return keepsEmptyFolders || !children.isEmpty ? kept : nil
+            }
+        }
+        return walk(tree, inside: "")
+    }
+
     /// Without the command line tools, /usr/bin/git is a stub that asks to install them on every call,
     /// so the feature stays off. `xcode-select -p` answers without asking.
     static let gitAvailable: Bool = (try? run("/usr/bin/xcode-select", ["-p"])) != nil

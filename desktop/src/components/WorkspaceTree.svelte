@@ -14,7 +14,7 @@
   // Keyed by folder in Sidebar.svelte.
   const { folder } = wb;
   const prefs = $derived(wb.prefs.values);
-  const filtered = $derived(prefs.allFiles || prefs.showHidden);
+  const filtered = $derived(prefs.allFiles || prefs.showHidden || (prefs.hideIgnored && !!folder?.git));
   /** Folders the user opened (true) or closed (false). */
   const chosen = new SvelteMap();
   let query = $state('');
@@ -117,6 +117,7 @@
         <button role="menuitemradio" aria-checked={prefs.allFiles} onclick={() => filter({ allFiles: true })}><span>{t('Todos los archivos')}</span></button>
         <hr>
         <button role="menuitemcheckbox" aria-checked={prefs.showHidden} onclick={() => filter({ showHidden: !prefs.showHidden })}><span>{t('Mostrar archivos ocultos')}</span></button>
+        <button role="menuitemcheckbox" aria-checked={prefs.hideIgnored} disabled={!folder.git} onclick={() => filter({ hideIgnored: !prefs.hideIgnored })}><span>{t('Ocultar archivos ignorados por Git')}</span></button>
       </PopMenu>
       <button class="icon-button tiny" id="workspace-refresh" title="" data-tip={t('Actualizar carpeta')} aria-label={t('Actualizar carpeta')} onclick={() => wb.act(wb.refreshWorkspace())}><Icon name="refresh" size={13} /></button>
       <button class="icon-button tiny" id="workspace-close" title="" data-tip={t('Cerrar carpeta')} aria-label={t('Cerrar carpeta')} onclick={() => wb.act(wb.closeFolder())}><Icon name="close" size={13} /></button>

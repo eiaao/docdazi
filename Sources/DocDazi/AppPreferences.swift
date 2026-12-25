@@ -26,6 +26,8 @@ final class AppPreferences: ObservableObject {
             defaults.set(workspaceFilter.showHidden, forKey: "workspaceShowHidden")
         }
     }
+    /// Leave out of the file tree what Git ignores. Counts only inside a repository.
+    @Published var hidesIgnored: Bool { didSet { defaults.set(hidesIgnored, forKey: "workspaceHideIgnored") } }
     @Published var alwaysLoadRemoteImages: Bool { didSet { defaults.set(alwaysLoadRemoteImages, forKey: "alwaysLoadRemoteImages") } }
     /// Mark lines that differ from the version staged in Git beside the editor text.
     @Published var showsLineChanges: Bool { didSet { defaults.set(showsLineChanges, forKey: "showsLineChanges") } }
@@ -50,6 +52,7 @@ final class AppPreferences: ObservableObject {
         sidebarVisible = defaults.object(forKey: "sidebarVisible") as? Bool ?? true
         workspaceFilter = WorkspaceFilter(allFiles: defaults.bool(forKey: "workspaceAllFiles"),
                                           showHidden: defaults.bool(forKey: "workspaceShowHidden"))
+        hidesIgnored = defaults.bool(forKey: "workspaceHideIgnored")
         alwaysLoadRemoteImages = defaults.bool(forKey: "alwaysLoadRemoteImages")
         showsLineChanges = defaults.object(forKey: "showsLineChanges") as? Bool ?? true
         automaticUpdates = defaults.object(forKey: "automaticUpdates") as? Bool ?? defaults.object(forKey: "checkForUpdates") as? Bool ?? true

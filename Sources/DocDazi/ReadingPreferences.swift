@@ -271,6 +271,7 @@ enum ReaderLanguage {
         "Archivos compatibles": "Supported Files",
         "Todos los archivos": "All Files",
         "Mostrar archivos ocultos": "Show Hidden Files",
+        "Ocultar archivos ignorados por Git": "Hide Files Ignored by Git",
         "Abrir con la aplicación predeterminada": "Open with Default Application",
         "No hay archivos visibles.": "No visible files.",
         "⌘-clic para abrir en una pestaña nueva": "⌘-click to open in a new tab",

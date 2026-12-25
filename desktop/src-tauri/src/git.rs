@@ -368,6 +368,30 @@ mod tests {
         assert_eq!(status(&sub).unwrap().unwrap().entries, expected.map(|(path, state)| (path.to_string(), state)).into());
     }
 
+    /// What the front end hides with "Hide Files Ignored by Git" (folder.svelte.js).
+    #[test]
+    fn ignored_files_are_the_ones_git_ignores() {
+        let repo = repo();
+        let write = |name: &str, text: &str| {
+            let path = repo.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write(".gitignore", "out/\n*.log\n!keep.log\n");
+        write("docs/.gitignore", "private.md\n");
+        for name in ["tracked.log", "keep.log", "debug.log", "out/deep/page.md", "private.md", "docs/private.md", "docs/guide.md", "docs/new/draft.md", "docs/new/run.log"] {
+            write(name, "x");
+        }
+        git(repo.path(), &["add", "-f", ".gitignore", "tracked.log", "docs/.gitignore", "docs/guide.md"]);
+        let ignored = |folder: &str| {
+            let status = status(&repo.path().join(folder)).unwrap().unwrap();
+            status.entries.into_iter().filter(|(_, state)| *state == FileState::Ignored).map(|(path, _)| path).collect::<Vec<_>>()
+        };
+        assert_eq!(ignored(""), ["debug.log", "docs/new/run.log", "docs/private.md", "out/"]);
+        assert_eq!(ignored("docs"), ["new/run.log", "private.md"]);
+        assert_eq!(ignored("out/deep"), [""]);
+    }
+
     #[test]
     fn hunk_headers() {
         let output = b"diff --git a/base b/-\n@@ -2,0 +3 @@ B\n+NEW\r\n@@ -3 +3,0 @@ C\n-gone\r\n@@ -5,2 +5,3 @@\n@@ -0,0 +1 @@\n@@ -1 +0,0 @@\n";

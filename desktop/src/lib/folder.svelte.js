@@ -16,12 +16,18 @@ export function folderTitle(path, list) {
 }
 
 export class Folder {
-  /** `{ name, path, children }` for folders, `{ name, path, open }` for files (folder.rs). */
-  tree = $state.raw([]);
+  /** As scanned: `{ name, path, children }` for folders, `{ name, path, open }` for files (folder.rs). */
+  #scanned = $state.raw([]);
   scanning = $state(false);
   /** Null outside a Git repository. */
   git = $state.raw(null);
   #wb;
+
+  /** What is shown of the folder: everything outside a repository, or without Git. */
+  tree = $derived.by(() => {
+    const { hideIgnored, allFiles } = this.#wb.prefs.values;
+    return hideIgnored && this.git ? withoutIgnored(this.#scanned, this.git, allFiles) : this.#scanned;
+  });
 
   constructor(path, workbench) {
     this.path = path;
@@ -29,14 +35,18 @@ export class Folder {
   }
 
   refresh = merged(async () => {
-    const { allFiles, showHidden } = this.#wb.prefs.values;
+    const { allFiles, showHidden, hideIgnored } = this.#wb.prefs.values;
     this.scanning = true;
     try {
-      this.tree = await this.#wb.invoke('scan_folder', { path: this.path, filter: { allFiles, showHidden }, names: { ...knownNames, generated: generatedFolders } });
+      const scanned = await this.#wb.invoke('scan_folder', { path: this.path, filter: { allFiles, showHidden }, names: { ...knownNames, generated: generatedFolders } });
+      const status = this.refreshGit();
+      this.#wb.act(status);
+      // Shown once Git has answered, so ignored files do not flash by.
+      if (hideIgnored) await Promise.allSettled([status]);
+      this.#scanned = scanned;
     } finally {
       this.scanning = false;
     }
-    this.#wb.act(this.refreshGit());
   });
 
   /** After every scan and save. */
@@ -80,6 +90,23 @@ export class GitStatus {
     const state = this.stateOf(folder);
     return this.dirtyFolders.has(folder) || (state !== null && state !== 'ignored');
   }
+}
+
+/**
+ * The tree without what Git ignores. `keepEmpty` is for the listing of all files; supported files are
+ * listed without the folders that have none.
+ */
+export function withoutIgnored(tree, git, keepEmpty) {
+  const ignored = (path) => (git.entries.get(path) ?? git.entries.get(`${path}/`)) === 'ignored';
+  // From the top down, so an ignored folder takes everything inside with it.
+  const walk = (nodes, inside) => nodes.flatMap((node) => {
+    const path = inside + node.name;
+    if (ignored(path)) return [];
+    if (!node.children) return [node];
+    const children = walk(node.children, `${path}/`);
+    return keepEmpty || children.length ? [{ ...node, children }] : [];
+  });
+  return git.entries.get('') === 'ignored' ? [] : walk(tree, '');
 }
 
 /** The files of a tree that open in the reader. */

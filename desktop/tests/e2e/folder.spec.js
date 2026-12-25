@@ -165,6 +165,38 @@ test('2.6 files show their Git state, and folders that something changed inside'
   await expect(row('same').locator('.git-letter')).toHaveCount(0);
 });
 
+test('files ignored by Git can be left out of the tree and its searches; outside a repository the option is off', async ({ app, page }) => {
+  await page.evaluate(() => {
+    window.docdazi.platform.state.gitStatus = { entries: { 'drafts/': 'ignored', 'sub/b.md': 'ignored' }, dirtyFolders: [] };
+  });
+  await openFolder(app, page, { '/ws/drafts/x.md': 'needle', '/ws/sub/a.md': 'needle', '/ws/sub/b.md': 'needle', '/ws/same.md': 'needle', '/plain/only.md': '1' });
+  const option = page.getByRole('menuitemcheckbox', { name: 'Hide Files Ignored by Git' });
+  const all = ['drafts', 'x', 'sub', 'a', 'b', 'same'];
+  await expect(tree(page)).toHaveText(all);
+  await page.locator('#workspace-filter').click();
+  await expect(option).toHaveAttribute('aria-checked', 'false');
+  await option.click();
+  await expect(tree(page)).toHaveText(['sub', 'a', 'same']);
+  expect(await prefs(page)).toMatchObject({ hideIgnored: true });
+  await expect(page.locator('#workspace-filter')).toHaveClass(/active/);
+  await page.locator('#file-search').fill('.md');
+  await expect(page.locator('#file-matches .tree-row')).toHaveText(['a.mdsub', 'same.md']);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press(`${mod}+Alt+Shift+f`);
+  await page.keyboard.type('needle');
+  await expect.poll(() => page.evaluate(() => window.docdazi.platform.state.calls.findLast(({ cmd }) => cmd === 'search_files')?.args.files)).toEqual(['/ws/sub/a.md', '/ws/same.md']);
+  await page.keyboard.press('Escape');
+  await page.locator('#workspace-filter').click();
+  await option.click();
+  await expect(tree(page)).toHaveText(all);
+
+  await page.evaluate(() => { window.docdazi.platform.state.gitStatus = null; return window.docdazi.workbench.openFolder('/plain'); });
+  await expect(tree(page)).toHaveText(['only']);
+  await page.locator('#workspace-filter').click();
+  await expect(option).toBeDisabled();
+  expect(app.errors).toEqual([]);
+});
+
 test('2.7 an empty tab offers recent folders and files; a folder comes back with its tabs', async ({ app, page }) => {
   await openFolder(app, page, { '/p/alpha/one.md': 'one', '/p/alpha/two.md': 'two', '/p/beta/b.md': 'b' }, '/p/alpha');
   await app.open('/p/alpha/one.md');

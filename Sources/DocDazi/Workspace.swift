@@ -202,6 +202,10 @@ final class Workbench: ObservableObject {
     @Published private(set) var isScanningWorkspace = false
     /// Nil outside a Git repository.
     @Published private(set) var gitStatus: GitStatus?
+    /// The folder as scanned; `workspaceTree` is the part of it that is shown.
+    private var scannedTree: [FileNode] = []
+    /// With ignored files hidden, a new scan is shown once Git has answered, so they do not flash by.
+    private var treeAwaitsGit = false
     private var scanTask: Task<Void, Never>?
     /// One git run at a time per window; requests made meanwhile are merged into one more run.
     private var gitRunning = false
@@ -463,6 +467,8 @@ final class Workbench: ObservableObject {
     private func setWorkspace(_ url: URL?) {
         workspace = url
         workspaceTree = []
+        scannedTree = []
+        treeAwaitsGit = false
         gitStatus = nil
         if let url {
             UserDefaults.standard.set(url.path, forKey: "lastWorkspace")
@@ -480,11 +486,26 @@ final class Workbench: ObservableObject {
             let tree = WorkspaceScanner.scan(root, filter: filter)
             await MainActor.run { [weak self] in
                 guard let self, !Task.isCancelled else { return }
-                self.isScanningWorkspace = false
-                if tree != self.workspaceTree { self.workspaceTree = tree }
+                self.scannedTree = tree
+                self.treeAwaitsGit = AppPreferences.shared.hidesIgnored
+                if !self.treeAwaitsGit {
+                    self.isScanningWorkspace = false
+                    self.showTree()
+                }
                 self.refreshGitStatus()
             }
         }
+    }
+
+    /// Shows what was scanned, without the files Git ignores when they are hidden. Outside a
+    /// repository, or without Git, that is everything.
+    func showTree() {
+        let prefs = AppPreferences.shared
+        var tree = scannedTree
+        if prefs.hidesIgnored, let gitStatus {
+            tree = gitStatus.withoutIgnored(tree, keepsEmptyFolders: prefs.workspaceFilter.allFiles)
+        }
+        if tree != workspaceTree { workspaceTree = tree }
     }
 
     /// Runs after every scan and after saves. A run started before a save is followed by another,
@@ -500,7 +521,14 @@ final class Workbench: ObservableObject {
                 self.gitRunning = false
                 // Shown even when a request is waiting: dropping it would leave the tree unmarked
                 // for as long as saves keep arriving faster than git answers.
-                if self.workspace == root, git != self.gitStatus { self.gitStatus = git }
+                if self.workspace == root {
+                    if git != self.gitStatus { self.gitStatus = git }
+                    if self.treeAwaitsGit {
+                        self.treeAwaitsGit = false
+                        self.isScanningWorkspace = false
+                    }
+                    self.showTree()
+                }
                 if self.gitPending {
                     self.gitPending = false
                     self.refreshGitStatus()
