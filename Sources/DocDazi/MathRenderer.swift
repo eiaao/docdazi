@@ -32,9 +32,14 @@ final class MathRenderer: NSObject, WKNavigationDelegate {
 
     private static var libraryURL: URL? {
         if let url = Bundle.main.url(forResource: "tex-svg.js", withExtension: "xz") { return url }
+        #if DEBUG
+        // `swift run` has no bundle. A release must not carry the path it was built in.
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let local = source.appendingPathComponent("Resources/MathJax/tex-svg.js.xz")
         return FileManager.default.fileExists(atPath: local.path) ? local : nil
+        #else
+        return nil
+        #endif
     }
 
     /// The typeset formula, nil while it is being typeset (the document redraws when it is ready),

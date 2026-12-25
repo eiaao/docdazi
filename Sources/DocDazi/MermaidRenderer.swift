@@ -27,9 +27,14 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
 
     private static var libraryURL: URL? {
         if let url = Bundle.main.url(forResource: "mermaid.min.js", withExtension: "xz") { return url }
+        #if DEBUG
+        // `swift run` has no bundle. A release must not carry the path it was built in.
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let local = source.appendingPathComponent("Resources/Mermaid/mermaid.min.js.xz")
         return FileManager.default.fileExists(atPath: local.path) ? local : nil
+        #else
+        return nil
+        #endif
     }
 
     func result(for code: String, dark: Bool) -> MermaidResult? {
