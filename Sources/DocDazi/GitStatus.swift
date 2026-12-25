@@ -101,10 +101,14 @@ struct GitStatus: Equatable {
         return false
     }
 
+    /// Whether ignored files can be left out. Not when the working folder is itself ignored: whoever
+    /// opens it wants to see what is inside.
+    var canHideIgnored: Bool { entries[""] != .ignored }
+
     /// The tree without what Git ignores. `keepsEmptyFolders` is for the listing of all files; supported
     /// files are listed without the folders that have none.
     func withoutIgnored(_ tree: [FileNode], keepsEmptyFolders: Bool) -> [FileNode] {
-        guard entries[""] != .ignored else { return [] }
+        guard canHideIgnored else { return tree }
         // From the top down, so an ignored folder takes everything inside with it.
         func walk(_ nodes: [FileNode], inside folder: String) -> [FileNode] {
             nodes.compactMap { node in

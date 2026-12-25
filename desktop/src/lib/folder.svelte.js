@@ -23,10 +23,10 @@ export class Folder {
   git = $state.raw(null);
   #wb;
 
-  /** What is shown of the folder: everything outside a repository, or without Git. */
+  /** What is shown of the folder: everything outside a repository, in a folder that is itself ignored, or without Git. */
   tree = $derived.by(() => {
     const { hideIgnored, allFiles } = this.#wb.prefs.values;
-    return hideIgnored && this.git ? withoutIgnored(this.#scanned, this.git, allFiles) : this.#scanned;
+    return hideIgnored && this.git?.canHideIgnored ? withoutIgnored(this.#scanned, this.git, allFiles) : this.#scanned;
   });
 
   constructor(path, workbench) {
@@ -73,6 +73,9 @@ export class GitStatus {
     this.dirtyFolders = new Set(dirtyFolders);
   }
 
+  /** Not when the working folder is itself ignored: whoever opens it wants to see what is inside. */
+  get canHideIgnored() { return this.entries.get('') !== 'ignored'; }
+
   /** The item's own state, or that of the nearest untracked or ignored folder around it ("" is the working folder itself). */
   stateOf(path) {
     const own = this.entries.get(path) ?? this.entries.get(`${path}/`);
@@ -106,7 +109,7 @@ export function withoutIgnored(tree, git, keepEmpty) {
     const children = walk(node.children, `${path}/`);
     return keepEmpty || children.length ? [{ ...node, children }] : [];
   });
-  return git.entries.get('') === 'ignored' ? [] : walk(tree, '');
+  return walk(tree, '');
 }
 
 /** The files of a tree that open in the reader. */

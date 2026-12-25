@@ -525,7 +525,8 @@ private struct WorkspaceHeader: View {
     @ObservedObject private var prefs = AppPreferences.shared
 
     var body: some View {
-        let active = prefs.workspaceFilter.allFiles || prefs.workspaceFilter.showHidden || (prefs.hidesIgnored && bench.gitStatus != nil)
+        let canHideIgnored = bench.gitStatus?.canHideIgnored == true
+        let active = prefs.workspaceFilter.allFiles || prefs.workspaceFilter.showHidden || (prefs.hidesIgnored && canHideIgnored)
         HStack(spacing: 6) {
             Image(systemName: "folder").font(.system(size: 10.5))
             Text(folder.lastPathComponent.uppercased()).font(.system(size: 10.5, weight: .semibold)).tracking(1.1).lineLimit(1)
@@ -541,7 +542,7 @@ private struct WorkspaceHeader: View {
                 Divider()
                 Toggle(store.t("Mostrar archivos ocultos"), isOn: $prefs.workspaceFilter.showHidden)
                 Toggle(store.t("Ocultar archivos ignorados por Git"), isOn: $prefs.hidesIgnored)
-                    .disabled(bench.gitStatus == nil)
+                    .disabled(!canHideIgnored)
             } label: {
                 Image(systemName: active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                     .font(.system(size: 12))

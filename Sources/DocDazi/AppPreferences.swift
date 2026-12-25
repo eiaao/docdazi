@@ -26,7 +26,7 @@ final class AppPreferences: ObservableObject {
             defaults.set(workspaceFilter.showHidden, forKey: "workspaceShowHidden")
         }
     }
-    /// Leave out of the file tree what Git ignores. Counts only inside a repository.
+    /// Leave out of the file tree what Git ignores. Counts only where `GitStatus.canHideIgnored`.
     @Published var hidesIgnored: Bool { didSet { defaults.set(hidesIgnored, forKey: "workspaceHideIgnored") } }
     @Published var alwaysLoadRemoteImages: Bool { didSet { defaults.set(alwaysLoadRemoteImages, forKey: "alwaysLoadRemoteImages") } }
     /// Mark lines that differ from the version staged in Git beside the editor text.

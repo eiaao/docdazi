@@ -147,17 +147,22 @@ describe('hiding what Git ignores', () => {
     expect(workbench.doc.path).toBe('/p/one.md');
   });
 
+  it('shows everything when the working folder itself is ignored', async () => {
+    const { workbench } = await open({ entries: { '': 'ignored' }, dirtyFolders: [] });
+    expect(listed(workbench)).toHaveLength(11);
+    expect(workbench.folder.git.canHideIgnored).toBe(false);
+  });
+
   it('shows everything outside a repository', async () => {
     const { workbench } = await open(null);
     expect(listed(workbench)).toHaveLength(11);
   });
 
-  it('folders left empty go with supported files only; an ignored working folder has nothing', () => {
+  it('folders left empty go with supported files only', () => {
     const tree = [{ name: 'a', path: 'C:\\p\\a', children: [{ name: 'x.log', path: 'C:\\p\\a\\x.log', open: 'reader' }] }];
     const git = new GitStatus({ entries: { 'a/x.log': 'ignored' }, dirtyFolders: [] });
     expect(withoutIgnored(tree, git, false)).toEqual([]);
     expect(withoutIgnored(tree, git, true)).toEqual([{ ...tree[0], children: [] }]);
-    expect(withoutIgnored(tree, new GitStatus({ entries: { '': 'ignored' }, dirtyFolders: [] }), true)).toEqual([]);
   });
 });
 

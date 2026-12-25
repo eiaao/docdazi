@@ -124,6 +124,18 @@ final class HideIgnoredTests: XCTestCase {
         XCTAssertEqual(bench.focusedStore.fileURL?.lastPathComponent, "private.md")
     }
 
+    func testAnIgnoredWorkingFolderShowsEverything() async throws {
+        AppPreferences.shared.hidesIgnored = true
+        for (folder, files) in [("out", ["page.md", "deep/", "deep/more.md"]), ("out/deep", ["more.md"])] as [(String, Set<String>)] {
+            let bench = bench(on: repo.appendingPathComponent(folder))
+            try await wait(for: bench, files)
+            XCTAssertEqual(bench.gitStatus?.canHideIgnored, false, "the option is not available")
+        }
+        let whole = bench(on: repo)
+        try await wait(for: whole, shown)
+        XCTAssertEqual(whole.gitStatus?.canHideIgnored, true)
+    }
+
     func testPlainFolderShowsEverything() async throws {
         try write("*.md\n", to: "plain/.gitignore")
         try write("needle", to: "plain/note.md")

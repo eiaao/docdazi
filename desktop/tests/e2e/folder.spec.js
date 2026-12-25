@@ -209,7 +209,7 @@ test('2.6 files show their Git state, and folders that something changed inside'
   await expect(row('same').locator('.git-letter')).toHaveCount(0);
 });
 
-test('files ignored by Git can be left out of the tree and its searches; outside a repository the option is off', async ({ app, page }) => {
+test('files ignored by Git can be left out of the tree and its searches; outside a repository, or in an ignored folder, the option is off', async ({ app, page }) => {
   await page.evaluate(() => {
     window.docdazi.platform.state.gitStatus = { entries: { 'drafts/': 'ignored', 'sub/b.md': 'ignored' }, dirtyFolders: [] };
   });
@@ -236,6 +236,16 @@ test('files ignored by Git can be left out of the tree and its searches; outside
 
   await page.evaluate(() => { window.docdazi.platform.state.gitStatus = null; return window.docdazi.workbench.openFolder('/plain'); });
   await expect(tree(page)).toHaveText(['only']);
+  await page.locator('#workspace-filter').click();
+  await expect(option).toBeDisabled();
+  await page.keyboard.press('Escape');
+
+  await page.evaluate(() => {
+    window.docdazi.platform.state.gitStatus = { entries: { '': 'ignored' }, dirtyFolders: [] };
+    return window.docdazi.workbench.prefs.update({ hideIgnored: true }).then(() => window.docdazi.workbench.openFolder('/ws/drafts'));
+  });
+  await expect(tree(page)).toHaveText(['x']);
+  await expect(page.locator('#workspace-filter')).not.toHaveClass(/active/);
   await page.locator('#workspace-filter').click();
   await expect(option).toBeDisabled();
   expect(app.errors).toEqual([]);

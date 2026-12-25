@@ -491,7 +491,7 @@ final class Workbench: ObservableObject {
     }
 
     /// Shows what was scanned, without the files Git ignores when they are hidden. Outside a
-    /// repository, or without Git, that is everything.
+    /// repository, in a folder that is itself ignored, or without Git, that is everything.
     func showTree() {
         let prefs = AppPreferences.shared
         var tree = scannedTree
