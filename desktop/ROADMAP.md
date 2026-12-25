@@ -3,7 +3,7 @@
 目标：把 macOS 版（`Sources/DocDazi`，Swift）的功能全部对齐到 `desktop/`（Tauri 2 + Svelte 5，Windows 为主，Linux 共用代码）。
 
 - 工作分支：`windows-sync`。文中的提交号来自改名前的旧仓库，本仓库里查不到。
-- **行为以 Swift 源码为准**，README 顶部的中文说明是最快的概览。每期开始前，先从对应 Swift 文件列出行为清单，作为该期验收清单。
+- **行为以 Swift 源码为准**，`README.zh-CN.md` 是最快的概览。每期开始前，先从对应 Swift 文件列出行为清单，作为该期验收清单。
 - 代码注释里的 `contract.md` 指本文“接口约定”一章，章节号（§1–§8）一致。
 
 ## 进度
