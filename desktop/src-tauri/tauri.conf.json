@@ -29,7 +29,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "appimage", "deb"],
-    "publisher": "eiaao",
+    "publisher": "aming",
     "category": "Productivity",
     "shortDescription": "A lightweight Markdown reader and editor",
     "longDescription": "DocDazi reads and edits Markdown: GitHub Flavored Markdown, HTML, code highlighting, alerts, and Mermaid diagrams, without accounts or telemetry.",
