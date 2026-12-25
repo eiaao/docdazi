@@ -216,7 +216,7 @@ npx playwright install chromium
 
 ### 发布新版本
 
-macOS、Windows 和 Linux 的安装包由 `.github/workflows/desktop.yml` 从同一个提交构建。测试或构建有一项失败，就不会产生发布。
+macOS 和 Windows 的安装包由 `.github/workflows/desktop.yml` 从同一个提交构建。测试或构建有一项失败，就不会产生发布。
 
 1. 把版本号改成一致的新值，更新 `CHANGELOG.md`，合并到 `main`。`scripts/release-version.py` 列出并检查所有写版本号的地方。
 2. 在 GitHub 的 Actions 里选这个工作流，对 `main` 点 Run workflow。
@@ -226,7 +226,7 @@ macOS、Windows 和 Linux 的安装包由 `.github/workflows/desktop.yml` 从同
 
 macOS 任务若显示 “not acquired by Runner”，是 GitHub 当时没有空闲的 macOS 机器，与代码无关，点 Re-run failed jobs 即可，用的仍是同一个提交。
 
-Linux 包只经过自动测试和构建，没有在实际桌面上测试过。
+0.1.0 不提供 Linux 包，等在真实桌面上测过再加进发布流程。代码和 Tauri 配置都保留，在 Linux 上用 `npx tauri build` 仍可自行构建。
 
 ### 自动更新的签名
 
@@ -235,7 +235,7 @@ Linux 包只经过自动测试和构建，没有在实际桌面上测试过。
 - 私钥和密码在 GitHub 机密 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 里，仓库所有者另存一份。丢失后，已安装的旧版本无法再自动更新。
 - 只有发布工作流的 `sign` 任务用到私钥，平时构建不需要。安装包就是更新包，签名后得到 `.sig`；`scripts/update-manifest.mjs` 先用应用里的公钥验证签名，再写出 `latest.json`。
 - `update` 任务装一个 0.0.1，让它自己更新到即将发布的安装包，并确认改过的安装包和改过的版本号会被拒绝。
-- macOS 的应用内更新需要 Developer ID 签名，目前只能手动下载。Linux 的 AppImage 有签名，但没有实测过更新。
+- macOS 的应用内更新需要 Developer ID 签名，目前只能手动下载。
 
 ## 第 4 期：更多文件类型和编码
 

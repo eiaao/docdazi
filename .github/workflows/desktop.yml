@@ -1,6 +1,6 @@
-name: Release (macOS, Windows & Linux)
+name: Release (macOS & Windows)
 
-# Builds every installer from one commit and puts them in a draft release, which the owner checks and
+# Builds both installers from one commit and puts them in a draft release, which the owner checks and
 # publishes by hand. The release is called v<version in the source>; publishing it creates the tag.
 on:
   push:
@@ -62,40 +62,24 @@ jobs:
           path: dist.noindex/*.dmg
           if-no-files-found: error
 
-  desktop:
+  windows:
     needs: version
     if: needs.version.outputs.public == ''
-    strategy:
-      matrix:
-        include:
-          - name: windows
-            runner: windows-latest
-            bundles: nsis
-          - name: linux
-            runner: ubuntu-22.04
-            bundles: appimage,deb
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: windows-latest
     timeout-minutes: 60
     defaults:
       run:
         shell: bash
         working-directory: desktop
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-
-      - name: Install Linux build dependencies
-        if: matrix.name == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
       - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: desktop/package-lock.json
-
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: npm ci
       - run: npm test
@@ -104,35 +88,26 @@ jobs:
       - run: npm run build
       - run: cargo test --locked
         working-directory: desktop/src-tauri
-      - run: npx tauri build --bundles ${{ matrix.bundles }} -- --locked
+      - run: npx tauri build --bundles nsis -- --locked
 
-      - name: Name the installers
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
+      - name: Name the installer
         run: |
           mkdir installers
-          cd src-tauri/target/release/bundle
-          if [ '${{ matrix.name }}' = windows ]; then
-            mv "nsis/DocDazi_${VERSION}_x64-setup.exe" "$GITHUB_WORKSPACE/desktop/installers/DocDazi-$VERSION-windows-x64-setup.exe"
-          else
-            mv "appimage/DocDazi_${VERSION}_amd64.AppImage" "$GITHUB_WORKSPACE/desktop/installers/DocDazi-$VERSION-linux-x64.AppImage"
-            mv "deb/DocDazi_${VERSION}_amd64.deb" "$GITHUB_WORKSPACE/desktop/installers/DocDazi-$VERSION-linux-x64.deb"
-          fi
+          mv "src-tauri/target/release/bundle/nsis/DocDazi_${VERSION}_x64-setup.exe" "installers/DocDazi-$VERSION-windows-x64-setup.exe"
 
       - name: Install, open a file, install again and uninstall
-        if: matrix.name == 'windows'
         shell: pwsh
-        run: ./scripts/check-installer.ps1 -Installer (Get-Item installers/*-setup.exe).FullName -Version '${{ needs.version.outputs.version }}'
+        run: ./scripts/check-installer.ps1 -Installer (Get-Item installers/*-setup.exe).FullName -Version $env:VERSION
 
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.name }}
+          name: windows
           path: desktop/installers/*
           if-no-files-found: error
 
   # The only job that sees the signing key, in the one step that signs.
   sign:
-    needs: [version, desktop]
+    needs: [version, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -148,15 +123,13 @@ jobs:
       - run: npm ci
       - uses: actions/download-artifact@v8
         with:
-          pattern: '{windows,linux}'
+          name: windows
           path: desktop/installers
-          merge-multiple: true
       - name: Sign what the app can update itself with
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          for file in installers/*.exe installers/*.AppImage; do npx tauri signer sign --app-version "$VERSION" "$file"; done
+        run: npx tauri signer sign --app-version "$VERSION" installers/*.exe
       - run: node scripts/update-manifest.mjs installers "$VERSION"
       - uses: actions/upload-artifact@v7
         with:
@@ -194,7 +167,7 @@ jobs:
 
   # Runs only when everything above succeeded. The one job that may write to the repository.
   draft:
-    needs: [version, macos, desktop, sign, update]
+    needs: [version, macos, sign, update]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Writes latest.json, which tells an installed DocDazi where its update is.
-// Usage: update-manifest.mjs <folder with the signed installers> <version>
+// Usage: update-manifest.mjs <folder with the signed installer> <version>
 //
-// Each signature is first checked with the public key the app carries: a release signed with
+// The signature is first checked with the public key the app carries: a release signed with
 // another key could never be installed by anyone.
 
 import { createHash, createPublicKey, verify } from 'node:crypto';
@@ -28,11 +28,9 @@ export function check(file, signature, pubkey, version) {
 if (import.meta.filename === process.argv[1]) {
   const [, , folder, version] = process.argv;
   const { plugins } = JSON.parse(readFileSync(join(import.meta.dirname, '../src-tauri/tauri.conf.json'), 'utf8'));
-  const platforms = {};
-  for (const [platform, name] of [['windows-x86_64', `DocDazi-${version}-windows-x64-setup.exe`], ['linux-x86_64', `DocDazi-${version}-linux-x64.AppImage`]]) {
-    const signature = readFileSync(join(folder, `${name}.sig`), 'utf8').trim();
-    check(readFileSync(join(folder, name)), signature, plugins.updater.pubkey, version);
-    platforms[platform] = { signature, url: `https://github.com/eiaao/docdazi/releases/download/v${version}/${name}` };
-  }
-  writeFileSync(join(folder, 'latest.json'), `${JSON.stringify({ version, platforms }, null, 2)}\n`);
+  const name = `DocDazi-${version}-windows-x64-setup.exe`;
+  const signature = readFileSync(join(folder, `${name}.sig`), 'utf8').trim();
+  check(readFileSync(join(folder, name)), signature, plugins.updater.pubkey, version);
+  const url = `https://github.com/eiaao/docdazi/releases/download/v${version}/${name}`;
+  writeFileSync(join(folder, 'latest.json'), `${JSON.stringify({ version, platforms: { 'windows-x86_64': { signature, url } } }, null, 2)}\n`);
 }
