@@ -45,7 +45,7 @@ npx playwright install chromium
 
 ## 工作规则
 
-- 每期完成后在 Windows 上验收，再开始下一期。合并到 `main` 需要仓库所有者明确同意。不新增 CI 工作流。
+- 每期完成后在 Windows 上验收，再开始下一期。合并到 `main` 需要仓库所有者明确同意。发布走 `.github/workflows/desktop.yml`（2026-12-25 仓库所有者同意建立发布流程）；除此之外不新增 CI 工作流。
 - 先写会失败的测试，再修。不为了通过而删除或放宽测试。
 - 外部数据只在入口校验一次；不吞错误；不给不可能的状态加分支；不提前抽象。
 - 同一处设计连续两轮都在补漏洞时，停下来换统一模型。“冻结”模型就是这样来的。
@@ -214,13 +214,25 @@ npx playwright install chromium
 - 代码块先写到临时文件再运行，避开命令行的长度和引号规则。脚本放进一个 Job，停止时一起结束。
 - 同一张流程图会同时出现在屏幕和打印页里，每次插入都换 SVG 标识，否则箭头不显示。
 
+### 发布新版本
+
+macOS、Windows 和 Linux 的安装包由 `.github/workflows/desktop.yml` 从同一个提交构建。测试或构建有一项失败，就不会产生发布。
+
+1. 把版本号改成一致的新值，更新 `CHANGELOG.md`，合并到 `main`。`scripts/release-version.py` 列出并检查所有写版本号的地方。
+2. 在 GitHub 的 Actions 里选这个工作流，对 `main` 点 Run workflow。
+3. 完成后 Releases 里有一个草稿 `v<版本号>`，附安装包和 `SHA256SUMS.txt`。下载检查，再点 Publish release。标签在这时创建，指向构建用的提交；标签触发的那次运行发现版本已公开，不会再构建。
+
+重复运行会用新草稿替换旧草稿，在网页上改过的说明不保留，要改就改 `.github/release-notes.md`。已公开的版本不会被改动，要重新发布就提高版本号。直接推送 `v*` 标签也会构建，标签必须与版本号一致。
+
+Linux 包只经过自动测试和构建，没有在实际桌面上测试过。
+
 ### 发布自动更新
 
 更新包用 Tauri 的更新签名校验，公钥在 `tauri.conf.json` 的 `plugins.updater.pubkey`。签名同时绑定版本号（`requireSignedVersion`），旧包不能冒充新版本。它与 Windows 代码签名无关，首次安装仍有 SmartScreen 提示。
 
 1. 生成密钥（只做一次，私钥和密码由仓库所有者保管；丢失后，已安装的旧版本无法再自动更新）：`npx tauri signer generate -w <私钥路径>`。
 2. 把公钥填入 `tauri.conf.json`。
-3. 发布时设置 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，并打开 `bundle.createUpdaterArtifacts`。平时构建不需要私钥。
+3. 在发布工作流的 `tauri build` 一步设置 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，并打开 `bundle.createUpdaterArtifacts`。平时构建不需要私钥。
 4. 发布页要有 `latest.json` 和带 `.sig` 签名的安装包。
 
 ## 第 4 期：更多文件类型和编码

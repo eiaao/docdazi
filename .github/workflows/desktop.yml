@@ -1,74 +1,146 @@
-name: Desktop (Windows & Linux)
+name: Release (macOS, Windows & Linux)
 
+# Builds every installer from one commit and puts them in a draft release, which the owner checks and
+# publishes by hand. The release is called v<version in the source>; publishing it creates the tag.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Release tag that receives the installers
-        required: true
-        default: v0.1.0
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release
 
 jobs:
-  build:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      public: ${{ steps.version.outputs.public }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the version, the tag and earlier releases
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSHED_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          VERSION=$(./scripts/release-version.py ${PUSHED_TAG:+"$PUSHED_TAG"})
+          export TAG="v$VERSION"
+          # An annotated tag lists its commit last.
+          TAGGED=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)
+          if [ -n "$TAGGED" ] && [ "$TAGGED" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG is on $TAGGED, but this run builds $GITHUB_SHA."
+            exit 1
+          fi
+          PUBLIC=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name == env.TAG and (.draft | not)) | .html_url')
+          if [ -n "$PUBLIC" ] && [ -z "$PUSHED_TAG" ]; then
+            echo "::error::$TAG is already public: $PUBLIC. Raise the version to release again."
+            exit 1
+          fi
+          # Publishing the draft creates the tag, which starts this workflow once more.
+          if [ -n "$PUBLIC" ]; then echo "::notice::$TAG is already public; nothing to build."; fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "public=$PUBLIC" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: version
+    if: needs.version.outputs.public == ''
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: swift test
+      - run: ./scripts/build-dmg.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist.noindex/*.dmg
+          if-no-files-found: error
+
+  desktop:
+    needs: version
+    if: needs.version.outputs.public == ''
     strategy:
-      fail-fast: false
       matrix:
         include:
-          - platform: ubuntu-22.04
-            args: --bundles appimage,deb
-          - platform: windows-latest
-            args: --bundles nsis
-    runs-on: ${{ matrix.platform }}
+          - name: windows
+            runner: windows-latest
+            bundles: nsis
+          - name: linux
+            runner: ubuntu-22.04
+            bundles: appimage,deb
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Linux build dependencies
-        if: startsWith(matrix.platform, 'ubuntu')
+        if: matrix.name == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: desktop/package-lock.json
 
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: npm ci
+      - run: npm test
+      - run: npm run check:contract
+      # Tauri reads the built pages while it compiles.
+      - run: npm run build
+      - run: cargo test --locked
+        working-directory: desktop/src-tauri
+      - run: npx tauri build --bundles ${{ matrix.bundles }} -- --locked
 
-      - uses: swatinem/rust-cache@v2
+      - name: Name the installers
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir installers
+          cd src-tauri/target/release/bundle
+          if [ '${{ matrix.name }}' = windows ]; then
+            mv "nsis/DocDazi_${VERSION}_x64-setup.exe" "$GITHUB_WORKSPACE/desktop/installers/DocDazi-$VERSION-windows-x64-setup.exe"
+          else
+            mv "appimage/DocDazi_${VERSION}_amd64.AppImage" "$GITHUB_WORKSPACE/desktop/installers/DocDazi-$VERSION-linux-x64.AppImage"
+            mv "deb/DocDazi_${VERSION}_amd64.deb" "$GITHUB_WORKSPACE/desktop/installers/DocDazi-$VERSION-linux-x64.deb"
+          fi
+
+      - uses: actions/upload-artifact@v7
         with:
-          workspaces: desktop/src-tauri -> target
+          name: ${{ matrix.name }}
+          path: desktop/installers/*
+          if-no-files-found: error
 
-      - name: Install frontend dependencies
-        working-directory: desktop
-        run: npm ci
-
-      # Upload into an existing release (keeps its title and notes); create one only when missing.
-      - name: Find release
-        id: release
-        shell: bash
+  # Runs only when every platform succeeded. The one job that may write to the repository.
+  draft:
+    needs: [version, macos, desktop]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: installers
+          merge-multiple: true
+      - run: sha256sum -- * | tee SHA256SUMS.txt
+        working-directory: installers
+      - run: ./scripts/draft-release.sh "v$VERSION" "$GITHUB_SHA" installers
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.inputs.tag || github.ref_name }}
-        run: |
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "id=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json databaseId --jq .databaseId 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
-
-      - uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          projectPath: desktop
-          releaseId: ${{ steps.release.outputs.id }}
-          tagName: ${{ steps.release.outputs.id == '' && steps.release.outputs.tag || '' }}
-          releaseName: ${{ steps.release.outputs.id == '' && format('DocDazi {0}', steps.release.outputs.tag) || '' }}
-          releaseDraft: false
-          prerelease: false
-          releaseAssetNamePattern: DocDazi-[version]-[platform]-[arch][setup][ext]
-          args: ${{ matrix.args }}
+          VERSION: ${{ needs.version.outputs.version }}
