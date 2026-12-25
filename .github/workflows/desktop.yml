@@ -130,9 +130,71 @@ jobs:
           path: desktop/installers/*
           if-no-files-found: error
 
-  # Runs only when every platform succeeded. The one job that may write to the repository.
+  # The only job that sees the signing key, in the one step that signs.
+  sign:
+    needs: [version, desktop]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: desktop
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: '{windows,linux}'
+          path: desktop/installers
+          merge-multiple: true
+      - name: Sign what the app can update itself with
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          for file in installers/*.exe installers/*.AppImage; do npx tauri signer sign --app-version "$VERSION" "$file"; done
+      - run: node scripts/update-manifest.mjs installers "$VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signatures
+          path: |
+            desktop/installers/*.sig
+            desktop/installers/latest.json
+          if-no-files-found: error
+
+  # An older version updates itself to the very files that go in the release.
+  update:
+    needs: [version, sign]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+        shell: bash
+      - run: npm ci
+      - run: npx tauri build --bundles nsis --config '{"version":"0.0.1"}'
+        shell: bash
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: '{windows,signatures}'
+          path: desktop/release
+          merge-multiple: true
+      - run: ./scripts/check-update.ps1 -OldInstaller (Get-Item src-tauri/target/release/bundle/nsis/*_0.0.1_x64-setup.exe).FullName -OldVersion 0.0.1 -Release (Get-Item release).FullName -Version '${{ needs.version.outputs.version }}'
+        shell: pwsh
+
+  # Runs only when everything above succeeded. The one job that may write to the repository.
   draft:
-    needs: [version, macos, desktop]
+    needs: [version, macos, desktop, sign, update]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
