@@ -29,6 +29,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "appimage", "deb"],
+    "publisher": "eiaao",
     "category": "Productivity",
     "shortDescription": "A lightweight Markdown reader and editor",
     "longDescription": "DocDazi reads and edits Markdown: GitHub Flavored Markdown, HTML, code highlighting, alerts, and Mermaid diagrams, without accounts or telemetry.",
@@ -46,7 +47,7 @@
       }
     ],
     "windows": {
-      "nsis": { "installMode": "currentUser", "installerHooks": "./open-with.nsh" }
+      "nsis": { "installMode": "currentUser", "installerIcon": "icons/icon.ico", "uninstallerIcon": "icons/icon.ico", "languages": ["English", "SimpChinese", "Spanish"], "installerHooks": "./open-with.nsh" }
     },
     "linux": {
       "deb": { "section": "text" }

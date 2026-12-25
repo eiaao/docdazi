@@ -83,6 +83,39 @@
   DeleteRegValue SHCTX "Software\Classes\.${EXT}\OpenWithProgids" "${OPEN_WITH_PROGID}"
 !macroend
 
+; Tauri notes the previous default app of Markdown as "<name>_backup" and puts it back on removal.
+; The name is the one in fileAssociations.
+!define MARKDOWN_PROGID "Markdown document"
+
+!macro EACH_MARKDOWN ACTION
+  !insertmacro ${ACTION} "md"
+  !insertmacro ${ACTION} "markdown"
+  !insertmacro ${ACTION} "mdown"
+  !insertmacro ${ACTION} "mkd"
+!macroend
+
+; Installing over an existing copy: without this, DocDazi itself would be noted as the previous app.
+!macro RESTORE_PREVIOUS EXT
+  ReadRegStr $R0 SHCTX "Software\Classes\.${EXT}" ""
+  ${If} $R0 == "${MARKDOWN_PROGID}"
+    ReadRegStr $R0 SHCTX "Software\Classes\.${EXT}" "${MARKDOWN_PROGID}_backup"
+    WriteRegStr SHCTX "Software\Classes\.${EXT}" "" "$R0"
+  ${EndIf}
+!macroend
+
+; An empty default would hide the one set for all users.
+!macro FORGET_PREVIOUS EXT
+  DeleteRegValue SHCTX "Software\Classes\.${EXT}" "${MARKDOWN_PROGID}_backup"
+  ReadRegStr $R0 SHCTX "Software\Classes\.${EXT}" ""
+  ${If} $R0 == ""
+    DeleteRegValue SHCTX "Software\Classes\.${EXT}" ""
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  !insertmacro EACH_MARKDOWN RESTORE_PREVIOUS
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   WriteRegStr SHCTX "Software\Classes\${OPEN_WITH_PROGID}" "" "${PRODUCTNAME}"
   WriteRegStr SHCTX "Software\Classes\${OPEN_WITH_PROGID}\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
@@ -91,6 +124,7 @@
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  !insertmacro EACH_MARKDOWN FORGET_PREVIOUS
   !insertmacro EACH_OPEN_WITH REMOVE_OPEN_WITH
   DeleteRegKey SHCTX "Software\Classes\${OPEN_WITH_PROGID}"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
