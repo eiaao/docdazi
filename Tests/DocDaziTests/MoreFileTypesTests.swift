@@ -483,13 +483,20 @@ final class MoreFileTypesTests: XCTestCase {
         try write(pages: 5)
         let (store, _) = try shown(file)
         let first = try XCTUnwrap(store.viewerController.content as? PDFView)
+        // A slow machine takes longer than one turn of the run loop to change the page.
+        func page(of view: PDFView) -> Int? {
+            let deadline = Date().addingTimeInterval(5)
+            func current() -> Int? { view.currentPage.flatMap { view.document?.index(for: $0) } }
+            while current() != 3, Date() < deadline { settle() }
+            return current()
+        }
         first.go(to: try XCTUnwrap(first.document?.page(at: 3)))
+        XCTAssertEqual(page(of: first), 3)
         try write(pages: 6)
         store.reload()
-        settle()
         let second = try XCTUnwrap(store.viewerController.content as? PDFView)
         XCTAssertEqual(second.document?.pageCount, 6)
-        XCTAssertEqual(second.currentPage.flatMap { second.document?.index(for: $0) }, 3)
+        XCTAssertEqual(page(of: second), 3)
     }
 
     func testSoundStopsWhenItsTabOrWindowGoesAway() throws {
