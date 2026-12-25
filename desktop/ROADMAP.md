@@ -14,7 +14,7 @@
 | 1 | 多窗口、双窗格、更多文件类型 | 已实现，仓库所有者已在 Windows 上验收（1.1–1.9） |
 | 2 | 本仓库对 macOS 版的改动（中文、右侧大纲、Git 等） | 已实现，仓库所有者已在 Windows 上验收（2.1–2.11） |
 | 3a | 笔记与文件：3.1–3.7、3.13 | 已实现，仓库所有者已在 Windows 上验收 |
-| 3b | 网页、终端、演示、数学公式、导出、更新：3.8–3.12、3.14、3.15 | 已实现，仓库所有者已在 Windows 上验收；自动更新待填入正式公钥 |
+| 3b | 网页、终端、演示、数学公式、导出、更新：3.8–3.12、3.14、3.15 | 已实现，仓库所有者已在 Windows 上验收；自动更新由发布工作流实测 |
 | 4 | 图片、PDF、音视频、SVG、Jupyter 笔记，GBK 和 UTF-16 编码（macOS f326ba4..d3d1ff4） | 已实现，仓库所有者已在 Windows 上验收 |
 
 第 0 期最后两批修复（4dcfce3、7f0ff84）没有再经代码审查。
@@ -45,7 +45,7 @@ npx playwright install chromium
 
 ## 工作规则
 
-- 每期完成后在 Windows 上验收，再开始下一期。合并到 `main` 需要仓库所有者明确同意。不新增 CI 工作流。
+- 每期完成后在 Windows 上验收，再开始下一期。合并到 `main` 需要仓库所有者明确同意。发布走 `.github/workflows/desktop.yml`（2026-12-25 仓库所有者同意建立发布流程）；除此之外不新增 CI 工作流。
 - 先写会失败的测试，再修。不为了通过而删除或放宽测试。
 - 外部数据只在入口校验一次；不吞错误；不给不可能的状态加分支；不提前抽象。
 - 同一处设计连续两轮都在补漏洞时，停下来换统一模型。“冻结”模型就是这样来的。
@@ -214,14 +214,28 @@ npx playwright install chromium
 - 代码块先写到临时文件再运行，避开命令行的长度和引号规则。脚本放进一个 Job，停止时一起结束。
 - 同一张流程图会同时出现在屏幕和打印页里，每次插入都换 SVG 标识，否则箭头不显示。
 
-### 发布自动更新
+### 发布新版本
+
+macOS 和 Windows 的安装包由 `.github/workflows/desktop.yml` 从同一个提交构建。测试或构建有一项失败，就不会产生发布。
+
+1. 把版本号改成一致的新值，更新 `CHANGELOG.md`，合并到 `main`。`scripts/release-version.py` 列出并检查所有写版本号的地方。
+2. 在 GitHub 的 Actions 里选这个工作流，对 `main` 点 Run workflow。
+3. 完成后 Releases 里有一个草稿 `v<版本号>`，附安装包、更新签名、`latest.json` 和 `SHA256SUMS.txt`。下载检查，再点 Publish release。标签在这时创建，指向构建用的提交；标签触发的那次运行发现版本已公开，不会再构建。
+
+重复运行会用新草稿替换旧草稿，在网页上改过的说明不保留，要改就改 `.github/release-notes.md`。已公开的版本不会被改动，要重新发布就提高版本号。直接推送 `v*` 标签也会构建，标签必须与版本号一致。
+
+macOS 任务若显示 “not acquired by Runner”，是 GitHub 当时没有空闲的 macOS 机器，与代码无关，点 Re-run failed jobs 即可，用的仍是同一个提交。
+
+0.1.0 不提供 Linux 包，等在真实桌面上测过再加进发布流程。代码和 Tauri 配置都保留，在 Linux 上用 `npx tauri build` 仍可自行构建。
+
+### 自动更新的签名
 
 更新包用 Tauri 的更新签名校验，公钥在 `tauri.conf.json` 的 `plugins.updater.pubkey`。签名同时绑定版本号（`requireSignedVersion`），旧包不能冒充新版本。它与 Windows 代码签名无关，首次安装仍有 SmartScreen 提示。
 
-1. 生成密钥（只做一次，私钥和密码由仓库所有者保管；丢失后，已安装的旧版本无法再自动更新）：`npx tauri signer generate -w <私钥路径>`。
-2. 把公钥填入 `tauri.conf.json`。
-3. 发布时设置 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，并打开 `bundle.createUpdaterArtifacts`。平时构建不需要私钥。
-4. 发布页要有 `latest.json` 和带 `.sig` 签名的安装包。
+- 私钥和密码在 GitHub 机密 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 里，仓库所有者另存一份。丢失后，已安装的旧版本无法再自动更新。
+- 只有发布工作流的 `sign` 任务用到私钥，平时构建不需要。安装包就是更新包，签名后得到 `.sig`；`scripts/update-manifest.mjs` 先用应用里的公钥验证签名，再写出 `latest.json`。
+- `update` 任务装一个 0.0.1，让它自己更新到即将发布的安装包，并确认改过的安装包和改过的版本号会被拒绝。
+- macOS 的应用内更新需要 Developer ID 签名，目前只能手动下载。
 
 ## 第 4 期：更多文件类型和编码
 

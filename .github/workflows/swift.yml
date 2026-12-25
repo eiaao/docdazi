@@ -1,5 +1,12 @@
 name: Swift
-on: [push, pull_request]
+# Once per commit: macOS machines are scarce, and a job that gets none within 15 minutes fails.
+on:
+  push:
+    branches: [main]
+  pull_request:
+concurrency:
+  group: swift-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: macos-26

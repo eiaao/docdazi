@@ -18,6 +18,17 @@ trap 'rm -rf "$STAGING"' EXIT
 # ditto preserves the app bundle's metadata and signature.
 ditto "$APP" "$STAGING/DocDazi.app"
 ln -s /Applications "$STAGING/Applications"
+# macOS blocks the first launch of a downloaded app that has no Developer ID signature.
+FIRST_LAUNCH=""
+SIGNATURE=$(codesign -dvv "$APP" 2>&1)
+case "$SIGNATURE" in
+    *"Authority=Developer ID Application"*) ;;
+    *) FIRST_LAUNCH="
+This build is not notarized by Apple, so macOS blocks the first launch. Close the message, open
+**System Settings › Privacy & Security**, scroll down and click **Open Anyway** next to DocDazi.
+On macOS 14, Control-click the app and choose **Open** instead.
+" ;;
+esac
 cat > "$STAGING/README.md" <<INSTALL
 # DocDazi ${VERSION}
 
@@ -26,7 +37,7 @@ cat > "$STAGING/README.md" <<INSTALL
 1. Drag **DocDazi** into **Applications**.
 2. Eject this disk image.
 3. Open DocDazi from Applications.
-
+${FIRST_LAUNCH}
 Requires macOS 14 or later, on Apple silicon or Intel.
 
 ## Start

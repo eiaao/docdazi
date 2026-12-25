@@ -21,7 +21,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDYwM0Q1RDY4OTk3Q0VGQzkKUldUSjczeVphRjA5WU1hRGZHbThqWG8zNkR3elZDK0ptZGRmZVVRK1RhTzJva0ZMUko0YUdpeHcK",
       "endpoints": ["https://github.com/eiaao/docdazi/releases/latest/download/latest.json"],
       "requireSignedVersion": true
     }
@@ -29,6 +29,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "appimage", "deb"],
+    "publisher": "aming",
     "category": "Productivity",
     "shortDescription": "A lightweight Markdown reader and editor",
     "longDescription": "DocDazi reads and edits Markdown: GitHub Flavored Markdown, HTML, code highlighting, alerts, and Mermaid diagrams, without accounts or telemetry.",
@@ -46,7 +47,7 @@
       }
     ],
     "windows": {
-      "nsis": { "installMode": "currentUser", "installerHooks": "./open-with.nsh" }
+      "nsis": { "installMode": "currentUser", "installerIcon": "icons/icon.ico", "uninstallerIcon": "icons/icon.ico", "languages": ["English", "SimpChinese", "Spanish"], "installerHooks": "./open-with.nsh" }
     },
     "linux": {
       "deb": { "section": "text" }
