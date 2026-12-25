@@ -112,11 +112,20 @@
   ${EndIf}
 !macroend
 
+; Silent and passive installs do not note their language, and the uninstaller would ask for one.
+!macro NOTE_LANGUAGE
+  ReadRegStr $R0 "${MUI_LANGDLL_REGISTRY_ROOT}" "${MUI_LANGDLL_REGISTRY_KEY}" "${MUI_LANGDLL_REGISTRY_VALUENAME}"
+  ${If} $R0 == ""
+    WriteRegStr "${MUI_LANGDLL_REGISTRY_ROOT}" "${MUI_LANGDLL_REGISTRY_KEY}" "${MUI_LANGDLL_REGISTRY_VALUENAME}" $LANGUAGE
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro EACH_MARKDOWN RESTORE_PREVIOUS
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  !insertmacro NOTE_LANGUAGE
   WriteRegStr SHCTX "Software\Classes\${OPEN_WITH_PROGID}" "" "${PRODUCTNAME}"
   WriteRegStr SHCTX "Software\Classes\${OPEN_WITH_PROGID}\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
   !insertmacro EACH_OPEN_WITH ADD_OPEN_WITH
