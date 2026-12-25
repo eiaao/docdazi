@@ -119,6 +119,11 @@ jobs:
             mv "deb/DocDazi_${VERSION}_amd64.deb" "$GITHUB_WORKSPACE/desktop/installers/DocDazi-$VERSION-linux-x64.deb"
           fi
 
+      - name: Install, open a file, install again and uninstall
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: ./scripts/check-installer.ps1 -Installer (Get-Item installers/*-setup.exe).FullName -Version '${{ needs.version.outputs.version }}'
+
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
