@@ -19,7 +19,8 @@
 <p align="center"><a href="#下载">下载</a> · <a href="#核心特性">核心特性</a> · <a href="#从源码构建">从源码构建</a> · <a href="#macos-与-windows-的差异">平台差异</a> · <a href="#快捷键">快捷键</a></p>
 
 <p align="center">
-  <img src="docs/screenshots/reading-zh.webp" alt="文档搭子的阅读界面：左侧是文件树，中间是排版后的 Markdown，右侧是文档大纲" width="920">
+  <a href="https://github.com/eiaao/docdazi/releases/download/v0.1.0/docdazi-60s.mp4"><img src="docs/video/docdazi-zh.gif" alt="介绍动画：AI 改完文件后，在文档搭子里查看改了哪些文件、改在哪里，并对照数据核对" width="920"></a>
+  <br><sub>点击画面，下载完整的介绍视频（60 秒，带配乐，11 MB）</sub>
 </p>
 
 项目文件夹里很少只有 Markdown。README、脚本、CSV、不断增长的日志、别人发来的 PDF，文档搭子都能打开，并用适合阅读的样子显示。
@@ -42,6 +43,10 @@
 - **Windows**：如果出现 SmartScreen 提示，点“更多信息”，再点“仍要运行”。
 
 ## 核心特性
+
+<p align="center">
+  <img src="docs/screenshots/reading-zh.webp" alt="文档搭子的阅读界面：左侧是文件树，中间是排版后的 Markdown，右侧是文档大纲" width="920">
+</p>
 
 ### 左边写，右边看
 
