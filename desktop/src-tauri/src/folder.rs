@@ -99,6 +99,10 @@ fn open_action(path: &Path, name: &str, kind: FileType, names: &Names) -> io::Re
     Ok(if opens_in_system(path) { OpenAction::System } else { OpenAction::Reveal })
 }
 
+pub fn is_read_here(path: &Path, name: &str, kind: FileType, names: &Names) -> bool {
+    open_action(path, name, kind, names).is_ok_and(|action| action == OpenAction::Reader)
+}
+
 #[cfg(windows)]
 fn has_hidden_attribute(entry: &DirEntry) -> bool {
     use std::os::windows::fs::MetadataExt;
@@ -114,14 +118,14 @@ fn has_hidden_attribute(_: &DirEntry) -> bool {
 
 /// Explorer's order: numbers inside names count as numbers.
 #[cfg(windows)]
-fn natural(a: &str, b: &str) -> Ordering {
+pub fn natural(a: &str, b: &str) -> Ordering {
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     // Both end in NUL and live through the call.
     unsafe { windows_sys::Win32::UI::Shell::StrCmpLogicalW(wide(a).as_ptr(), wide(b).as_ptr()) }.cmp(&0)
 }
 
 #[cfg(not(windows))]
-fn natural(a: &str, b: &str) -> Ordering {
+pub fn natural(a: &str, b: &str) -> Ordering {
     a.to_lowercase().cmp(&b.to_lowercase())
 }
 

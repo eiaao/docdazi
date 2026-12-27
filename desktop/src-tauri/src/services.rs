@@ -8,9 +8,11 @@ use crate::lifecycle::SessionSink;
 use crate::pathkey;
 use crate::recovery::{RecoveryEntry, RecoveryStore};
 use crate::registry::{ClaimResult, Registry, SaveAsSlot};
+use crate::seen::{Based, Seen};
 use crate::session::SessionData;
-use crate::store::{self, Recent, SharedStore};
+use crate::store::{self, Prefs, Recent, SharedStore};
 use serde::Serialize;
+use serde_json::{Map, Value};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -106,11 +108,19 @@ pub struct Services {
     pub recovery: RecoveryStore,
     pub store: SharedStore,
     pub history: History,
+    pub seen: Seen,
+}
+
+/// On unless it was switched off.
+fn follows_changes(prefs: &Prefs) -> bool {
+    prefs.values.get("trackChanges") != Some(&Value::Bool(false))
 }
 
 impl Services {
     pub fn open(dir: &Path) -> io::Result<Self> {
-        Ok(Services { registry: Registry::default(), locks: KeyLocks::default(), recovery: RecoveryStore::open(dir)?, store: SharedStore::open(dir)?, history: History::open(dir) })
+        let store = SharedStore::open(dir)?;
+        let seen = Seen::open(dir, follows_changes(&store.prefs()));
+        Ok(Services { registry: Registry::default(), locks: KeyLocks::default(), recovery: RecoveryStore::open(dir)?, store, history: History::open(dir), seen })
     }
 
     pub fn claim_open(&self, path: &str, window: &str, tab: &str, request: &str) -> AppResult<ClaimResult> {
@@ -133,7 +143,7 @@ impl Services {
 
     /// Writes the file, then keeps the text it replaced as an earlier version. A version that cannot
     /// be kept does not undo a save that went well.
-    fn write_keeping(&self, file: &pathkey::Resolved, text: &str, format: Format, expected: &Expected) -> AppResult<Baseline> {
+    fn write_keeping(&self, file: &pathkey::Resolved, text: &str, format: Format, expected: &Expected, based: Based) -> AppResult<Baseline> {
         let now = SystemTime::now();
         let report = |err: AppError| eprintln!("DocDazi: no version kept of {}: {err}", file.path.display());
         let replaced = match self.history.due(&file.key, now) {
@@ -145,18 +155,24 @@ impl Services {
                 None
             }
         };
-        let baseline = disk::write_document(&file.path, text, format, expected)?;
+        let baseline = self.seen.saving(&file.path, based, || disk::write_document(&file.path, text, format, expected))?;
         if let Some(old) = replaced {
             self.history.keep(&file.key, &old, now).unwrap_or_else(report);
         }
         Ok(baseline)
     }
 
+    #[cfg(test)]
     pub fn write_document(&self, path: &str, text: &str, format: impl Into<Format>, expected: &Expected) -> AppResult<Baseline> {
+        self.write_based(path, text, format, expected, None)
+    }
+
+    /// `based`: the hash the document was read or saved with last; without it all of the text was made here.
+    pub fn write_based(&self, path: &str, text: &str, format: impl Into<Format>, expected: &Expected, based: Option<&str>) -> AppResult<Baseline> {
         let file = pathkey::resolve(path)?;
         let lock = self.locks.get(&file.key);
         let _guard = lock.lock().expect("path lock");
-        let baseline = self.write_keeping(&file, text, format.into(), expected)?;
+        let baseline = self.write_keeping(&file, text, format.into(), expected, based.map_or(Based::Own, Based::On))?;
         self.registry.refresh_id(&file.key, baseline.file_id.clone());
         Ok(baseline)
     }
@@ -177,7 +193,7 @@ impl Services {
         let written = {
             let lock = self.locks.get(&file.key);
             let _guard = lock.lock().expect("path lock");
-            self.write_keeping(&file, text, format.into(), expected)
+            self.write_keeping(&file, text, format.into(), expected, Based::Own)
         };
         match (slot, written) {
             (SaveAsSlot::Reserved { key }, Ok(baseline)) => {
@@ -198,6 +214,23 @@ impl Services {
 
     pub fn stat_document(&self, path: &str) -> AppResult<Option<Baseline>> {
         disk::stat(&pathkey::normalize(path)?)
+    }
+
+    pub fn update_prefs(&self, patch: Map<String, Value>) -> AppResult<Prefs> {
+        let prefs = self.store.update_prefs(patch).map_err(|e| AppError::io_at(e, "prefs.json"))?;
+        self.seen.switch(follows_changes(&prefs))?;
+        Ok(prefs)
+    }
+
+    /// Files the app makes besides documents are nobody's changes either.
+    pub fn made(&self, path: &Path) -> AppResult<()> {
+        self.seen.saving(path, Based::Own, || Ok(()))
+    }
+
+    /// The same for an image in `place`, from the document's folder.
+    pub fn made_beside(&self, document: &str, place: &str) -> AppResult<()> {
+        let document = pathkey::normalize(document)?;
+        self.made(&pathkey::normalize(&document.with_file_name(place).to_string_lossy())?)
     }
 
     /// Writes the draft to Recovered and adds it to the recent files.

@@ -3,7 +3,6 @@
 
 use crate::encoding::{self, Encoding};
 use crate::error::{AppError, AppResult};
-use crate::git::Tail;
 use crate::pathkey;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
@@ -54,6 +53,13 @@ impl<'de> Deserialize<'de> for Expected {
             other => Err(D::Error::custom(format!("expected must be a baseline, \"absent\" or null, got {other}"))),
         }
     }
+}
+
+/// The part of a long log that is shown: bytes `start..end` of the file as it was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Tail {
+    pub start: u64,
+    pub end: u64,
 }
 
 #[derive(Debug, Serialize)]

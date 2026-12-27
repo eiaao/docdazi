@@ -15,6 +15,7 @@ use crate::picture;
 use crate::print;
 use crate::recovery::{self, RecoveryEntry, RecoveryRecord};
 use crate::registry::ClaimResult;
+use crate::seen::{Compared, Looked, Unlooked};
 use crate::services::{SaveAsResult, Services};
 use crate::session::Snapshot;
 use crate::store::{Prefs, Recent};
@@ -101,9 +102,19 @@ pub struct Written {
     baseline: Baseline,
 }
 
+/// `based`: the hash the document was read or saved with last; a file made here has none.
 #[tauri::command]
-pub async fn write_document(state: State<'_, AppState>, path: String, text: String, line_ending: LineEnding, encoding: Encoding, expected: Expected) -> AppResult<Written> {
-    blocking(&state.services, move |s| s.write_document(&path, &text, Format { line_ending, encoding }, &expected).map(|baseline| Written { baseline })).await
+#[allow(clippy::too_many_arguments)]
+pub async fn write_document(
+    state: State<'_, AppState>,
+    path: String,
+    text: String,
+    line_ending: LineEnding,
+    encoding: Encoding,
+    expected: Expected,
+    based: Option<String>,
+) -> AppResult<Written> {
+    blocking(&state.services, move |s| s.write_based(&path, &text, Format { line_ending, encoding }, &expected, based.as_deref()).map(|baseline| Written { baseline })).await
 }
 
 #[tauri::command]
@@ -223,7 +234,7 @@ pub fn get_prefs(state: State<'_, AppState>) -> Prefs {
 
 #[tauri::command]
 pub fn update_prefs(app: AppHandle, state: State<'_, AppState>, patch: Map<String, Value>) -> AppResult<Prefs> {
-    let prefs = state.services.store.update_prefs(patch).map_err(|e| AppError::io_at(e, "prefs.json"))?;
+    let prefs = state.services.update_prefs(patch)?;
     broadcast(&app, "prefs-changed", &prefs);
     Ok(prefs)
 }
@@ -481,10 +492,40 @@ pub async fn git_status(state: State<'_, AppState>, path: String) -> AppResult<O
     blocking(&state.services, move |_| git::status(Path::new(&path))).await
 }
 
-/// `text` is what is on screen; without it only whether Git tracks the file is looked up.
+// What changed since the user saw it last (seen.rs)
+
+/// The files of a working folder with something not looked at yet.
 #[tauri::command]
-pub async fn git_lines(state: State<'_, AppState>, path: String, text: Option<String>, tail: Option<git::Tail>) -> AppResult<git::Lines> {
-    blocking(&state.services, move |_| git::lines(Path::new(&path), text.as_deref(), tail)).await
+pub async fn unseen_files(state: State<'_, AppState>, folder: String, names: Names) -> AppResult<Unlooked> {
+    blocking(&state.services, move |s| s.seen.unlooked(&folder, &names)).await
+}
+
+/// `hash` is that of the baseline of the document; `text` is given only when it has edits.
+#[tauri::command]
+pub async fn compare_seen(state: State<'_, AppState>, folder: String, path: String, hash: String, text: Option<String>) -> AppResult<Compared> {
+    blocking(&state.services, move |s| s.seen.compare(&folder, &path, &hash, text.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn mark_seen(state: State<'_, AppState>, folder: String, files: Vec<Looked>) -> AppResult<()> {
+    blocking(&state.services, move |s| s.seen.see(&folder, files)).await
+}
+
+/// Takes the last `mark_seen` of the folder back.
+#[tauri::command]
+pub async fn undo_seen(state: State<'_, AppState>, folder: String) -> AppResult<()> {
+    blocking(&state.services, move |s| s.seen.unsee(&folder)).await
+}
+
+/// In bytes.
+#[tauri::command]
+pub async fn seen_size(state: State<'_, AppState>) -> AppResult<u64> {
+    blocking(&state.services, move |s| s.seen.size()).await
+}
+
+#[tauri::command]
+pub async fn clear_seen(state: State<'_, AppState>) -> AppResult<()> {
+    blocking(&state.services, move |s| s.seen.clear()).await
 }
 
 #[derive(Serialize)]
@@ -573,18 +614,31 @@ pub fn first_file(paths: Vec<String>) -> Option<String> {
 }
 
 #[tauri::command]
-pub fn create_note(path: String, text: String) -> AppResult<()> {
-    notes::create_note(&path, &text)
+pub async fn create_note(state: State<'_, AppState>, path: String, text: String) -> AppResult<()> {
+    blocking(&state.services, move |s| {
+        notes::create_note(&path, &text)?;
+        s.made(&pathkey::normalize(&path)?)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn duplicate_file(state: State<'_, AppState>, path: String, word: String, text: Option<String>, line_ending: LineEnding, encoding: Encoding) -> AppResult<String> {
-    blocking(&state.services, move |_| notes::duplicate(&path, &word, text.as_deref(), Format { line_ending, encoding })).await
+    blocking(&state.services, move |s| {
+        let copy = notes::duplicate(&path, &word, text.as_deref(), Format { line_ending, encoding })?;
+        s.made(Path::new(&copy))?;
+        Ok(copy)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn copy_file(state: State<'_, AppState>, from: String, to: String) -> AppResult<()> {
-    blocking(&state.services, move |_| notes::copy(&from, &to)).await
+    blocking(&state.services, move |s| {
+        notes::copy(&from, &to)?;
+        s.made(&pathkey::normalize(&to)?)
+    })
+    .await
 }
 
 /// `data` is the image in base64.
@@ -593,12 +647,22 @@ pub async fn save_image(state: State<'_, AppState>, doc_path: String, extension:
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| AppError::invalid(e.to_string()))?;
     let now = chrono::Local::now().naive_local();
-    blocking(&state.services, move |_| notes::save_image(&doc_path, &extension, &bytes, now)).await
+    blocking(&state.services, move |s| {
+        let place = notes::save_image(&doc_path, &extension, &bytes, now)?;
+        s.made_beside(&doc_path, &place)?;
+        Ok(place)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn add_image(state: State<'_, AppState>, doc_path: String, image: String) -> AppResult<String> {
-    blocking(&state.services, move |_| notes::add_image(&doc_path, &image)).await
+    blocking(&state.services, move |s| {
+        let place = notes::add_image(&doc_path, &image)?;
+        s.made_beside(&doc_path, &place)?;
+        Ok(place)
+    })
+    .await
 }
 
 // Version history (history.rs)
@@ -673,8 +737,10 @@ pub fn set_fullscreen(app: AppHandle, window_label: String, fullscreen: bool) ->
 
 /// The page as it prints now, as a PDF. `letter`: US Letter instead of A4.
 #[tauri::command]
-pub async fn print_pdf(app: AppHandle, window_label: String, path: String, letter: bool) -> AppResult<()> {
-    print::to_pdf(&window(&app, &window_label)?, &pathkey::normalize(&path)?, letter).await
+pub async fn print_pdf(app: AppHandle, state: State<'_, AppState>, window_label: String, path: String, letter: bool) -> AppResult<()> {
+    let path = pathkey::normalize(&path)?;
+    print::to_pdf(&window(&app, &window_label)?, &path, letter).await?;
+    blocking(&state.services, move |s| s.made(&path)).await
 }
 
 // Updates (update.rs); installing one is `request_quit` with the reason "update"

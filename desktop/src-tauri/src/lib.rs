@@ -1,5 +1,6 @@
 mod app;
 mod commands;
+mod compare;
 mod disk;
 mod encoding;
 mod error;
@@ -14,6 +15,7 @@ mod picture;
 mod print;
 mod recovery;
 mod registry;
+mod seen;
 mod services;
 mod session;
 mod store;
@@ -77,7 +79,12 @@ pub fn run() {
             commands::resolve_asset,
             commands::scan_folder,
             commands::git_status,
-            commands::git_lines,
+            commands::unseen_files,
+            commands::compare_seen,
+            commands::mark_seen,
+            commands::undo_seen,
+            commands::seen_size,
+            commands::clear_seen,
             commands::find_folder,
             commands::add_recent_folder,
             commands::remove_recent_folder,
