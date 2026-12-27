@@ -19,6 +19,8 @@ const SETTLE: Duration = Duration::from_millis(30);
 #[derive(Clone, Serialize)]
 struct OpenForAi {
     path: String,
+    /// The user is in this window. The web view says so of windows behind others too.
+    front: bool,
 }
 
 pub fn tell(app: &AppHandle) {
@@ -108,11 +110,12 @@ fn open(app: &AppHandle, path: &str) -> bool {
         folder_of(&folders, path).and_then(|folder| coordinator.folder_window(folder))
     };
     let Some(window) = label.and_then(|label| app.get_webview_window(&label)) else { return false };
-    if let Err(err) = window.emit_to(window.label(), "open-for-ai", OpenForAi { path: path.to_string() }) {
+    let front = window.is_focused().unwrap_or(false);
+    if let Err(err) = window.emit_to(window.label(), "open-for-ai", OpenForAi { path: path.to_string(), front }) {
         eprintln!("DocDazi: open-for-ai: {err}");
         return false;
     }
-    if !window.is_focused().unwrap_or(false) {
+    if !front {
         flash(&window);
     }
     true

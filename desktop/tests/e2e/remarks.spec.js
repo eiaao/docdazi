@@ -289,13 +289,13 @@ test('notes of another folder wait there, and keys are never quoted', async ({ a
 test('what an AI opens does not take the place of what is being read', async ({ app, page }) => {
   await app.changed('/w', { '/w/plan.md': [TEXT, TEXT], '/w/b.md': ['b\n', 'b\n'] });
   await app.open('/w/plan.md');
-  await page.evaluate(() => { document.hasFocus = () => true; window.docdazi.platform.emit('open-for-ai', { path: '/w/b.md' }); });
+  await page.evaluate(() => { window.docdazi.platform.emit('open-for-ai', { path: '/w/b.md', front: true }); });
   await expect(page.locator('#toast')).toContainText('The AI opened b.md');
   await expect(page.locator('.p-doc-title')).toHaveText('plan');
   await expect(page.locator('.tab')).toHaveCount(2);
   await page.locator('#toast button').click();
   await expect(page.locator('.p-doc-title')).toHaveText('b');
-  await page.evaluate(() => { document.hasFocus = () => false; window.docdazi.platform.emit('open-for-ai', { path: '/w/plan.md' }); });
+  await page.evaluate(() => { window.docdazi.platform.emit('open-for-ai', { path: '/w/plan.md', front: false }); });
   await expect(page.locator('.p-doc-title')).toHaveText('plan');
 });
 

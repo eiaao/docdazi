@@ -1187,7 +1187,7 @@ export class Workbench {
     await this.platform.listen('close-abort', this.#whenReady((event) => this.onLifecycle({ kind: 'close-abort', ...event.payload })));
     await this.platform.listen('open-paths', (event) => this.act(this.openPaths(event.payload.paths)));
     await this.platform.listen('notes-changed', () => this.act(this.notes.refresh()));
-    await this.platform.listen('open-for-ai', (event) => this.act(this.notes.openForAi(event.payload.path)));
+    await this.platform.listen('open-for-ai', (event) => this.act(this.notes.openForAi(event.payload)));
     // A change to a file whose tab is still being restored reaches it once the tab is in place.
     await this.platform.listen('file-changed', this.#whenReady((event) => {
       const tab = this.tabs.find((item) => item.doc.path === event.payload.path);

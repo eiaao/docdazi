@@ -133,6 +133,7 @@ html { overflow: hidden; }
 .p-notes-button { display: flex; align-items: center; gap: 6px; flex: none; height: 30px; padding: 0 10px; border-radius: 8px; color: var(--muted); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
 .p-notes-button:hover { background: var(--hover); color: var(--text); }
 .p-notes-button.active { color: var(--accent); background: var(--active-bg); }
+@container (max-width: 560px) { .p-notes-button .label { display: none; } }
 .p-notes-button .count { font-variant-numeric: tabular-nums; }
 .p-notes-button .fresh { min-width: 17px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; line-height: 17px; text-align: center; }
 #app .p-notes { flex: 0 0 320px; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 10px 0 0; border-left: 1px solid var(--hairline); font-size: 13px; color: var(--sidebar-text); background: var(--paper); }

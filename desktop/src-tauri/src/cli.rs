@@ -260,8 +260,8 @@ impl Line {
         drop(lock);
         // Behind what the user is doing.
         let mut app = Command::new(&self.desk.exe);
-        app.args(["--background", &path]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        app.spawn().map_err(|e| AppError::io_at(e, &self.desk.exe))?;
+        app.args(["--background", &path]);
+        start(&mut app).map_err(|e| AppError::io_at(e, &self.desk.exe))?;
         Ok(format!("{}{shown}", self.say("正在启动文档搭子并打开：", "Starting DocDazi to open ")))
     }
 
@@ -446,6 +446,25 @@ impl Line {
     }
 }
 
+/// Starts a program that outlives this one. On Windows it would be given this one's own output as well,
+/// and whoever reads that would wait for it to end.
+fn start(program: &mut Command) -> io::Result<()> {
+    use std::process::Stdio;
+    #[cfg(windows)]
+    {
+        use std::os::windows::{io::AsRawHandle, process::CommandExt};
+        use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        for handle in [io::stdin().as_raw_handle(), io::stdout().as_raw_handle(), io::stderr().as_raw_handle()] {
+            // SAFETY: only a flag of a handle this process has; one that is not there is refused.
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+        }
+        program.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    }
+    program.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(drop)
+}
+
 /// The working folders of the windows.
 pub fn folders(session: &SessionData) -> Vec<String> {
     session.windows.iter().filter_map(|w| Some(w.snapshot.rest.get("workspace")?.as_str()?.to_string())).collect()
@@ -529,14 +548,11 @@ fn changed(seen: &Seen, folder: &str, file: Unseen, brief: bool) -> Changed {
 mod native {
     use super::*;
     use std::collections::HashMap;
-    use std::os::windows::process::CommandExt;
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
     use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
     const SHELLS: [&str; 9] = ["bash.exe", "sh.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "zsh.exe", "dash.exe", "env.exe", "winpty.exe"];
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
     /// Each process with the one that started it and its program.
     fn processes() -> io::Result<HashMap<u32, (u32, String)>> {
@@ -628,14 +644,7 @@ mod native {
                 let taken = path.with_extension("taken");
                 if batch && fs::rename(&path, &taken).is_ok() {
                     // While it is at work nothing waits, but it is there.
-                    Command::new(std::env::current_exe()?)
-                        .arg("busy")
-                        .args([dir.as_os_str(), me.as_ref(), ai.as_ref()])
-                        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn()?;
+                    start(Command::new(std::env::current_exe()?).arg("busy").args([dir.as_os_str(), me.as_ref(), ai.as_ref()]))?;
                     return Ok(Some(inbox::read(&taken)?));
                 }
             }

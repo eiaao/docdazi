@@ -288,12 +288,11 @@ export class Notes {
 
   // ---------------------------------------------------------------- what an AI asks for
 
-  /** `docdazi open`: who is typing here is not interrupted. */
-  async openForAi(path) {
+  /** `docdazi open`: who is typing here is not interrupted. `front`: the user is in this window. */
+  async openForAi({ path, front }) {
     const { tab } = this.#wb;
     if (samePath(tab?.doc.path, path)) return;
-    const behind = document.hasFocus();
-    await this.#wb.openPath(path, { newTab: true, behind });
-    if (behind) this.#wb.notify(t('La IA abrió %s', fileName(path)), { label: t('Ver'), run: () => this.#wb.openPath(path) });
+    await this.#wb.openPath(path, { newTab: true, behind: front });
+    if (front) this.#wb.notify(t('La IA abrió %s', fileName(path)), { label: t('Ver'), run: () => this.#wb.openPath(path) });
   }
 }
