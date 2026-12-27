@@ -93,6 +93,8 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
     /** What `unseen_files` says besides the files. */
     switched: false,
     trouble: null,
+    /** What of the earlier versions of files with keys could not be deleted. */
+    historyLeft: null,
     /** What `fetch_page` finds, by address. */
     pages: new Map(),
     fullscreen: false,
@@ -199,8 +201,9 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
     return !!name && !/\.log$/i.test(name) && !parts.some((part) => part.startsWith('.') || ['build', 'node_modules'].includes(part));
   };
   const isRead = (path) => !!kindOfName(path) || !disk.get(path).data;
+  const isSecret = (path) => /^(\.env|id_(rsa|dsa|ecdsa|ed25519))|\.(pem|key|ppk|p12|pfx|jks|keystore)$|^(\.npmrc|\.pypirc|[._]netrc|\.pgpass|\.htpasswd)$|credential|secret/i.test(path.split('/').pop());
   function whyNot(path, file) {
-    if (/^(\.env|id_(rsa|dsa|ecdsa|ed25519))|\.(pem|key|ppk|p12|pfx|jks|keystore)$|^(\.npmrc|\.pypirc|[._]netrc|\.pgpass|\.htpasswd)$|credential|secret/i.test(path.split('/').pop())) return 'secret';
+    if (isSecret(path)) return 'secret';
     if (file.data) return 'binary';
     return file.text.length > 1 << 20 ? 'large' : null;
   }
@@ -466,9 +469,10 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
       put(`${folder}assets/${image.split('/').pop()}`, '', { data: disk.get(image)?.data });
       return `assets/${image.split('/').pop()}`;
     },
-    file_versions({ path }) { return (core.versions.get(path) ?? []).map(({ time }) => ({ time })); },
+    file_versions({ path }) { return { secret: isSecret(path), left: state.historyLeft, versions: (core.versions.get(path) ?? []).map(({ time }) => ({ time })) }; },
+    take_history_left() { const { historyLeft } = state; return historyLeft ? [historyLeft] : []; },
     version_text({ path, time }) { return core.versions.get(path).find((version) => version.time === time).text; },
-    keep_version({ path, text }) { core.versions.set(path, [{ time: Date.now(), text }, ...(core.versions.get(path) ?? [])]); },
+    keep_version({ path, text }) { if (!isSecret(path)) core.versions.set(path, [{ time: Date.now(), text }, ...(core.versions.get(path) ?? [])]); },
     find_folder({ path }) {
       const folder = normalize(path);
       if (!commands.is_dir({ path })) return { path: null, windowLabel: null };

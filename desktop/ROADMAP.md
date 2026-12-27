@@ -207,7 +207,7 @@ npx playwright install chromium
 | 3.1 | 快速打开 | `QuickOpen.swift` |
 | 3.2 | 在文件夹中搜索（每个文件最多 1 MB） | `FolderSearch.swift` |
 | 3.3 | Wiki 链接 `[[笔记]]`，不存在时询问是否新建；侧栏反向链接 | `WikiLinks.swift` |
-| 3.4 | 版本历史：每个文件最多 50 份，恢复前先保留当前文字 | `History.swift` |
+| 3.4 | 版本历史：每个文件最多 50 份，恢复前先保留当前文字；可能含密码或密钥的文件（`seen.rs` 的名单）不留，以前留下的在启动、打开、保存和查看时删掉 | `History.swift` |
 | 3.5 | 所有标签列表（跨窗口，可筛选） | `AllTabs.swift` |
 | 3.6 | 每个文件记住阅读位置 | `Session.swift`（`ReadingPositions`）；Rust 已有 `remember_position`、`get_position` |
 | 3.7 | 选中文字粘贴网址变链接；粘贴或拖入图片存到 `assets/` | `ReaderStore.swift`（`insertImage`、`assetsFolder`） |

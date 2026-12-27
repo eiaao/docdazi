@@ -167,6 +167,16 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         recovery: started.recovery,
         _lock: started.lock,
     });
+    let services = app.state::<AppState>().services.clone();
+    let handle = app.clone();
+    let told = services.history.on_left.set(Box::new(move || {
+        if let Err(err) = handle.emit("history-left", ()) {
+            eprintln!("DocDazi: history-left: {err}");
+        }
+    }));
+    debug_assert!(told.is_ok(), "set once");
+    // Beside the start, which does not wait for it.
+    std::thread::spawn(move || services.forget_secrets(started.secrets));
     // The app works without the AIs being heard.
     let exe = std::env::current_exe()?.to_string_lossy().into_owned();
     if let Err(err) = app.state::<AppState>().services.inbox.know(|desk| desk.exe = exe) {

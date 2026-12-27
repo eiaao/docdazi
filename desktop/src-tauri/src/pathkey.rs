@@ -51,6 +51,12 @@ pub fn resolve(raw: &str) -> AppResult<Resolved> {
     }
 }
 
+/// The keys a path may have had, told from its spelling alone: its folder or drive may be gone by now.
+pub fn keys_by_spelling(raw: &str) -> AppResult<Vec<String>> {
+    let path = normalize(raw)?.to_string_lossy().into_owned();
+    Ok(if cfg!(windows) { vec![windows_key(&path, true), path] } else { vec![path] })
+}
+
 /// Lexical normalization of an absolute path: separators, `.` and `..`, and (Windows) the
 /// extended-length prefixes, so `..` is never handed to `\\?\` APIs that would not resolve it.
 pub fn normalize(raw: &str) -> AppResult<PathBuf> {

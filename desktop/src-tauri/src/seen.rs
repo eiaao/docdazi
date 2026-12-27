@@ -1044,6 +1044,44 @@ impl Seen {
         Ok(written)
     }
 
+    /// Every file with keys that is named in what is kept, also of folders that are gone or were put aside.
+    pub fn secrets(&self) -> Vec<PathBuf> {
+        let dirs = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries.filter_map(|entry| Some(entry.ok()?.path())).collect(),
+            Err(err) => {
+                if err.kind() != io::ErrorKind::NotFound {
+                    eprintln!("DocDazi: {}: {err}", self.dir.display());
+                }
+                Vec::new()
+            }
+        };
+        let mut found = Vec::new();
+        for dir in dirs {
+            let bytes = {
+                // A journal is put in its place under this lock.
+                let _still = self.stores.lock().expect("seen folders");
+                fs::read(dir.join(JOURNAL))
+            };
+            let bytes = match bytes {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    eprintln!("DocDazi: {}: {err}", dir.display());
+                    continue;
+                }
+            };
+            let mut root = None;
+            // What does not read is said when the folder is opened.
+            for line in bytes.split(|&b| b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()) {
+                match line {
+                    Line::Folder { path, .. } => root = Some(PathBuf::from(path)),
+                    Line::Seen(Entry { path, .. }) | Line::Gone(path) if is_secret(&path) => found.extend(root.as_ref().map(|root| root.join(path))),
+                    _ => {}
+                }
+            }
+        }
+        found
+    }
+
     /// What is kept, in bytes.
     pub fn size(&self) -> AppResult<u64> {
         let at = |e| AppError::io_at(e, self.dir.display());

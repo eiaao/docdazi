@@ -949,6 +949,12 @@ export class Workbench {
 
   showHistory(tab) { this.select(tab); this.historyOf = tab; }
 
+  /** Says which earlier versions of files with keys could not be deleted. Each is told once, in one window. */
+  async tellHistoryLeft() {
+    const left = await this.invoke('take_history_left');
+    if (left.length) this.notify(`${t('No se pudieron borrar las versiones anteriores de un archivo con claves. Se intentará de nuevo al abrirlo o al iniciar DocDazi.')} (${left.join('; ')})`);
+  }
+
   /** Puts an earlier version back and saves it. The text on screen is kept first, so this can be taken back too. */
   async restoreVersion(tab, text) {
     await this.invoke('keep_version', { path: tab.doc.path, text: tab.doc.text });
@@ -1187,6 +1193,7 @@ export class Workbench {
     await this.platform.listen('close-abort', this.#whenReady((event) => this.onLifecycle({ kind: 'close-abort', ...event.payload })));
     await this.platform.listen('open-paths', (event) => this.act(this.openPaths(event.payload.paths)));
     await this.platform.listen('notes-changed', () => this.act(this.notes.refresh()));
+    await this.platform.listen('history-left', () => this.act(this.tellHistoryLeft()));
     await this.platform.listen('open-for-ai', (event) => this.act(this.notes.openForAi(event.payload)));
     // A change to a file whose tab is still being restored reaches it once the tab is in place.
     await this.platform.listen('file-changed', this.#whenReady((event) => {
@@ -1248,6 +1255,7 @@ export class Workbench {
       this.act(this.refreshWorkspace());
     }
     this.ready = true;
+    this.act(this.tellHistoryLeft());
     this.reportLayout();
     this.#start();
     if (adopted) {

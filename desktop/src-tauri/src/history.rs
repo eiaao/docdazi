@@ -1,11 +1,14 @@
 //! Earlier versions of each file (macOS History.swift): before a save replaces a file, the text on
 //! disk is kept, at most every few minutes, the last 50 per file. They stay on this computer.
+//! Of files with passwords and keys (seen.rs) none is kept; services.rs decides which those are.
 
 use crate::error::{AppError, AppResult};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const KEEP: usize = 50;
@@ -19,17 +22,43 @@ pub struct Version {
     pub time: Moment,
 }
 
+/// What could not be deleted: the keys it was said of, and what is still to be said.
+#[derive(Default)]
+struct Left {
+    known: HashSet<String>,
+    untold: Vec<String>,
+}
+
 pub struct History {
     root: PathBuf,
+    left: Mutex<Left>,
+    /// Called when there is something in `take_left`.
+    pub on_left: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 fn moment(at: SystemTime) -> Moment {
     at.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as Moment
 }
 
+/// One file that is held by another program does not keep the others.
+fn remove(folder: &Path) -> io::Result<()> {
+    let gone = |result: io::Result<()>| result.or_else(|err| if err.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(err) });
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(err) => return gone(Err(err)),
+    };
+    let mut failed = None;
+    for entry in entries {
+        if let Err(err) = gone(fs::remove_file(entry?.path())) {
+            failed.get_or_insert(err);
+        }
+    }
+    failed.map_or_else(|| gone(fs::remove_dir(folder)), Err)
+}
+
 impl History {
     pub fn open(dir: &Path) -> Self {
-        History { root: dir.join("history") }
+        History { root: dir.join("history"), left: Mutex::default(), on_left: OnceLock::new() }
     }
 
     /// `key` is the file's path key (pathkey.rs), so every spelling of a path has the same history.
@@ -39,6 +68,36 @@ impl History {
 
     fn file(&self, key: &str, time: Moment) -> PathBuf {
         self.folder(key).join(format!("{time}.snapshot"))
+    }
+
+    pub fn is_empty(&self) -> io::Result<bool> {
+        match fs::read_dir(&self.root) {
+            Ok(mut entries) => Ok(entries.next().is_none()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Deletes all that is kept of a file. What fails is also left for `take_left`, once for each file.
+    pub fn clear(&self, key: &str) -> AppResult<()> {
+        let folder = self.folder(key);
+        let Err(err) = remove(&folder) else { return Ok(()) };
+        let err = AppError::io_at(err, folder.display());
+        eprintln!("DocDazi: earlier versions of {key} are still there: {err}");
+        let mut left = self.left.lock().expect("history left");
+        if left.known.insert(key.to_string()) {
+            left.untold.push(format!("{key}: {err}"));
+            drop(left);
+            if let Some(tell) = self.on_left.get() {
+                tell();
+            }
+        }
+        Err(err)
+    }
+
+    /// What could not be deleted and nobody was told of yet.
+    pub fn take_left(&self) -> Vec<String> {
+        std::mem::take(&mut self.left.lock().expect("history left").untold)
     }
 
     /// Newest first.

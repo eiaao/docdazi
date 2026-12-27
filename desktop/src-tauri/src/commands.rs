@@ -7,7 +7,6 @@ use crate::encoding::Encoding;
 use crate::error::{AppError, AppResult};
 use crate::folder::{self, Filter, Names, Node};
 use crate::git;
-use crate::history::Version;
 use crate::inbox::{Inbox, Lang, Note, Overview};
 use crate::lifecycle::{QuitReason, Reply};
 use crate::notes::{self, Hit};
@@ -18,7 +17,7 @@ use crate::print;
 use crate::recovery::{self, RecoveryEntry, RecoveryRecord};
 use crate::registry::ClaimResult;
 use crate::seen::{Compared, Looked, Unlooked};
-use crate::services::{SaveAsResult, Services};
+use crate::services::{SaveAsResult, Services, Versions};
 use crate::session::Snapshot;
 use crate::store::{Prefs, Recent};
 use crate::talk;
@@ -786,8 +785,8 @@ pub async fn add_image(state: State<'_, AppState>, doc_path: String, image: Stri
 // Version history (history.rs)
 
 #[tauri::command]
-pub async fn file_versions(state: State<'_, AppState>, path: String) -> AppResult<Vec<Version>> {
-    blocking(&state.services, move |s| s.history.versions(&pathkey::resolve(&path)?.key).map_err(|e| AppError::io_at(e, "history"))).await
+pub async fn file_versions(state: State<'_, AppState>, path: String) -> AppResult<Versions> {
+    blocking(&state.services, move |s| s.versions(&path)).await
 }
 
 #[tauri::command]
@@ -798,7 +797,13 @@ pub async fn version_text(state: State<'_, AppState>, path: String, time: u64) -
 /// Keeps the text on screen before an earlier version takes its place.
 #[tauri::command]
 pub async fn keep_version(state: State<'_, AppState>, path: String, text: String) -> AppResult<()> {
-    blocking(&state.services, move |s| s.history.keep(&pathkey::resolve(&path)?.key, &text, std::time::SystemTime::now())).await
+    blocking(&state.services, move |s| s.keep_version(&path, &text)).await
+}
+
+/// Earlier versions of files with keys that could not be deleted, each told to one window once (`history-left`).
+#[tauri::command]
+pub fn take_history_left(state: State<'_, AppState>) -> Vec<String> {
+    state.services.history.take_left()
 }
 
 #[tauri::command]

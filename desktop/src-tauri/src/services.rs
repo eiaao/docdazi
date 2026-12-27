@@ -3,17 +3,18 @@
 
 use crate::disk::{self, Baseline, Expected, Format, KeyLocks, Known, ReadResult};
 use crate::error::{AppError, AppResult};
-use crate::history::History;
+use crate::history::{History, Version};
 use crate::inbox::Inbox;
 use crate::lifecycle::SessionSink;
 use crate::pathkey;
 use crate::recovery::{RecoveryEntry, RecoveryStore};
 use crate::registry::{ClaimResult, Registry, SaveAsSlot};
-use crate::seen::{Based, Seen};
+use crate::seen::{self, Based, Seen};
 use crate::session::SessionData;
 use crate::store::{self, Prefs, Recent, SharedStore};
 use serde::Serialize;
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -78,15 +79,40 @@ pub struct Started {
     pub services: Services,
     pub session: SessionData,
     pub recovery: Vec<RecoveryEntry>,
+    /// For `forget_secrets`.
+    pub secrets: Vec<String>,
 }
 
 /// Takes the lock first; nothing else in the data directory is touched without it.
 pub fn start(dir: &Path) -> AppResult<Started> {
     let lock = lock_data_dir(dir)?;
     let services = Services::open(dir).map_err(|e| AppError::io_at(e, dir.display()))?;
-    let session = store::load_json(&dir.join("session.json")).map_err(|e| AppError::io_at(e, "session.json"))?;
+    let session: SessionData = store::load_json(&dir.join("session.json")).map_err(|e| AppError::io_at(e, "session.json"))?;
     let recovery = services.recovery.take().map_err(|e| AppError::io_at(e, "recovery"))?;
-    Ok(Started { lock, services, session, recovery })
+    let tabs = session.windows.iter().flat_map(|window| window.snapshot.files());
+    let drafts = recovery.iter().flat_map(|entry| [entry.record.path.clone(), entry.record.saving_as.clone()]).flatten();
+    let remembered = tabs.chain(drafts).chain(session.pending_opens.iter().cloned()).chain(services.store.files()).chain(services.inbox.files());
+    let secrets = remembered.filter(|path| is_secret(path)).collect();
+    Ok(Started { lock, services, session, recovery, secrets })
+}
+
+/// Whether a file is one with keys, by its name in a path of any spelling.
+fn is_secret(path: &str) -> bool {
+    seen::is_secret(&path.replace('\\', "/"))
+}
+
+/// Under the name it was opened by, or, for a link, that of the file it leads to.
+fn holds_keys(file: &pathkey::Resolved) -> bool {
+    is_secret(&file.path.to_string_lossy()) || is_secret(&file.key)
+}
+
+#[derive(Debug, Serialize)]
+pub struct Versions {
+    /// It may hold keys: nothing is kept of it.
+    pub secret: bool,
+    /// Why what was kept of it earlier is still there.
+    pub left: Option<String>,
+    pub versions: Vec<Version>,
 }
 
 pub struct FileSink(pub PathBuf);
@@ -133,7 +159,52 @@ impl Services {
         let file = pathkey::resolve(path)?;
         let lock = self.locks.get(&file.key);
         let _guard = lock.lock().expect("path lock");
+        if holds_keys(&file) {
+            // It opens all the same; what is left is told by `take_left`.
+            let _ = self.history.clear(&file.key);
+        }
         disk::read_document(&file.path, known)
+    }
+
+    pub fn versions(&self, path: &str) -> AppResult<Versions> {
+        let file = pathkey::resolve(path)?;
+        if holds_keys(&file) {
+            let left = self.history.clear(&file.key).err().map(|err| err.to_string());
+            return Ok(Versions { secret: true, left, versions: Vec::new() });
+        }
+        let versions = self.history.versions(&file.key).map_err(|e| AppError::io_at(e, "history"))?;
+        Ok(Versions { secret: false, left: None, versions })
+    }
+
+    pub fn keep_version(&self, path: &str, text: &str) -> AppResult<()> {
+        let file = pathkey::resolve(path)?;
+        if holds_keys(&file) { self.history.clear(&file.key) } else { self.history.keep(&file.key, text, SystemTime::now()) }
+    }
+
+    /// Deletes the earlier versions of files with keys, kept before that was left off. The folder of a
+    /// file's versions does not tell whose they are, so only files the app remembers are found:
+    /// `remembered` (Started) and those in seen.rs. Paths may be on drives that take long to answer.
+    pub fn forget_secrets(&self, remembered: Vec<String>) {
+        match self.history.is_empty() {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(err) => eprintln!("DocDazi: history: {err}"),
+        }
+        let seen = self.seen.secrets().into_iter().map(|path| path.to_string_lossy().into_owned());
+        let paths: HashSet<String> = remembered.into_iter().chain(seen).collect();
+        for path in paths {
+            let mut keys = pathkey::keys_by_spelling(&path).unwrap_or_default();
+            match pathkey::resolve(&path) {
+                Ok(file) if !keys.contains(&file.key) => keys.push(file.key),
+                Ok(_) => {}
+                // Moved, deleted or not connected: its spelling has to do.
+                Err(err) => eprintln!("DocDazi: {path}: {err}"),
+            }
+            for key in keys {
+                // Said by `take_left`.
+                let _ = self.history.clear(&key);
+            }
+        }
     }
 
     pub fn read_text(&self, path: &str) -> AppResult<String> {
@@ -148,7 +219,13 @@ impl Services {
     fn write_keeping(&self, file: &pathkey::Resolved, text: &str, format: Format, expected: &Expected, based: Based) -> AppResult<Baseline> {
         let now = SystemTime::now();
         let report = |err: AppError| eprintln!("DocDazi: no version kept of {}: {err}", file.path.display());
+        let secret = holds_keys(file);
+        if secret {
+            // The save goes on; what is left is told by `take_left`.
+            let _ = self.history.clear(&file.key);
+        }
         let replaced = match self.history.due(&file.key, now) {
+            _ if secret => None,
             // A new file, or one that is not text, has nothing to keep.
             Ok(true) => disk::read_document(&file.path, None).ok().map(|read| read.text).filter(|old| old != text),
             Ok(false) => None,
@@ -249,7 +326,8 @@ mod tests {
     use super::*;
     use crate::disk::LineEnding;
     use crate::lifecycle::Coordinator;
-    use crate::session::{tests::snapshot, Debouncer, SESSION_DELAY};
+    use crate::folder::Names;
+    use crate::session::{tests::snapshot, Debouncer, WindowLayout, SESSION_DELAY};
     use std::sync::{Arc, Mutex};
 
     fn p(path: &Path) -> String {
@@ -308,6 +386,141 @@ mod tests {
         let kept = versions();
         assert_eq!(kept.len(), 1);
         assert_eq!(services.history.text(&pathkey::resolve(&path).unwrap().key, kept[0].time).unwrap(), "first");
+    }
+
+    /// Everything in a folder as one text; the lock is held, and empty.
+    fn all_in(dir: &Path) -> String {
+        fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()).filter(|path| !path.ends_with("lock")).map(|path| if path.is_dir() { all_in(&path) } else { String::from_utf8_lossy(&fs::read(path).unwrap()).into_owned() }).collect()
+    }
+
+    // Of a file with keys no earlier version is kept, whichever way it is written.
+    #[test]
+    fn saves_keep_nothing_of_a_file_with_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let services = Services::open(&data).unwrap();
+        for name in [".env", "Secret plan.md", "id_rsa"] {
+            let path = p(&dir.path().join(name));
+            // As Windows and as web views write it.
+            for path in [path.clone(), path.replace('\\', "/")] {
+                services.write_document(&path, "PASSWORD=hunter1\n", LineEnding::Lf, &Expected::Any).unwrap();
+                services.write_document(&path, "PASSWORD=hunter2\n", LineEnding::Lf, &Expected::Any).unwrap();
+            }
+            services.save_as(None, &path, "doc-1", "t1", "PASSWORD=hunter3\n", LineEnding::Lf, &Expected::Any).unwrap();
+        }
+        services.keep_version(&p(&dir.path().join(".env")), "PASSWORD=hunter4\n").unwrap();
+        assert!(!all_in(&data).contains("hunter"));
+        assert!(services.versions(&p(&dir.path().join(".env"))).unwrap().secret);
+    }
+
+    /// What was kept of `path` before files with keys were left out.
+    fn kept_before(services: &Services, path: &str) {
+        services.history.keep(&pathkey::resolve(path).unwrap().key, "PASSWORD=hunter1\n", SystemTime::now()).unwrap();
+    }
+
+    #[test]
+    fn what_was_kept_of_files_with_keys_goes_at_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, work) = (dir.path().join("data"), dir.path().join("Work"));
+        // Its folder only has a name that sounds like keys.
+        let plain = work.join("Secrets").join("plan.md");
+        fs::create_dir_all(work.join("Secrets")).unwrap();
+        fs::create_dir_all(work.join("gone")).unwrap();
+        let file = |name: &str| p(&work.join(name));
+        let names = ["recent.pem", "favorite.key", "read.pfx", "Folder-Secret.md", "tab.env.secret", ".env.pending", ".env.draft", ".env.saving", ".env.remark", ".env", ".env.deleted", "gone/id_rsa"];
+        {
+            let services = Services::open(&data).unwrap();
+            for name in names {
+                fs::write(file(name), "x").unwrap();
+                kept_before(&services, &file(name));
+            }
+            services.write_document(&p(&plain), "first", LineEnding::Lf, &Expected::Any).unwrap();
+            services.write_document(&p(&plain), "second", LineEnding::Lf, &Expected::Any).unwrap();
+            services.store.add_recent(&file("recent.pem").replace('\\', "/")).unwrap();
+            services.store.add_recent(&p(&plain)).unwrap();
+            services.store.toggle_favorite(&file("favorite.key")).unwrap();
+            services.store.remember_position(&file("read.pfx"), 4.0).unwrap();
+            services.store.add_recent_folder(&p(&work)).unwrap();
+            services.store.remember_folder_tabs(&p(&work), snapshot(&[("t", Some(&file("Folder-Secret.md")))])).unwrap();
+            let record = |id: &str, path: Option<String>, saving_as: Option<String>| crate::recovery::RecoveryRecord {
+                doc_id: format!("{id}1111111-0000-4000-8000-000000000000"), tab_id: "t".into(), window_label: "doc-1".into(), path, origin: "file".into(), kind: "text".into(),
+                baseline_hash: None, saving_as, text: "draft".into(), version: 1, time: 1.into(),
+            };
+            services.recovery.write(&record("1", Some(file(".env.draft")), None)).unwrap();
+            services.recovery.write(&record("2", None, Some(file(".env.saving")))).unwrap();
+            services.inbox.begin(&file(".env.remark"), "x", crate::place::Place::default()).unwrap();
+            // Seen in the folder; one is deleted by now, and so is the folder of another.
+            let names = Names { extensions: vec!["md".into()], names: Vec::new(), prefixes: vec![".env".into(), "id_rsa".into()], generated: Vec::new() };
+            services.seen.unlooked(&p(&work), &names).unwrap();
+            fs::remove_file(file(".env.deleted")).unwrap();
+            fs::remove_dir_all(work.join("gone")).unwrap();
+        }
+        let window = WindowLayout { label: "doc-1".into(), seq: 1, snapshot: snapshot(&[("t", Some(&file("tab.env.secret")))]) };
+        store::save_json(&data.join("session.json"), &SessionData { windows: vec![window], pending_opens: vec![file(".env.pending")] }).unwrap();
+        // Of a file nothing names any more: whose it is cannot be told, so it stays.
+        let unknown = data.join("history").join("0".repeat(32));
+        fs::create_dir(&unknown).unwrap();
+        fs::write(unknown.join("1.snapshot"), "whose").unwrap();
+        assert_eq!(fs::read_dir(data.join("history")).unwrap().count(), names.len() + 2);
+
+        let started = start(&data).unwrap();
+        started.services.forget_secrets(started.secrets);
+        assert!(!all_in(&data).contains("hunter"));
+        assert_eq!(started.services.history.take_left(), [""; 0]);
+        let kept = started.services.versions(&p(&plain)).unwrap();
+        assert_eq!((kept.secret, kept.versions.len()), (false, 1));
+        assert_eq!(started.services.history.text(&pathkey::resolve(&p(&plain)).unwrap().key, kept.versions[0].time).unwrap(), "first");
+        assert_eq!(fs::read_dir(data.join("history")).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn what_was_kept_of_a_file_with_keys_goes_when_it_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let services = Services::open(&data).unwrap();
+        let path = p(&dir.path().join(".env"));
+        fs::write(&path, "x").unwrap();
+        let uses: [&dyn Fn(); 4] = [
+            &|| drop(services.read_document(&path, None).unwrap()),
+            &|| drop(services.write_document(&path, "y", LineEnding::Lf, &Expected::Any).unwrap()),
+            &|| drop(services.versions(&path).unwrap()),
+            &|| services.keep_version(&path, "z").unwrap(),
+        ];
+        for (i, used) in uses.iter().enumerate() {
+            kept_before(&services, &path);
+            assert!(all_in(&data).contains("hunter"));
+            used();
+            assert!(!all_in(&data).contains("hunter"), "{i}");
+        }
+    }
+
+    // Held by another program: the others go, the file opens and saves, and what stays is said, once.
+    #[cfg(windows)]
+    #[test]
+    fn what_cannot_be_deleted_is_said() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let services = Services::open(&data).unwrap();
+        let path = p(&dir.path().join(".env"));
+        fs::write(&path, "x").unwrap();
+        let key = pathkey::resolve(&path).unwrap().key;
+        for text in ["PASSWORD=hunter1", "PASSWORD=hunter2", "PASSWORD=hunter3"] {
+            services.history.keep(&key, text, SystemTime::now()).unwrap();
+        }
+        let folder = fs::read_dir(data.join("history")).unwrap().next().unwrap().unwrap().path();
+        let held = OpenOptions::new().read(true).share_mode(1).open(folder.join(format!("{}.snapshot", services.history.versions(&key).unwrap()[1].time))).unwrap();
+        services.forget_secrets(vec![path.clone()]);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        services.read_document(&path, None).unwrap();
+        services.write_document(&path, "y", LineEnding::Lf, &Expected::Any).unwrap();
+        let left = services.history.take_left();
+        assert!(left.len() == 1 && left[0].contains(".env"), "{left:?}");
+        assert!(services.versions(&path).unwrap().left.is_some());
+        assert_eq!(services.history.take_left(), [""; 0]);
+        drop(held);
+        assert!(services.versions(&path).unwrap().left.is_none());
+        assert!(!folder.exists());
     }
 
     // O3 end to end: save-as onto a path that is being opened is busy; a landed save-as frees the old key.

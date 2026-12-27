@@ -106,6 +106,14 @@ impl SharedStore {
         Ok(next)
     }
 
+    /// Every file remembered here, in no order.
+    pub fn files(&self) -> Vec<String> {
+        let recent = self.recent();
+        let positions = self.positions.lock().expect("positions").0.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>();
+        let tabs = self.folder_tabs.lock().expect("folder tabs").values().flat_map(Snapshot::files).collect::<Vec<_>>();
+        [recent.files, recent.favorites, positions, tabs].concat()
+    }
+
     pub fn recent(&self) -> Recent {
         self.recent.lock().expect("recent").clone()
     }

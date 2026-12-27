@@ -118,6 +118,29 @@ test.describe('3.3 wiki links', () => {
   });
 });
 
+test('3.4 of a file that may hold keys no earlier version is kept, and the window says so', async ({ app, page }) => {
+  const says = async (path, text) => {
+    await app.open(path, 'KEY=1\n');
+    await page.evaluate((at) => window.docdazi.platform.invoke('keep_version', { path: at, text: 'KEY=0\n' }), path);
+    await page.evaluate(() => window.docdazi.workbench.showHistory(window.docdazi.workbench.tab));
+    await expect(page.locator('#history .picker-empty')).toHaveText(text);
+    await expect(page.locator('#history-restore')).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#history')).toHaveCount(0);
+  };
+  const reason = 'This file may hold passwords or keys, so no earlier versions of it are kept.';
+  await says('/ws/.env', [reason]);
+  await page.evaluate(() => { window.docdazi.platform.state.historyLeft = '/ws/id_rsa: in use'; });
+  await says('/ws/id_rsa', [reason, /^Earlier versions .* could not be deleted\. .*\(\/ws\/id_rsa: in use\)$/]);
+  await page.evaluate(() => window.docdazi.workbench.tellHistoryLeft());
+  await expect(page.locator('#toast')).toContainText('could not be deleted');
+  for (const [language, words] of [['zh-Hans', '所以不保存旧版本'], ['es', 'no se guardan versiones anteriores']]) {
+    await page.evaluate((value) => window.docdazi.workbench.prefs.update({ language: value }), language);
+    await page.evaluate(() => { window.docdazi.platform.state.historyLeft = null; });
+    await says('/ws/.env', [new RegExp(words)]);
+  }
+});
+
 test('3.4 an earlier version is compared and put back, and that can be undone', async ({ app, page }) => {
   await app.open('/ws/a.md', 'one\ntwo\nthree\n');
   await page.evaluate(() => window.docdazi.platform.invoke('keep_version', { path: '/ws/a.md', text: 'one\n2\nthree\n' }));

@@ -18,6 +18,13 @@ pub struct Snapshot {
     pub rest: Map<String, Value>,
 }
 
+impl Snapshot {
+    /// The files its tabs show.
+    pub fn files(&self) -> Vec<String> {
+        self.panes.iter().flat_map(|pane| &pane.tabs).filter_map(|tab| tab.path.clone()).collect()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Pane {
     pub tabs: Vec<TabRef>,

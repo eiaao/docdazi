@@ -545,6 +545,12 @@ impl Inbox {
         self.desk.lock().expect("desk").clone()
     }
 
+    /// The files there are remarks on.
+    pub fn files(&self) -> Vec<String> {
+        let book = self.book();
+        book.notes.iter().map(|note| note.file.clone()).chain(book.draft.iter().map(|draft| draft.file.clone())).collect()
+    }
+
     /// Writes only what is news.
     pub fn know(&self, change: impl FnOnce(&mut Desk)) -> AppResult<()> {
         let mut desk = self.desk.lock().expect("desk");

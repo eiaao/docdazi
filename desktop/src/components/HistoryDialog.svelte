@@ -9,7 +9,8 @@
   const tab = untrack(() => wb.historyOf);
   const { path } = tab.doc;
   let dialog = $state();
-  let versions = $state.raw(null);
+  /** `{ secret, left, versions }`: nothing is kept of a file with keys; `left` tells why something of it still is. */
+  let history = $state.raw(null);
   /** `{ time, text }` of the version looked at. */
   let chosen = $state.raw(null);
   let onlyChanges = $state(true);
@@ -19,8 +20,8 @@
   onMount(() => {
     dialog.showModal();
     wb.act((async () => {
-      versions = await wb.invoke('file_versions', { path });
-      if (versions.length) await choose(versions[0].time);
+      history = await wb.invoke('file_versions', { path });
+      if (history.versions.length) await choose(history.versions[0].time);
     })());
   });
 
@@ -51,10 +52,10 @@
     <h2>{t('Historial de versiones')}</h2><span class="muted">{titleOf(tab.doc)}</span><span class="spacer"></span>
     <label><input type="checkbox" bind:checked={onlyChanges}>{t('Solo cambios')}</label>
   </div>
-  {#if versions?.length}
+  {#if history?.versions.length}
     <div class="history-body">
       <div class="history-list">
-        {#each versions as { time } (time)}
+        {#each history.versions as { time } (time)}
           <button class:active={chosen?.time === time} onclick={() => wb.act(choose(time))}><span>{moment.format(time)}</span><span class="where">{ago(time)}</span></button>
         {/each}
       </div>
@@ -66,7 +67,10 @@
         {/if}
       </div>
     </div>
-  {:else if versions}
+  {:else if history?.secret}
+    <p class="picker-empty">{t('Este archivo puede contener contraseñas o claves, así que no se guardan versiones anteriores.')}</p>
+    {#if history.left}<p class="picker-empty">{t('No se pudieron borrar las versiones anteriores de un archivo con claves. Se intentará de nuevo al abrirlo o al iniciar DocDazi.')} ({history.left})</p>{/if}
+  {:else if history}
     <p class="picker-empty">{t('Todavía no hay versiones anteriores. DocDazi guarda una antes de cada guardado, cada pocos minutos.')}</p>
   {/if}
   <div class="dialog-foot">

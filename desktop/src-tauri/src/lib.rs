@@ -134,6 +134,7 @@ pub fn run() {
             commands::file_versions,
             commands::version_text,
             commands::keep_version,
+            commands::take_history_left,
             commands::is_dir,
             commands::fetch_page,
             commands::list_terminals,
