@@ -7,7 +7,7 @@ import { drawFile, renderDocument, resolveImages } from './page.js';
 import { renderMath } from './math.js';
 import { allowedMode } from './fileTypes.js';
 import { blockMarks } from './lineChanges.svelte.js';
-import { t } from '../i18n.svelte.js';
+import { currentLanguage, t } from '../i18n.svelte.js';
 
 const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 let systemDark = $state(darkQuery.matches);
@@ -34,8 +34,8 @@ export class PaneView {
   #renderTimer;
   #restTimer = null;
   #loading = false;
-  /** The version of the text the page shows. */
-  #renderedVersion = -1;
+  /** What the page was drawn from. While it is the same, the page is kept. */
+  #drawn = null;
 
   constructor(workbench) {
     this.wb = workbench;
@@ -228,12 +228,13 @@ export class PaneView {
       tab.outline = tab.doc.kind === 'markdown' ? outlineOf(tab.doc.text, { allowRemote: tab.remote }) : [];
       return;
     }
+    if (this.#isDrawn(tab)) { this.#markPage(); return; }
     const scroll = this.reader.scrollTop;
     const { fragment, outline, blocked } = renderDocument(tab.doc, { allowRemote: tab.remote, canRun: this.wb.canRun(tab.doc) });
     this.article.replaceChildren(fragment);
     // At once when the library is here, so the page is as long as it was before the scroll is put back.
     renderMath(this.article);
-    this.#renderedVersion = tab.doc.version;
+    this.#drawn = this.#drawnFrom(tab);
     tab.outline = outline;
     tab.blocked = blocked;
     if (this.#follows(tab)) this.reader.scrollTop = this.reader.scrollHeight;
@@ -242,6 +243,17 @@ export class PaneView {
     renderDiagrams(this.article, this.dark);
     drawFile(this.article, tab.doc);
     this.#markPage();
+  }
+
+  /** Everything the page depends on, except what styles alone change. The welcome page has another text in another language, not another version. */
+  #drawnFrom({ doc, remote }) {
+    return { doc, version: doc.version, text: doc.text, kind: doc.kind, path: doc.path, link: doc.link, remote, canRun: this.wb.canRun(doc), dark: this.dark, language: currentLanguage() };
+  }
+
+  /** An image that was not there is looked for again. */
+  #isDrawn(tab) {
+    const now = this.#drawnFrom(tab);
+    return !!this.#drawn && Object.keys(now).every((key) => now[key] === this.#drawn[key]) && !this.article.querySelector('.image-chip.missing');
   }
 
   // ---------------------------------------------------------------- Git line marks
@@ -254,7 +266,7 @@ export class PaneView {
     const result = this.#lineChanges;
     // A log is never in the editor.
     if (!doc.readOnly && (!result || result.version === doc.version)) this.editor.setLineMarks(result?.changes ?? []);
-    if (!result || result.version === this.#renderedVersion) this.#markPage();
+    if (!result || (this.#drawn?.doc === doc && result.version === this.#drawn.version)) this.#markPage();
   }
 
   /** Draws the marks beside the page: Markdown by block, plain text and logs by line; code and tables are laid out anew for reading. */

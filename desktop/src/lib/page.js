@@ -29,7 +29,7 @@ export async function resolveImages(root, path, wb) {
       if (known.has(key)) image.src = known.get(key);
     } catch {
       // A missing image shows as a chip with its name.
-      image.replaceWith(Object.assign(document.createElement('span'), { className: 'image-chip', textContent: image.alt || source }));
+      image.replaceWith(Object.assign(document.createElement('span'), { className: 'image-chip missing', textContent: image.alt || source }));
     }
   }));
 }
