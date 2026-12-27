@@ -186,6 +186,8 @@ test('the line being read stays where it is when changes come, and the bar with 
   await app.changed('/w', { '/w/a.md': [text.join('\n\n'), text.join('\n\n')] });
   await app.open('/w/a.md');
   const line = page.locator('.p-doc p', { hasText: 'Paragraph 30 ' });
+  // Without the help some browsers give.
+  await page.locator('.p-reader').evaluate((node) => { node.style.overflowAnchor = 'none'; });
   await line.evaluate((node) => { node.scrollIntoView({ block: 'start' }); });
   const top = async () => (await line.boundingBox()).y;
   const before = await top();
@@ -252,4 +254,16 @@ test('a failure to keep what was seen is told, and the file stays in the list', 
   await expect(page.locator('#toast')).toContainText('disk full');
   await expect(page.locator('#changes .change-row')).toHaveCount(1);
   await expect(page.locator('.p-changebar')).toBeVisible();
+});
+
+test('the earlier text is cleaned like the page: nothing in it runs or is fetched', async ({ app, page }) => {
+  const asked = [];
+  page.on('request', (request) => { if (request.url().includes('outside.test')) asked.push(request.url()); });
+  await app.changed('/w', { '/w/a.md': ['one <img src="x" onerror="window.ran = 1"> ![pic](https://outside.test/a.png) <a href="javascript:window.ran=1">go</a>\n\n<script>window.ran = 1</script>\n\nend\n', 'two\n\nend\n'] });
+  await app.open('/w/a.md');
+  await page.locator('.p-change-originals').click();
+  await expect(page.locator('.p-doc .was').first()).toContainText('one');
+  expect(await page.locator('.p-doc .was').evaluateAll((boxes) => boxes.map((box) => box.querySelectorAll('img, script, [onerror], [href^="javascript"]').length))).not.toContain(1);
+  expect(await page.evaluate(() => window.ran)).toBeUndefined();
+  expect(asked).toEqual([]);
 });
