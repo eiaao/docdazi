@@ -203,16 +203,22 @@ export function outlineOf(source, options) {
  * Images, diagrams and formulas are resolved later by the caller (they are asynchronous).
  * `base` is the address of a document from the web, which its images are relative to.
  */
-export function renderMarkdown(source, { allowRemote = false, outlineOnly = false, base = null, canRun = false } = {}) {
-  let text = source;
-  let yaml = null;
-  let yamlLines = 0;
+export function renderMarkdown(source, { outlineOnly = false, ...options } = {}) {
+  const { tokens, env, front } = parseMarkdown(source, { outlineOnly });
+  return drawMarkdown(front + tokensToHTML(tokens, env), options);
+}
+
+/** The tokens of the whole document, and the box with the YAML before it as HTML ('' without). */
+export function parseMarkdown(source, env = {}) {
   const front = frontMatter(source);
-  if (front) { text = front.masked; yaml = front.yaml; yamlLines = front.lines; }
-  let html = md.render(text, { outlineOnly });
-  if (yaml !== null) {
-    html = `<pre data-line="0" data-end="${yamlLines}"><code class="language-yaml" data-label="front matter">${md.utils.escapeHtml(yaml)}</code></pre>` + html;
-  }
+  const tokens = md.parse(front?.masked ?? source, env);
+  return { tokens, env, front: front ? `<pre data-line="0" data-end="${front.lines}"><code class="language-yaml" data-label="front matter">${md.utils.escapeHtml(front.yaml)}</code></pre>` : '' };
+}
+
+export const tokensToHTML = (tokens, env) => md.renderer.render(tokens, md.options, env);
+
+/** What was written, as HTML from markdown-it, made safe and into what the page shows. The only way HTML gets there. */
+export function drawMarkdown(html, { allowRemote = false, base = null, canRun = false } = {}) {
   const fragment = DOMPurify.sanitize(html, {
     ADD_ATTR: ['data-line', 'align', 'data-label'],
     FORBID_TAGS: ['style', 'title', 'textarea', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext', 'form', 'button', 'select', 'object', 'embed', 'base'],
@@ -323,23 +329,24 @@ export function renderMarkdown(source, { allowRemote = false, outlineOnly = fals
     image.removeAttribute('src');
   }
 
-  const outline = [...fragment.querySelectorAll('h1, h2, h3, h4, h5, h6')].map((heading, index) => ({
-    index,
-    id: heading.id,
-    level: Number(heading.tagName[1]),
-    title: heading.textContent.trim(),
-    line: Number(heading.dataset.line ?? 0),
-  })).filter((item) => item.title);
-
-  return { fragment, outline, blocked };
+  return { fragment, outline: headingsOf(fragment).filter((item) => item.title).map((item) => ({ ...item, line: item.line ?? 0 })), blocked };
 }
+
+/** Every heading inside `root`, in order. One written as HTML has no line. */
+export const headingsOf = (root) => [...root.querySelectorAll('h1, h2, h3, h4, h5, h6')].map((heading, index) => ({
+  index,
+  id: heading.id,
+  level: Number(heading.tagName[1]),
+  title: heading.textContent.trim(),
+  line: heading.dataset.line === undefined ? null : Number(heading.dataset.line),
+}));
 
 let mermaidModule;
 const diagramCache = new Map();
 
 /** Draws pending Mermaid blocks inside `root`. Loaded only when a document has a diagram. */
 export async function renderDiagrams(root, dark) {
-  const pending = [...root.querySelectorAll('.diagram[data-source]')];
+  const pending = [...root.querySelectorAll('.diagram.pending')];
   if (!pending.length) return;
   if (!mermaidModule) mermaidModule = (await import('mermaid')).default;
   mermaidModule.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'neutral',

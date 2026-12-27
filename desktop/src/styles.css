@@ -323,7 +323,10 @@ html { overflow: hidden; }
   max-width: var(--column); margin: 0 auto; padding: 34px 40px 80px;
   font-size: var(--font-size); line-height: 1.65; overflow-wrap: break-word;
 }
-.markdown > :first-child { margin-top: 0; }
+.markdown > :first-child, .markdown > .part:first-child > :first-child { margin-top: 0; }
+/* The parts of a page (parts.js). In a long one those far from the screen are not laid out; what sticks out at the sides is not cut off. */
+.markdown > .part.empty { height: var(--height); }
+.markdown.long > .part { margin-inline: -24px; padding-inline: 24px; content-visibility: auto; contain-intrinsic-block-size: auto var(--height); }
 .markdown h1, .markdown h2, .markdown h3, .markdown h4, .markdown h5, .markdown h6 { line-height: 1.25; margin: 1.5em 0 0.6em; scroll-margin-top: 18px; letter-spacing: -0.01em; }
 .markdown h1 { font-size: 2em; font-weight: 700; padding-bottom: 0.3em; border-bottom: 1px solid var(--rule); }
 .markdown h2 { font-size: 1.5em; font-weight: 650; padding-bottom: 0.3em; border-bottom: 1px solid var(--rule); }

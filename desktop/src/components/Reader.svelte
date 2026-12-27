@@ -28,7 +28,7 @@
     const task = event.target.closest('input.task');
     if (task) {
       event.preventDefault();
-      if (task.dataset.line) view.toggleTask(Number(task.dataset.line));
+      if (task.dataset.line) view.toggleTask(view.page.lineOf(task));
       return;
     }
     const link = event.target.closest('a[href]');
@@ -37,9 +37,7 @@
     if (link.dataset.wiki) { await wb.openWikiLink(link.dataset.wiki, pane.selected); return; }
     let href = link.getAttribute('href');
     if (href.startsWith('#')) {
-      const id = decodeURIComponent(href.slice(1));
-      const target = article.querySelector(`[id="${CSS.escape(id)}"]`) ?? article.querySelector(`[id="${CSS.escape(id.toLowerCase())}"]`);
-      if (target) reader.scrollTop += target.getBoundingClientRect().top - reader.getBoundingClientRect().top - 18;
+      view.goToName(decodeURIComponent(href.slice(1)));
       return;
     }
     // In a document from the web, links are relative to it.

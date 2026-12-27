@@ -17,7 +17,7 @@ const known = new Map();
 /** Shows the local images of a page of the document at `path`; settles when each has its address. */
 export async function resolveImages(root, path, wb) {
   if (!path) return;
-  await Promise.all([...root.querySelectorAll('img[data-local]')].map(async (image) => {
+  await Promise.all([...root.querySelectorAll('img[data-local]:not([src])')].map(async (image) => {
     const source = image.dataset.local;
     const key = `${path}\n${source}`;
     try {

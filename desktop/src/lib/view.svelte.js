@@ -3,6 +3,7 @@
 
 import { createEditor, serializeState } from '../editor.js';
 import { outlineOf, renderDiagrams } from '../render.js';
+import { Page } from './parts.js';
 import { drawFile, renderDocument, resolveImages } from './page.js';
 import { renderMath } from './math.js';
 import { allowedMode } from './fileTypes.js';
@@ -36,6 +37,10 @@ export class PaneView {
   #loading = false;
   /** What the page was drawn from. While it is the same, the page is kept. */
   #drawn = null;
+  /** A Markdown page (parts.js); null while a file of another kind is shown. */
+  page = null;
+  /** Counts what the page was scrolled to; a new one, or the user scrolling, ends the one before. */
+  #bringing = 0;
 
   constructor(workbench) {
     this.wb = workbench;
@@ -51,8 +56,12 @@ export class PaneView {
     this.article = article;
     this.marksLayer = marks;
     // Images, diagrams, folds and the pane's width move the blocks the marks belong to.
-    this.resized = new ResizeObserver(() => this.#markPage());
+    this.resized = new ResizeObserver(() => { this.page?.drawNear(); this.#markPage(); });
     this.resized.observe(article);
+    this.resized.observe(reader);
+    for (const event of ['wheel', 'pointerdown', 'keydown']) reader.addEventListener(event, () => { this.#bringing++; }, { passive: true });
+    // Copied text is whole, also when some of it is still to be drawn.
+    reader.addEventListener('copy', () => this.page?.finish());
     this.editor = createEditor(editorHost, {
       onChange: (owner, update) => {
         if (!owner) return;
@@ -70,6 +79,8 @@ export class PaneView {
       requestAnimationFrame(() => { tracking = false; this.trackPosition(); });
     };
     reader.addEventListener('scroll', () => {
+      // Before the next frame, so nothing empty is seen.
+      if (this.page?.drawNear() || this.page?.long) this.#markPage();
       onScroll();
       this.#rested();
       if (this.shown && !this.#loading) {
@@ -97,6 +108,7 @@ export class PaneView {
   /** The pane is closed. */
   unmount() {
     this.leave();
+    this.page?.pause();
     this.clearFindHit();
     this.resized.disconnect();
     this.editor.destroy();
@@ -134,6 +146,7 @@ export class PaneView {
   /** The block at the top of the page and how much of it has gone by; without lines, the share of the page. */
   #place() {
     const { top } = this.reader.getBoundingClientRect();
+    if (this.page) return this.page.place(top) ?? { passed: this.reader.scrollTop / this.reader.scrollHeight };
     const blocks = [...this.article.querySelectorAll('[data-line]')];
     const block = blocks.findLast((node) => node.getBoundingClientRect().top <= top) ?? blocks[0];
     if (!block) return { passed: this.reader.scrollTop / this.reader.scrollHeight };
@@ -141,7 +154,10 @@ export class PaneView {
     return { block: blocks.indexOf(block), passed: (top - box.top) / box.height };
   }
 
-  #returnTo({ block, passed }) {
+  #returnTo(place) {
+    const { block, passed } = place;
+    const node = place.part === undefined ? null : this.page?.placed(place);
+    if (node) { this.#bring(() => { const { top, height } = node.getBoundingClientRect(); return top + passed * height; }, 0); return; }
     if (block === undefined) { this.reader.scrollTop = passed * this.reader.scrollHeight; return; }
     const box = this.article.querySelectorAll('[data-line]')[block].getBoundingClientRect();
     this.reader.scrollTop += box.top + passed * box.height - this.reader.getBoundingClientRect().top;
@@ -182,11 +198,13 @@ export class PaneView {
     tab.readingPlace = null;
     if (!this.#follows(tab)) {
       // In a pane of another width the same distance from the top is another part of the text.
-      if (tab.mode === 'read' && tab.readerScroll && place && place.width !== this.reader.clientWidth) this.#returnTo(place);
+      // So it is while the heights above are guessed.
+      if (tab.mode === 'read' && tab.readerScroll && place && (place.width !== this.reader.clientWidth || this.page?.long)) this.#returnTo(place);
       else this.reader.scrollTop = tab.readerScroll;
     }
     if (tab.goTo) this.goTo(tab.goTo);
     tab.goTo = null;
+    this.page?.drawNear();
     this.#loading = false;
     this.trackPosition();
   }
@@ -225,16 +243,59 @@ export class PaneView {
     clearTimeout(this.#renderTimer);
     // The page is hidden: only the outline follows the text. setMode draws the page when it shows.
     if (tab.mode === 'edit' || tab.mode === 'source') {
+      this.page?.pause();
       tab.outline = tab.doc.kind === 'markdown' ? outlineOf(tab.doc.text, { allowRemote: tab.remote }) : [];
       return;
     }
-    if (this.#isDrawn(tab)) { this.#markPage(); return; }
+    if (this.#isDrawn(tab)) { this.page?.drawNear(); this.#markPage(); return; }
+    if (tab.doc.kind === 'markdown') this.#drawPage(tab, keepScroll); else this.#drawFile(tab, keepScroll);
+    this.#markPage();
+  }
+
+  #drawPage(tab, keepScroll) {
+    const before = this.#drawn;
+    this.#drawn = this.#drawnFrom(tab);
+    const { version: _, text, ...how } = this.#drawn;
+    const sameHow = !!before && Object.keys(how).every((key) => how[key] === before[key]);
+    const { scrollTop } = this.reader;
+    // At the very top what comes in above is to be seen.
+    const keeps = keepScroll && scrollTop > 0 && before?.doc === tab.doc && this.page && this.reader.clientHeight;
+    const moved = keeps && sameHow ? this.page.hold() : null;
+    const place = keeps && !sameHow && before.text === text ? this.#place() : null;
+    this.page ??= new Page(this.article, this.reader, {
+      drawn: (element) => {
+        this.wb.act(resolveImages(element, this.#drawn.path, this.wb));
+        this.wb.act(renderDiagrams(element, this.#drawn.dark));
+      },
+      learned: () => this.#pageLearned(),
+    });
+    this.page.show(text, { allowRemote: tab.remote, canRun: this.#drawn.canRun, base: tab.doc.link }, sameHow);
+    if (place) this.#returnTo(place);
+    else if (moved) this.#bring(() => this.reader.getBoundingClientRect().top + moved(), 0);
+    else if (keepScroll) this.reader.scrollTop = scrollTop;
+    // Without the scroll to keep, the caller sets it first.
+    if (keepScroll) this.page.drawNear();
+  }
+
+  /** The outline and the banner, as far as the page has been read. */
+  #pageLearned() {
+    const tab = this.shown;
+    if (tab?.doc !== this.#drawn.doc) return;
+    const { outline, blocked } = this.page;
+    if (outline && outline !== tab.outline) tab.outline = outline;
+    tab.blocked = blocked;
+  }
+
+  #drawFile(tab, keepScroll) {
+    this.page?.pause();
+    this.page = null;
+    this.#drawn = this.#drawnFrom(tab);
     const scroll = this.reader.scrollTop;
-    const { fragment, outline, blocked } = renderDocument(tab.doc, { allowRemote: tab.remote, canRun: this.wb.canRun(tab.doc) });
+    const { fragment, outline, blocked } = renderDocument(tab.doc, { allowRemote: tab.remote, canRun: this.#drawn.canRun });
+    this.article.classList.remove('long');
     this.article.replaceChildren(fragment);
     // At once when the library is here, so the page is as long as it was before the scroll is put back.
     renderMath(this.article);
-    this.#drawn = this.#drawnFrom(tab);
     tab.outline = outline;
     tab.blocked = blocked;
     if (this.#follows(tab)) this.reader.scrollTop = this.reader.scrollHeight;
@@ -242,7 +303,6 @@ export class PaneView {
     resolveImages(this.article, tab.doc.path, this.wb);
     renderDiagrams(this.article, this.dark);
     drawFile(this.article, tab.doc);
-    this.#markPage();
   }
 
   /** Everything the page depends on, except what styles alone change. The welcome page has another text in another language, not another version. */
@@ -273,7 +333,7 @@ export class PaneView {
   #markPage() {
     const changes = this.#lineChanges?.changes ?? [];
     const kind = this.shown?.doc.kind;
-    const places = !changes.length || !this.article.clientHeight ? [] : kind === 'markdown' ? this.#blockPlaces(changes) : kind === 'text' || kind === 'log' ? this.#linePlaces(changes) : [];
+    const places = !changes.length || !this.article.clientHeight ? [] : this.page ? this.#blockPlaces(changes) : kind === 'text' || kind === 'log' ? this.#linePlaces(changes) : [];
     const origin = this.marksLayer.getBoundingClientRect();
     const { left } = this.article.getBoundingClientRect();
     const x = left + parseFloat(getComputedStyle(this.article).paddingLeft) - 9 - origin.left;
@@ -287,12 +347,10 @@ export class PaneView {
 
   #blockPlaces(changes) {
     // A block that holds others (a list item with a list in it) has the lines before the first of them.
-    const blocks = [...this.article.querySelectorAll('[data-end]')].map((node) => {
-      const inner = node.querySelector('[data-end]');
-      return { node, inner, start: Number(node.dataset.line), end: Math.min(Number(node.dataset.end), Number(inner?.dataset.line ?? Infinity)) };
-    }).filter((block) => block.end > block.start).sort((a, b) => a.start - b.start);
+    const blocks = this.page.spans;
     if (!blocks.length) return [];
-    return blockMarks(changes, blocks).map(({ kind, block }) => {
+    const measured = this.page.measured();
+    return blockMarks(changes, blocks).filter(({ block }) => measured.has(blocks[Math.min(block, blocks.length - 1)].part)).map(({ kind, block }) => {
       const { node, inner } = blocks[Math.min(block, blocks.length - 1)];
       const { top, bottom } = node.getBoundingClientRect();
       if (kind === 'deleted') { const edge = block < blocks.length ? top : bottom; return { kind, top: edge, bottom: edge }; }
@@ -338,60 +396,57 @@ export class PaneView {
   /** Files that are not Markdown have no line numbers on the page; their text is laid out evenly. */
   readerTopLine(below = 16) {
     if (this.shown.doc.kind !== 'markdown') return Math.round(this.reader.scrollTop / this.reader.scrollHeight * this.editor.view.state.doc.lines);
-    const top = this.reader.getBoundingClientRect().top + below;
-    let best = 0;
-    for (const node of this.article.querySelectorAll('[data-line]')) {
-      if (node.getBoundingClientRect().top > top) break;
-      best = Number(node.dataset.line);
-    }
-    return best;
+    const found = this.page?.above(this.reader.getBoundingClientRect().top + below);
+    return found ? found.block.lineOf(found.node) : 0;
   }
 
-  scrollReaderToLine(line) {
-    if (this.shown.doc.kind !== 'markdown') { this.reader.scrollTop = line / this.editor.view.state.doc.lines * this.reader.scrollHeight; return; }
-    let target = null;
-    for (const node of this.article.querySelectorAll('[data-line]')) {
-      if (Number(node.dataset.line) > line) break;
-      target = node;
-    }
-    if (target) this.reader.scrollTop += target.getBoundingClientRect().top - this.reader.getBoundingClientRect().top - 20;
-    else this.reader.scrollTop = 0;
-  }
-
-  /** Shows a line (see `Tab.goTo`): one to look at is brought up exactly, also in files without line numbers on the page. */
-  goTo({ line, exact }) {
-    if (this.shown.mode !== 'read') { this.editor.scrollToLine(line, exact); return; }
-    if (exact) { this.#lookAt(line); return; }
-    this.scrollReaderToLine(line);
-    // Within what `readerTopLine` takes for the top, or each visit would begin a block earlier.
-    if (this.shown.doc.kind === 'markdown') this.reader.scrollTop += 8;
-  }
-
-  #lookAt(line) {
+  /**
+   * Scrolls until what `top` measures is `offset` below the reader's edge. The far parts of a long
+   * text have a guessed height until they are near the screen (styles.css, .chunk and .part): what
+   * comes into view moves it, for a few frames.
+   */
+  #bring(top, offset) {
     const tab = this.shown;
-    const scroll = () => { this.reader.scrollTop += this.#topOf(line) - this.reader.getBoundingClientRect().top - 20; };
+    const turn = ++this.#bringing;
+    const scroll = () => { this.reader.scrollTop += top() - this.reader.getBoundingClientRect().top - offset; };
     scroll();
-    // Far parts of a long text have a guessed height until they are near the screen (styles.css,
-    // .chunk): what comes into view moves the line, for a few frames.
-    if (tab.doc.kind !== 'text' && tab.doc.kind !== 'log') return;
+    if (this.page?.drawNear()) scroll();
+    if (!this.page?.long && tab.doc.kind !== 'text' && tab.doc.kind !== 'log') return;
     let frames = 6;
     const follow = () => {
-      if (this.shown !== tab) return;
+      if (this.shown !== tab || this.#bringing !== turn) return;
       scroll();
       if (--frames) requestAnimationFrame(follow);
     };
     requestAnimationFrame(follow);
   }
 
+  #bringNode(node, offset) { this.#bring(() => node.getBoundingClientRect().top, offset); }
+
+  scrollReaderToLine(line, offset = 20) {
+    if (this.shown.doc.kind !== 'markdown') { this.reader.scrollTop = line / this.editor.view.state.doc.lines * this.reader.scrollHeight; return; }
+    const target = this.page?.atLine(line);
+    if (target) this.#bringNode(target.node, offset);
+    else { this.#bringing++; this.reader.scrollTop = 0; }
+  }
+
+  /** Shows a line (see `Tab.goTo`): one to look at is brought up exactly, also in files without line numbers on the page. */
+  goTo({ line, exact }) {
+    if (this.shown.mode !== 'read') { this.editor.scrollToLine(line, exact); return; }
+    if (exact) { this.#bring(() => this.#topOf(line), 20); return; }
+    // Within what `readerTopLine` takes for the top, or each visit would begin a block earlier.
+    this.scrollReaderToLine(line, 12);
+  }
+
   /** Where a line of the source begins on the page. */
   #topOf(line) {
     const { kind } = this.shown.doc;
     if (kind === 'markdown') {
-      const blocks = [...this.article.querySelectorAll('[data-line]')];
-      const block = blocks.findLast((node) => Number(node.dataset.line) <= line) ?? blocks[0] ?? this.article;
-      const { top, height } = block.getBoundingClientRect();
-      const start = Number(block.dataset.line ?? 0);
-      const share = (line - start) / (Number(block.dataset.end ?? start + 1) - start);
+      const found = this.page.atLine(line);
+      if (!found) return this.article.getBoundingClientRect().top;
+      const { top, height } = found.node.getBoundingClientRect();
+      const { line: from, end = Number(from) + 1 } = found.node.dataset;
+      const share = (line - found.block.lineOf(found.node)) / (end - from);
       // A long block, such as code, is gone into.
       return height > this.reader.clientHeight / 2 ? top + Math.min(share, 1) * height : top;
     }
@@ -484,13 +539,20 @@ export class PaneView {
     const mode = this.shown.mode;
     this.currentHeading = item.index;
     if (mode === 'read' || mode === 'split') {
-      const target = this.article.querySelector(`#${CSS.escape(item.id)}`) ?? this.article.querySelectorAll('h1,h2,h3,h4,h5,h6')[item.index];
-      if (target) this.reader.scrollTop += target.getBoundingClientRect().top - this.reader.getBoundingClientRect().top - 18;
+      this.page.atLine(item.line);
+      const target = (item.id && this.page.named(item.id)) || this.page.heading(item.index);
+      if (target) this.#bringNode(target, 18);
     }
     if (mode !== 'read') {
       this.editor.scrollToLine(item.line);
       this.editor.focus();
     }
+  }
+
+  /** Follows a link inside the page. */
+  goToName(id) {
+    const target = this.page?.named(id) ?? this.page?.named(id.toLowerCase());
+    if (target) this.#bringNode(target, 18);
   }
 
   navigateRelative(delta) {
@@ -507,8 +569,8 @@ export class PaneView {
     let progress = 0;
     if (tab.mode === 'read') {
       // Just past where a jump to a heading puts it.
-      const top = this.reader.getBoundingClientRect().top + 30;
-      this.article.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach((heading, index) => { if (heading.getBoundingClientRect().top <= top) active = index; });
+      const above = this.page ? this.page.headingAbove(this.reader.getBoundingClientRect().top + 30) : null;
+      active = above === undefined ? this.currentHeading : above;
       const max = this.reader.scrollHeight - this.reader.clientHeight;
       progress = max > 1 ? this.reader.scrollTop / max : 1;
     } else {
@@ -547,6 +609,7 @@ export class PaneView {
   findInReader(term, backwards = false) {
     this.clearFindHit();
     if (!term) { this.findStatus = ''; return false; }
+    this.page?.finish();
     const nodes = [];
     let text = '';
     const walker = document.createTreeWalker(this.article, NodeFilter.SHOW_TEXT);
@@ -574,7 +637,7 @@ export class PaneView {
     else { const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); }
     const box = range.getBoundingClientRect();
     const view = this.reader.getBoundingClientRect();
-    if (box.top < view.top || box.bottom > view.bottom) this.reader.scrollTop += box.top - view.top - view.height / 3;
+    if (box.top < view.top || box.bottom > view.bottom) this.#bring(() => range.getBoundingClientRect().top, view.height / 3);
     this.findStatus = '';
     return true;
   }

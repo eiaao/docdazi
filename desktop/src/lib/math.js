@@ -90,11 +90,14 @@ function svgOf(tex, display) {
   return typeset.get(key);
 }
 
+/** Null when the library is here; else settles once it is. */
+export const mathLoading = () => (engine ? null : (loading ??= load()));
+
 /** Typesets the formulas inside `root`: at once when the library is here, else once it is. */
 export function renderMath(root) {
   const nodes = root.querySelectorAll('.math[data-tex], .math-block[data-tex]');
   if (!nodes.length) return undefined;
-  if (!engine) return (loading ??= load()).then(() => renderMath(root));
+  if (!engine) return mathLoading().then(() => renderMath(root));
   for (const node of nodes) {
     const block = node.classList.contains('math-block');
     const svg = svgOf(node.dataset.tex, block);
