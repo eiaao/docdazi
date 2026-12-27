@@ -8,10 +8,12 @@ mod folder;
 mod folder_watch;
 mod git;
 mod history;
+mod inbox;
 mod lifecycle;
 mod notes;
 mod pathkey;
 mod picture;
+mod place;
 mod print;
 mod recovery;
 mod registry;
@@ -23,6 +25,7 @@ mod terminal;
 mod update;
 mod watch;
 mod web;
+mod wsl;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

@@ -236,7 +236,7 @@ impl Entry {
 }
 
 /// Names of files that hold passwords and keys: of these nothing is kept but a fingerprint.
-fn is_secret(path: &str) -> bool {
+pub fn is_secret(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
     let starts = [".env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
     let ends = [".pem", ".key", ".ppk", ".p12", ".pfx", ".jks", ".keystore"];
