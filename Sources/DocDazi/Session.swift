@@ -127,6 +127,8 @@ enum ReadingPositions {
         set { cache = newValue }
     }
 
+    static var files: [URL] { entries.compactMap { $0["path"] as? String }.map { URL(fileURLWithPath: $0) } }
+
     static func offset(for url: URL) -> Int? {
         entries.first { $0["path"] as? String == url.path }?["offset"] as? Int
     }

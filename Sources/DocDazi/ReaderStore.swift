@@ -361,6 +361,7 @@ final class ReaderStore: ObservableObject {
     func open(_ url: URL, quiet: Bool = false, remember: Bool = true) {
         guard url != fileURL || !isDirty else { return }
         guard confirmDiscard() else { return }
+        if let leftover = History.removeKeyVersions(of: url) { History.report([leftover]) }
         do {
             let viewer = FileTypes.viewer(of: url)
             let file = try viewer == nil ? readFile(url) : checkedForViewer(url)
@@ -868,7 +869,8 @@ final class ReaderStore: ObservableObject {
 
     private func write(to url: URL) -> Bool {
         let (data, encoding) = encodedSource()
-        // The text being replaced is kept first, so any save can be undone from Version History.
+        if let leftover = History.removeKeyVersions(of: url) { History.report([leftover]) }
+        // The text being replaced is kept first, so any save can be undone from Version History. Not for key files.
         History.snapshot(before: source, at: url)
         do {
             try data.write(to: url, options: .atomic)

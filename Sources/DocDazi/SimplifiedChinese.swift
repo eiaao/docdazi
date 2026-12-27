@@ -119,6 +119,8 @@ extension ReaderLanguage {
         "Historial de versiones…": "版本历史…",
         "Solo cambios": "仅显示更改",
         "Todavía no hay versiones anteriores. DocDazi guarda una antes de cada guardado, cada pocos minutos.": "暂无历史版本。文档搭子会在保存前保留一份旧版本，间隔至少几分钟。",
+        "Este archivo puede contener contraseñas o claves, así que DocDazi no guarda versiones anteriores.": "这个文件可能含有密码或密钥，所以文档搭子不保存它的旧版本。",
+        "No se pudieron borrar versiones anteriores que pueden contener contraseñas o claves": "有些可能含密码或密钥的旧版本没能删除",
         "Restaurar esta versión": "恢复此版本",
         "Igual al documento actual.": "与当前文档相同。",
         "Buscar archivos o rutas…": "搜索文件名或路径…",

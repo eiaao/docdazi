@@ -145,6 +145,8 @@ enum ReaderLanguage {
         "Historial de versiones…": "Version History…",
         "Solo cambios": "Only changes",
         "Todavía no hay versiones anteriores. DocDazi guarda una antes de cada guardado, cada pocos minutos.": "No earlier versions yet. DocDazi keeps one before a save, every few minutes.",
+        "Este archivo puede contener contraseñas o claves, así que DocDazi no guarda versiones anteriores.": "This file may contain passwords or keys, so DocDazi does not keep earlier versions of it.",
+        "No se pudieron borrar versiones anteriores que pueden contener contraseñas o claves": "Earlier versions that may contain passwords or keys could not be deleted",
         "Restaurar esta versión": "Restore This Version",
         "Igual al documento actual.": "Same as the current document.",
         "Buscar archivos o rutas…": "Search files or paths…",

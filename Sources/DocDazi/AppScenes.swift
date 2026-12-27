@@ -285,6 +285,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             AppPreferences.shared.applyWindowAppearance()
             UpdateChecker.checkAutomaticallyIfNeeded(AppPreferences.shared)
             Updater.shared.showChangelogAfterUpdate()
+            let prefs = AppPreferences.shared
+            let remembered = prefs.recent + prefs.favorites + ReadingPositions.files
+            History.report(await Task.detached(priority: .utility) { History.removeAllKeyVersions(remembered: remembered) }.value)
         }
     }
     func application(_ application: NSApplication, open urls: [URL]) {

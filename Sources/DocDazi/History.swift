@@ -3,6 +3,7 @@ import CryptoKit
 
 /// Local version history: before a save replaces a file, the text on disk is kept as a snapshot,
 /// at most every few minutes, the last 50 per file. Stored in Application Support, never synced.
+/// Files that usually hold passwords or keys are left out, and what older releases kept of them is removed.
 enum History {
     struct Version: Identifiable, Hashable {
         let url: URL
@@ -11,6 +12,8 @@ enum History {
     }
 
     private static let keep = 50
+    /// Beside the versions, the path of the file they are of.
+    private static let pathNote = "path.txt"
     private static let spacing: TimeInterval = 180
 
     private static var root: URL { AppData.folder.appendingPathComponent("History", isDirectory: true) }
@@ -36,12 +39,117 @@ enum History {
         let existing = versions(of: file)
         if let latest = existing.first, Date().timeIntervalSince(latest.date) < spacing { return }
         if let latest = existing.first, let last = try? String(contentsOf: latest.url, encoding: .utf8), last == old { return }
+        add(old, to: file)
+        for version in existing.dropFirst(keep - 1) { try? FileManager.default.removeItem(at: version.url) }
+    }
+
+    /// Adds `text` to the versions of `file`. Every version is written here.
+    static func add(_ text: String, to file: URL) {
+        guard !isKeyFile(file) else { return }
         let folder = folder(for: file)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let name = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-") + ".snapshot"
-        try? old.write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8)
-        try? (file.path as NSString).write(to: folder.appendingPathComponent("path.txt"), atomically: true, encoding: String.Encoding.utf8.rawValue)
-        for version in existing.dropFirst(keep - 1) { try? FileManager.default.removeItem(at: version.url) }
+        try? text.write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        try? (file.path as NSString).write(to: folder.appendingPathComponent(pathNote), atomically: true, encoding: String.Encoding.utf8.rawValue)
+    }
+
+    // MARK: Files with passwords or keys
+
+    /// Whether the name is one that files with passwords or keys go by. The Windows app has the same list.
+    static func isKeyFile(_ file: URL) -> Bool {
+        let name = file.lastPathComponent.lowercased()
+        return [".env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].contains(where: name.hasPrefix)
+            || [".pem", ".key", ".ppk", ".p12", ".pfx", ".jks", ".keystore"].contains(where: name.hasSuffix)
+            || [".npmrc", ".pypirc", ".netrc", "_netrc", ".pgpass", ".htpasswd"].contains(name)
+            || ["credential", "secret"].contains(where: name.contains)
+    }
+
+    /// Versions that should be gone and are still there.
+    struct Leftover {
+        let folder: URL
+        /// Nil when it is the note saying whose versions these are that could not be read, or the whole history.
+        let file: URL?
+        let error: Error
+    }
+
+    /// Removes the versions kept of `file` when it is a key file.
+    static func removeKeyVersions(of file: URL) -> Leftover? {
+        guard isKeyFile(file) else { return nil }
+        let folder = folder(for: file)
+        do { try remove(folder); return nil } catch { return Leftover(folder: folder, file: file, error: error) }
+    }
+
+    /// Removes the versions kept of every key file. Each folder has a note with its file's path;
+    /// for one that lost it, `remembered` are the paths to try.
+    static func removeAllKeyVersions(remembered: [URL]) -> [Leftover] {
+        var leftovers = remembered.compactMap(removeKeyVersions)
+        let folders: [URL]
+        do {
+            folders = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])
+        } catch where isMissing(error) {
+            return leftovers
+        } catch {
+            return leftovers + [Leftover(folder: root, file: nil, error: error)]
+        }
+        let tried = Set(leftovers.map(\.folder.lastPathComponent))
+        for folder in folders where !tried.contains(folder.lastPathComponent) {
+            var file: URL?
+            do {
+                guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { continue }
+                let owner = URL(fileURLWithPath: try String(contentsOf: folder.appendingPathComponent(pathNote), encoding: .utf8))
+                file = owner
+                if isKeyFile(owner) { try remove(folder) }
+            } catch where isMissing(error) {
+                continue // No note: whose versions these are is unknown, so they stay.
+            } catch {
+                leftovers.append(Leftover(folder: folder, file: file, error: error))
+            }
+        }
+        return leftovers
+    }
+
+    /// The versions go first and the note last: after a failure the next launch still knows whose they are.
+    private static func remove(_ folder: URL) throws {
+        let items: [URL]
+        do { items = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) }
+        catch where isMissing(error) { return }
+        var failure: Error?
+        for item in items where item.lastPathComponent != pathNote {
+            do { try FileManager.default.removeItem(at: item) }
+            catch where isMissing(error) {} // The launch cleanup and an open tab may both be at it.
+            catch { failure = error }
+        }
+        if let failure { throw failure }
+        do { try FileManager.default.removeItem(at: folder) } catch where isMissing(error) {}
+    }
+
+    private static func isMissing(_ error: Error) -> Bool {
+        let code = (error as? CocoaError)?.code
+        return code == .fileNoSuchFile || code == .fileReadNoSuchFile
+    }
+
+    @MainActor private static var reported = Set<URL>()
+
+    /// Tells the user about leftovers, each once per run: a save every second must not ask every second.
+    @MainActor static func report(_ leftovers: [Leftover]) {
+        let new = leftovers.filter { reported.insert($0.folder.standardizedFileURL).inserted }
+        if !new.isEmpty { showLeftovers(new) }
+    }
+
+    @MainActor static var showLeftovers: ([Leftover]) -> Void = { leftovers in
+        // Later, as this may come from a window being built.
+        DispatchQueue.main.async {
+            let prefs = AppPreferences.shared
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = prefs.t("No se pudieron borrar versiones anteriores que pueden contener contraseñas o claves")
+            alert.informativeText = leftovers.map(describe).joined(separator: "\n\n")
+            alert.runModal()
+        }
+    }
+
+    static func describe(_ leftover: Leftover) -> String {
+        [leftover.file?.path, leftover.folder.path, leftover.error.localizedDescription].compactMap { $0 }.joined(separator: "\n")
     }
 
     /// Line differences from `old` to `new`, in order, for a compact view.
@@ -85,6 +193,7 @@ struct HistoryView: View {
     @State private var selected: History.Version?
     @State private var text = ""
     @State private var onlyChanges = true
+    @State private var leftover: History.Leftover?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -97,7 +206,7 @@ struct HistoryView: View {
             .padding(.horizontal, 16).frame(height: 44)
             Divider()
             if versions.isEmpty {
-                Text(store.t("Todavía no hay versiones anteriores. DocDazi guarda una antes de cada guardado, cada pocos minutos."))
+                Text(Self.emptyText(for: store.fileURL, leftover: leftover, t: store.t))
                     .font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity, maxHeight: .infinity).padding(30)
             } else {
@@ -127,10 +236,23 @@ struct HistoryView: View {
         }
         .frame(width: 780, height: 520)
         .onAppear {
-            if let file = store.fileURL { versions = History.versions(of: file) }
+            if let file = store.fileURL {
+                leftover = History.removeKeyVersions(of: file)
+                if !History.isKeyFile(file) { versions = History.versions(of: file) }
+            }
             selected = versions.first
         }
         .onChange(of: selected) { _, version in text = version.flatMap { try? String(contentsOf: $0.url, encoding: .utf8) } ?? "" }
+    }
+
+    /// What stands in for the list when there are no versions to show.
+    static func emptyText(for file: URL?, leftover: History.Leftover?, t: (String) -> String) -> String {
+        guard let file, History.isKeyFile(file) else {
+            return t("Todavía no hay versiones anteriores. DocDazi guarda una antes de cada guardado, cada pocos minutos.")
+        }
+        let reason = t("Este archivo puede contener contraseñas o claves, así que DocDazi no guarda versiones anteriores.")
+        guard let leftover else { return reason }
+        return reason + "\n\n" + t("No se pudieron borrar versiones anteriores que pueden contener contraseñas o claves") + "\n" + History.describe(leftover)
     }
 
     private var diffView: some View {
@@ -160,9 +282,7 @@ struct HistoryView: View {
     /// The current text is kept as a version first, so restoring can itself be undone.
     private func restore() {
         guard let file = store.fileURL, selected != nil else { return }
-        try? FileManager.default.createDirectory(at: History.folder(for: file), withIntermediateDirectories: true)
-        let backup = History.folder(for: file).appendingPathComponent(ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-") + ".snapshot")
-        try? store.markdownSource.write(to: backup, atomically: true, encoding: .utf8)
+        History.add(store.markdownSource, to: file)
         store.restoreVersion(text)
         store.showHistory = false
     }
