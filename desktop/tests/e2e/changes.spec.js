@@ -112,7 +112,7 @@ test('a cell tells what it was; rows are found again by their first cell', async
   await expect(cell).toHaveText('20');
   await expect(page.locator('.p-doc .row-new')).toHaveText(/^\s*d\s*4\s*$/);
   await page.keyboard.press('F8');
-  await expect(page.locator('.cell-pop')).toHaveText('Before2Now20');
+  await expect(page.locator('.cell-pop dl')).toHaveText('Before2Now20');
 });
 
 test('old lines shown in code are neither copied nor run', async ({ app, page }) => {

@@ -234,6 +234,15 @@ test('with several AIs the user chooses, and that is remembered for the folder',
   expect((await book(page)).notes[0].to).toBe('b');
 });
 
+test('two sessions in one folder are told apart by when they were opened', async ({ app, page }) => {
+  await open(app, page);
+  for (const key of ['a', 'b']) await ai(page, 'joins', key, 'Claude Code · w', '/w');
+  await page.evaluate(() => { window.docdazi.platform.core.sessions.get('a').since = new Date(2026, 0, 1, 9, 5).getTime(); });
+  await select(page, '331');
+  await write(page, 'x');
+  await expect(page.locator('.note-target option').nth(1)).toHaveText(/^Claude Code · w, open since 0?9:05/);
+});
+
 test('one AI that works somewhere else is not taken for granted', async ({ app, page }) => {
   await open(app, page);
   await ai(page, 'joins', 'a', 'Claude Code · x', '/elsewhere');

@@ -729,7 +729,7 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
 
     /** An AI on the other side: `ai.joins('a', 'Claude Code · w', '/w')`, and what it does. */
     ai: {
-      joins(key, name, cwd, presence = 'waiting') { core.sessions.set(key, { key, name, cwd, presence, tool: 'Claude Code', at: Date.now() }); book.connected = true; noted(); },
+      joins(key, name, cwd, presence = 'waiting') { core.sessions.set(key, { key, name, cwd, presence, tool: 'Claude Code', at: Date.now(), since: Date.now() }); book.connected = true; noted(); },
       is(key, presence, at) { Object.assign(core.sessions.get(key), { presence, ...(at && { at }) }); noted(); },
       takes(key) { for (const { to, batch } of book.notes) if (to === key) core.untaken.delete(batch); core.sessions.get(key).presence = 'busy'; noted(); },
       gets(...ids) { for (const id of ids) go(noteOf(id), 'got'); noted(); },

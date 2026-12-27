@@ -390,7 +390,10 @@ impl Line {
         let dir = inbox::session_dir(&self.inbox, &key)?;
         let cwd = cwd.map_or_else(|| self.caller.cwd.clone(), |cwd| self.caller.wsl.as_ref().map_or(cwd.clone(), |wsl| wsl.to_windows(&cwd)));
         let command = connect::command(&self.caller)?;
-        let session = Session { key, tool: self.caller.tool.clone(), id, title, cwd, command, wsl: self.caller.wsl.clone(), at: inbox::now() };
+        let now = inbox::now();
+        // The same program as before, maybe with another conversation.
+        let since = inbox::sessions(&self.inbox)?.into_iter().find(|s| s.key == key).map_or(now, |s| s.since);
+        let session = Session { key, tool: self.caller.tool.clone(), id, title, cwd, command, wsl: self.caller.wsl.clone(), at: now, since };
         inbox::write(&dir.join("session.json"), &serde_json::to_vec(&session).expect("a session serializes"))?;
         Ok(dir)
     }

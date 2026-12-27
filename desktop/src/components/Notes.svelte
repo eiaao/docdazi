@@ -56,7 +56,7 @@
 {#snippet pick()}
   <select class="note-target" aria-label={t('A qué IA enviarlas')} value={target?.key ?? ''} onchange={(event) => { if (event.target.value) wb.act(notes.choose(event.target.value)); }}>
     <option value="">{t('Elige una IA…')}</option>
-    {#each sessions as { key, name } (key)}<option value={key}>{name}</option>{/each}
+    {#each sessions as session (session.key)}<option value={session.key}>{notes.nameOf(session)}</option>{/each}
   </select>
 {/snippet}
 

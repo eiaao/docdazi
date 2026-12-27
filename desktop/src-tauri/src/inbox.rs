@@ -164,8 +164,10 @@ pub struct Session {
     pub command: String,
     #[serde(default)]
     pub wsl: Option<Wsl>,
-    /// When it last came to rest.
+    /// When it last came to rest, and when it was first heard of.
     pub at: u64,
+    #[serde(default)]
+    pub since: u64,
 }
 
 fn command() -> String {
@@ -573,6 +575,11 @@ impl Inbox {
         }
         for key in names(&self.dir.join("sessions"))? {
             let dir = self.dir.join("sessions").join(&key);
+            // Remarks that were taken and are done with need not lie there.
+            let open: Vec<String> = book.pending(&key).iter().filter_map(|note| Some(format!("batch-{}.taken", note.batch.as_ref()?))).collect();
+            for name in names(&dir)?.iter().filter(|name| name.ends_with(".taken") && !open.contains(name)) {
+                fs::remove_file(dir.join(name))?;
+            }
             // Its beat, or itself when it never had one.
             let last = fs::metadata(dir.join("beat")).or_else(|_| fs::metadata(&dir))?.modified()?;
             if last.elapsed().unwrap_or_default() > OLD_SESSION && book.pending(&key).is_empty() {
@@ -968,7 +975,7 @@ mod tests {
     }
 
     fn session(dir: &Path, key: &str) -> Session {
-        Session { key: key.into(), tool: "Claude Code".into(), id: "s".into(), title: String::new(), cwd: dir.to_string_lossy().into_owned(), command: command(), wsl: None, at: now() }
+        Session { key: key.into(), tool: "Claude Code".into(), id: "s".into(), title: String::new(), cwd: dir.to_string_lossy().into_owned(), command: command(), wsl: None, at: now(), since: now() }
     }
 
     fn joins(inbox: &Path, session: &Session, beat: &str) {
@@ -1247,6 +1254,14 @@ mod tests {
         let texts = |inbox: &Inbox| names(&inbox.dir().join("texts")).unwrap().len();
         let again = open();
         assert_eq!((names(&again.dir().join("sessions")).unwrap(), texts(&again)), (vec!["one".to_string(), "owes".into()], 1));
+        // What was taken stays while it is under way.
+        let owes = again.dir().join("sessions/owes");
+        for (from, to) in [(desk.batches("owes")[0].clone(), desk.batches("owes")[0].replace(".txt", ".taken"))] {
+            fs::rename(owes.join(from), owes.join(to)).unwrap();
+        }
+        fs::write(owes.join("batch-old.taken"), "x").unwrap();
+        open();
+        assert_eq!((desk.batches("owes").len(), owes.join("batch-old.taken").exists()), (1, false));
         again.remove(id).unwrap();
         again.copied(&[other]).unwrap();
         again.remove(other).unwrap();

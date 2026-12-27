@@ -455,6 +455,7 @@ const english = {
   'Notas para la IA': 'Notes for the AI',
   'Conectado, Claude Code recibe tus notas en cuanto las envías y puede abrirte documentos aquí. Todo pasa por archivos de este equipo.': 'Once connected, Claude Code receives your notes as soon as you send them, and can open documents for you here. It all goes through files on this computer.',
   'Conectar una IA…': 'Connect an AI…',
+  '%s, abierta a las %s': '%s, open since %s',
   'La IA abrió %s': 'The AI opened %s',
 };
 
@@ -915,6 +916,7 @@ const chinese = {
   'Notas para la IA': '把意见交给 AI',
   'Conectado, Claude Code recibe tus notas en cuanto las envías y puede abrirte documentos aquí. Todo pasa por archivos de este equipo.': '接入后，你一交出意见 Claude Code 就能收到，也能在这里打开文档给你看。全部通过这台电脑上的文件传话。',
   'Conectar una IA…': '接入 AI…',
+  '%s, abierta a las %s': '%s，%s 打开的',
   'La IA abrió %s': 'AI 打开了 %s',
 };
 

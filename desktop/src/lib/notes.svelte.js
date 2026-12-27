@@ -97,6 +97,11 @@ export class Notes {
   answered = $derived(this.mine.filter(({ state }) => state === 'replied').length);
   progress = $derived(progressOf(this.mine, this.book.sessions, this.book.untaken, this.now));
   sessions = $derived(this.book.sessions.filter(({ presence }) => presence === 'waiting' || presence === 'busy'));
+  /** What a session is called; of several with one name also since when they are open. */
+  nameOf({ name, since }) {
+    if (this.sessions.filter((other) => other.name === name).length < 2) return name;
+    return t('%s, abierta a las %s', name, new Date(since).toLocaleTimeString(currentLanguage(), { hour: '2-digit', minute: '2-digit' }));
+  }
   /** Sessions from before the app started: whether they are still there is known in a moment. */
   looking = $derived(!this.sessions.length && this.book.sessions.some(({ presence }) => presence === 'unknown'));
   /** What an AI is chosen for. */
