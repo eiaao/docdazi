@@ -299,6 +299,9 @@ mod tests {
         let twice = "second **bold** one\n\nx\n\nsecond **bold** one\n";
         assert_eq!(second.locate(None, twice, None).standing, Standing::Lost);
         assert_eq!(at(&second.locate(None, &format!("second **bold** one\n\n{TEXT}"), None)), (Standing::Same, 6, 7));
+        // Twice between the same neighbours.
+        let again = "first\n\nsecond **bold** one\n\nthird\n";
+        assert_eq!(place(again, 2, 3, "bold").locate(None, &format!("{again}\n{again}"), None).standing, Standing::Lost);
         assert_eq!(second.locate(None, "nothing of it\n", None).standing, Standing::Lost);
     }
 

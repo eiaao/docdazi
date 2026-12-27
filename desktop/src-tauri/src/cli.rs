@@ -532,9 +532,9 @@ fn changed(seen: &Seen, folder: &str, file: Unseen, brief: bool) -> Changed {
         State::Renamed => "renamed",
         _ => "changed",
     };
-    // Lines are only a help: without them the file is still named.
+    // Lines are only a help: without them the file is still named. Files with keys have none (seen.rs).
     let lines = match &file.hash {
-        Some(hash) if state == "changed" && !secret && !brief => seen.compare(folder, &file.path, hash, None).map(|c| c.changes.iter().map(|c| (c.start, c.end)).collect()).unwrap_or_else(|err| {
+        Some(hash) if state == "changed" && !brief => seen.compare(folder, &file.path, hash, None).map(|c| c.changes.iter().map(|c| (c.start, c.end)).collect()).unwrap_or_else(|err| {
             eprintln!("DocDazi: {}: {err}", file.path);
             Vec::new()
         }),

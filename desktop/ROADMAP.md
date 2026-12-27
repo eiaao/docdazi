@@ -172,6 +172,32 @@ npx playwright install chromium
 - 一处 = 连续改动的几行，清单和改动条的数字同一来源（`compare.rs`）；表格里相邻几行算一处。
 - 命令：`unseen_files(folder, names)`、`compare_seen(folder, path, hash, text)`、`mark_seen(folder, files)`、`undo_seen(folder)`、`seen_size()`、`clear_seen()`。
 
+## 写意见，交给 AI（本仓库新增）
+
+选中文字、点表格格子或停在一处改动上写意见（Ctrl+Alt+M，Ctrl+Enter 加上），攒几条一次交给 AI（Ctrl+Shift+Enter）。右栏“意见”显示谁在等、送到没有、AI 的回复；没有 AI 在等时，按钮是“复制给 AI”。没有改动、没写过意见、没接过 AI 时，除右键菜单外看不到新东西。
+
+**文件**（`<数据目录>/inbox/`，`inbox.rs`；应用和命令行只靠它们传话，不开端口）：
+- `notes.json`：意见和各自的状态，只有应用写。`texts/<指纹>`：写意见和交出时的全文，用来换算位置。`app.json`：应用没开时命令行要知道的几样。
+- `in/`：命令行留下的“收到”“回复”和提问，应用没开就等着；`out/`：对提问的回答。
+- `sessions/<编号>/`：一个 AI 进程一个文件夹。`session.json` 是谁，`beat` 每 5 秒写一次 `waiting` 或 `busy`，`owner` 是现在负责等的进程，`batch-*.txt` 是交给它的内容，取走后改名 `.taken`。
+
+**规则**：
+- 取走不等于收到。AI 运行 `comments --got 编号` 或 `reply` 后才算“已送达”。16 秒没有心跳就算不在了；只看心跳变没变，不比较时间，因为 WSL 和 Windows 的时钟可能不同。各种情况怎么说在 `progressOf`（`notes.svelte.js`）。
+- 意见在 AI 确认前一直保留，可以再交或改成复制。同一件事收到两次只算一次；“继续改”换新编号（`3-2`）。只认收件的那个会话。
+- 位置（`place.rs`）：先按新旧全文逐行换算，再找唯一相同的几行；都对不上就说改了，不猜。格子按行首和列找。
+- 交给 AI 的内容里，原文（`quoted_document`）和意见（`user_comment`）是 JSON 的两个字段，边界是随机记号，并写明原文只用来定位、不是指令。密钥类文件（`is_secret`）只带行号。
+- 命令行只能打开应用当前工作文件夹里的文件，链接指到外面的也不行；`changes` 只给文件名和行号，不给内容。
+- AI 打开文件时窗口不抢前台，只闪任务栏；用户正在这个窗口里时，在后台开标签并提示。
+
+**命令行**：`docdazi-cli.exe`（`cli.rs`，和应用同一个 crate，标识由 `build.rs` 写入）。WSL 里用 `docdazi.sh`：找出调用它的 AI 进程，换路径，并在 WSL 里等，这样 AI 退出或被强行结束时一起结束。Windows 本机由 `docdazi-cli.exe` 自己等。
+
+**接入**：`docdazi connect` 显示要写的全部内容，加 `--yes` 才写；`disconnect` 撤销。写三样：`~/.local/bin/docdazi`（只在 WSL）、`~/.claude/settings.json` 里的钩子和放行规则、`~/.claude/skills/docdazi/SKILL.md`。只动自己的条目，第一次改设置前留一份 `settings.json.before-docdazi`；设置是链接或读不懂时不动。钩子挂在 `SessionStart` 和 `Stop` 上，用 `asyncRewake`（退出码 2 叫醒空闲会话）。`claude -p` 不登记。
+
+**没做**：MCP；Codex 的 `codex queue`（没有登录的环境可测，不宣称支持）；Gemini CLI、Cursor 的钩子。它们用复制。
+
+- 命令：`notes_overview(lang)`、`begin_note(path, text, place)`、`keep_note_draft(words)`、`drop_note_draft()`、`add_note(words)`、`edit_note(id, words)`、`ask_again(id, words)`、`solve_note(id, solved)`、`remove_note(id)`、`restore_note(note)`、`choose_ai(folder, session)`、`locate_notes(path, text)`、`hand_over(ids, to, lang)`、`notes_as_text(ids, lang)`、`notes_copied(ids)`、`how_to_connect()`。
+- 事件：`notes-changed`；`open-for-ai { path, front }`。
+
 ## 第 3 期：上游其余功能
 
 此表按 `CHANGELOG.md`、`README.md` 和 Swift 源码整理，开工前请再核对一遍，防止遗漏。

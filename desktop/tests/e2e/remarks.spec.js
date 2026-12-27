@@ -41,6 +41,7 @@ test('one who does not work with an AI sees nothing new, but can write from the 
   await page.locator('.p-doc p').nth(1).dblclick({ position: { x: 20, y: 10 } });
   expect(await page.evaluate(() => getSelection().toString().trim())).not.toBe('');
   await page.waitForTimeout(100);
+  await expect(page.locator('.note-offer')).toHaveCount(0);
   await page.locator('.p-doc td').first().click();
   for (const selector of ['.note-offer', '.p-notes-button', '.p-notes', '.note-pin', '.cell-pop']) await expect(page.locator(selector)).toHaveCount(0);
   await page.locator('.p-doc p').nth(1).dblclick({ position: { x: 20, y: 10 } });
