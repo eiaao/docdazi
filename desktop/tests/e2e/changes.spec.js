@@ -57,7 +57,7 @@ test('F8 goes through all places of all files, Ctrl+D says seen, and that can be
 });
 
 test('new words are marked, and the earlier text opens above with the old ones', async ({ app, page }) => {
-  await app.changed('/w', { '/w/a.md': ['# T\n\n试用两周，反馈很好。\n\ngone here\n\n- x\n- y\n', '# T\n\n试用四周，反馈很好。\n\n- x\n- y2\n'] });
+  await app.changed('/w', { '/w/a.md': ['# T\n\n试用两周，反馈很好。\n\ngone here\n\n- x\n- y\n\nshorter now, yes\n', '# T\n\n试用四周，反馈很好。\n\n- x\n- y2\n\nshorter now\n'] });
   await app.open('/w/a.md');
   await expect.poll(() => highlighted(page, 'new')).toEqual(['四', 'y2']);
   const text = page.locator('.p-doc');
@@ -77,7 +77,8 @@ test('new words are marked, and the earlier text opens above with the old ones',
   await expect(text.locator('.was')).toHaveCount(1);
   // All at once, and back to the page as it was.
   await page.locator('.p-change-originals').click();
-  await expect(text.locator('.was')).toHaveCount(3);
+  await expect(text.locator('.was')).toHaveCount(4);
+  expect(await highlighted(page, 'new')).toEqual(['四', 'y2']);
   await page.locator('.p-change-originals').click();
   await expect(text.locator('.was')).toHaveCount(0);
   await page.locator('.p-git-toggle').click();
@@ -100,6 +101,8 @@ test('a cell tells what it was; rows are found again by their first cell', async
   await expect(page.locator('.cell-pop')).toHaveCount(0);
   await expect(page.locator('.p-doc .row-new')).toHaveText(/^\s*Rum\s*9\s*$/);
   await expect(page.locator('.p-doc .row-cut')).toHaveCount(1);
+  // Where it stood.
+  expect(await page.locator('.p-doc tr').evaluateAll((list) => list.map((row) => row.cells[0].textContent.trim().slice(0, 5)))).toEqual(['Item', 'Tea', 'A row', 'Ice', 'Rum']);
   await page.locator('.p-doc .row-cut .gone').click();
   await expect(page.locator('.p-doc .row-was')).toHaveText('Milk5');
   await show(page, '/w/c.csv');
@@ -136,6 +139,7 @@ test('what is typed here is not a change, unless there were some that were not s
     await expect.poll(() => app.file(path)).toContain('mine');
     await page.evaluate(() => window.docdazi.platform.folderChanged());
     await page.keyboard.press(`${mod}+1`);
+    await expect(page.locator('.p-reader')).toBeFocused();
   };
   await type('/w/a.md');
   await expect(page.locator('.p-changebar')).toHaveCount(0);

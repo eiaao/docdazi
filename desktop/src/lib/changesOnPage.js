@@ -150,7 +150,7 @@ export class ChangesOnPage {
 
   clear() {
     for (const undo of this.#undo.splice(0).reverse()) undo();
-    for (const kind of ['new', 'old']) this.#highlight(kind, []);
+    for (const kind of ['new', 'old']) this.#highlight(kind, [], this.#marked[kind].splice(0));
     this.groups = [];
     this.#unread.clear();
     this.#lines = null;
@@ -170,12 +170,12 @@ export class ChangesOnPage {
     else this.#drawLines();
   }
 
-  /** Marks more ranges, or with an empty list takes this page's away. Every pane shares the highlight styles.css names. */
-  #highlight(kind, ranges) {
+  /** Marks more ranges, and takes some away. Every pane shares the highlight styles.css names. */
+  #highlight(kind, ranges, away = []) {
     if (!globalThis.CSS?.highlights) return;
     const name = `change-${kind}`;
     const shared = CSS.highlights.get(name) ?? new Highlight();
-    if (!ranges.length) for (const range of this.#marked[kind].splice(0)) shared.delete(range);
+    for (const range of away) shared.delete(range);
     for (const range of ranges) { shared.add(range); this.#marked[kind].push(range); }
     if (shared.size) CSS.highlights.set(name, shared); else CSS.highlights.delete(name);
   }
@@ -345,9 +345,12 @@ export class ChangesOnPage {
         if (open) this.#insert(element('span', 'cell-was', `${t('Antes')}: ${before || t('vacío')}`), null, cell);
       });
     });
+    // Rows that went, by the row that stands where they were.
     const kept = new Set(pairs.map(([a]) => a));
-    const gone = old.filter((_, i) => !kept.has(i));
-    if (gone.length) {
+    const cuts = Map.groupBy(old.keys().filter((i) => !kept.has(i)), (i) => pairs.find(([a]) => a > i)?.[1] ?? rows.length);
+    const after = rows.length ? rows.at(-1).nextElementSibling : next;
+    for (const [at, cut] of cuts) {
+      const gone = cut.map((i) => old[i]);
       const width = Math.max(1, ...gone.map((row) => row.length));
       const line = element('tr', 'row-cut');
       const cell = Object.assign(element('td', ''), { colSpan: width });
@@ -356,9 +359,10 @@ export class ChangesOnPage {
       const lines = [line];
       if (open) for (const row of gone) { const was = element('tr', 'row-was'); was.append(...row.map((value) => element('td', '', value))); lines.push(was); }
       // Rows above the first of the body are the head's.
-      const before = next?.parentNode === body || !next ? next : body.firstChild;
+      const place = rows[at] ?? after;
+      const before = place?.parentNode === body || !place ? place : body.firstChild;
       for (const node of lines) this.#insert(node, before, before?.parentNode ?? body);
-      about.unshift(line);
+      if (at < rows.length) about.unshift(line); else about.push(line);
     }
     return about.length ? about : [next ?? body];
   }
