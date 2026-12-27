@@ -16,6 +16,8 @@ export class Document {
   path = $state(null);
   text = $state('');
   version = $state(0);
+  /** How often the text came anew from the disk. */
+  loads = 0;
   savedVersion = $state(0);
   conflict = $state(null);
   /** The window is closing or quitting. */
@@ -297,6 +299,7 @@ export class Document {
     this.text = text;
     this.kind = kindOf(this.path, text);
     this.version++;
+    this.loads++;
     this.savedVersion = this.version;
     this.lineEnding = lineEnding;
     this.baseline = baseline;
@@ -318,6 +321,7 @@ export class Document {
       this.text = text;
       this.kind = webKind(source, text);
       this.savedVersion = ++this.version;
+      this.loads++;
       this.page = 'ready';
       this.#onReplace(this);
     } catch (error) {

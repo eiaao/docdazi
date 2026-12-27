@@ -8,7 +8,7 @@ const kindOfChange = ({ start, end, oldStart, oldEnd }) => (start === end ? 'del
 export class LineChanges {
   /**
    * `{ version, state, from, why, old, changes, rewritten }` as `compare_seen` gives it, for that version of
-   * the text; every change has its `kind`. Null when there is nothing to look at.
+   * the text (`loads`: how often that had come from the disk); every change has its `kind`. Null when there is nothing to look at.
    */
   result = $state.raw(null);
   /** The place the user went to last, as an index into `changes`. */
@@ -33,15 +33,15 @@ export class LineChanges {
     const { doc, path } = this;
     if (doc.earlier) {
       const entry = doc.earlier.gone ? changes.of(path) : null;
-      this.#take(entry?.state === 'deleted' ? { state: 'deleted', from: null, why: entry.why, old: doc.text, changes: [], rewritten: false } : null);
+      this.#take(entry?.state === 'deleted' ? { state: 'deleted', from: null, why: entry.why, old: doc.text, changes: [], rewritten: false, loads: doc.loads } : null);
       return;
     }
     if (!path || !doc.baseline || !prefs.values.trackChanges || !folder?.contains(path)) { this.#take(null); return; }
-    const { version, dirty, text, baseline } = doc;
+    const { version, loads, dirty, text, baseline } = doc;
     const found = await this.#wb.invoke('compare_seen', { folder: folder.path, path, hash: baseline.hash, text: dirty ? text : null });
     // Saved under another name or typed in meanwhile, or the file went on: that asks again. The last marks stay until then.
     if (path !== doc.path || version !== doc.version || found.moved) return;
-    this.#take(found.state === 'same' || found.state === 'unknown' ? null : found);
+    this.#take(found.state === 'same' || found.state === 'unknown' ? null : { ...found, loads });
   });
 
   #take(found) {

@@ -11,6 +11,11 @@
   let kept = $state(null);
   async function measure() { kept = await wb.invoke('seen_size'); }
   export function opened() { wb.act(measure()); }
+  async function track(on) {
+    await wb.prefs.update({ trackChanges: on });
+    await wb.changes.refresh();
+    await measure();
+  }
   async function forget() {
     const question = `${t('¿Borrar las copias de lo que has visto?')}\n\n${t('Se borran las de todas las carpetas, y los cambios que no hayas visto dejan de mostrarse. Tus archivos no se tocan. Las carpetas abiertas empiezan de nuevo desde ahora.')}`;
     if (!(await wb.platform.confirm(question, t('Borrar las copias'), t('Cancelar')))) return;
@@ -55,7 +60,7 @@
     {/if}
     <hr>
     <div class="field"><span>{t('Ver los cambios')}</span>
-      <label class="toggle"><input type="checkbox" id="track-setting" checked={values.trackChanges} onchange={(event) => set({ trackChanges: event.target.checked })}><span>{t('Mostrar lo que cambian otros programas en la carpeta de trabajo')}</span></label>
+      <label class="toggle"><input type="checkbox" id="track-setting" checked={values.trackChanges} onchange={(event) => wb.act(track(event.target.checked))}><span>{t('Mostrar lo que cambian otros programas en la carpeta de trabajo')}</span></label>
       <p class="setting-note">{t('Para comparar se guarda en este equipo una copia de los archivos que has visto. De los que pueden contener claves solo se anota si cambiaron. Si lo apagas, no se guarda nada más; al encenderlo se empieza de nuevo.')}</p>
       <div class="setting-line"><button type="button" id="forget-seen" disabled={!kept} onclick={() => wb.act(forget())}>{t('Borrar las copias')}</button>{#if kept !== null}<span class="muted">{fileSize(kept)}</span>{/if}</div>
     </div>

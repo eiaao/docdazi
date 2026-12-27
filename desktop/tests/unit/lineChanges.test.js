@@ -103,6 +103,17 @@ describe('2.9 comparing with what was seen last', () => {
     expect(tab.lines.result.changes).toMatchObject([{ start: 2, end: 3 }]);
   });
 
+  it('"seen" right after typing, before the marks followed, is not lost', async () => {
+    const { workbench, write } = await changed();
+    await write('/p/a.md', 'one\nTWO\nthree\n');
+    const tab = await openFile(workbench, '/p/a.md');
+    await tab.lines.refresh();
+    tab.doc.edited('one\nTWO\nthree\nmine\n');
+    await workbench.changes.see(tab);
+    await workbench.changes.refresh();
+    expect(workbench.changes.files).toEqual([]);
+  });
+
   it('"seen" can be undone, also for all files at once', async () => {
     const { workbench, write } = await changed();
     await write('/p/a.md', 'one\nTWO\nthree\n');

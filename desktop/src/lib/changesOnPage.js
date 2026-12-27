@@ -28,6 +28,8 @@ const following = (node, root) => {
 /** The words in some ranges, spaces and Chinese characters one by one, and where each is. A formula is one word. */
 function wordsIn(ranges) {
   const words = [];
+  // Line breaks between blocks are written in one place and not in another.
+  const add = (word) => { if (word.text !== ' ' || words.at(-1)?.text !== ' ') words.push(word); };
   for (const range of ranges) {
     const { startContainer, startOffset, endContainer, endOffset, commonAncestorContainer: root } = range;
     let node = startContainer.nodeType === Node.TEXT_NODE ? startContainer : startContainer.childNodes[startOffset];
@@ -36,13 +38,13 @@ function wordsIn(ranges) {
         const from = node === startContainer ? startOffset : 0;
         const text = node.data.slice(from, node === endContainer ? endOffset : undefined);
         for (const { 0: word, index } of text.matchAll(/[\p{Script=Latin}\p{M}\p{N}_]+(?:\.\p{N}+)*|\s+|./gsu)) {
-          words.push({ text: word.trim() || ' ', node, start: from + index, end: from + index + word.length });
+          add({ text: word.trim() || ' ', node, start: from + index, end: from + index + word.length });
         }
-      } else if (node.dataset?.tex) words.push({ text: `$${node.dataset.tex}$` });
+      } else if (node.dataset?.tex) add({ text: `$${node.dataset.tex}$` });
       else if (node.firstChild && !node.matches('.was, .gone, .diagram, .codehead, .math')) { node = node.firstChild; continue; }
       node = following(node, root);
     }
-    words.push({ text: ' ' });
+    add({ text: ' ' });
   }
   return words;
 }

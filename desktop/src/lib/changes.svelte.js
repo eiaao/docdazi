@@ -125,8 +125,8 @@ export class Changes {
     const { doc, lines } = tab;
     if (tab.mode !== 'read' || !lines.result) return;
     if (doc.path && doc.dirty && (!(await this.#wb.save(tab)) || doc.dirty)) return;
-    // The text on screen is newer than its marks: they come first.
-    if (lines.result?.version !== doc.version) { await lines.refresh(); return; }
+    // The file was read again and the marks are still to come: they are looked at first. What was typed here needs none.
+    if (lines.result?.loads !== doc.loads) { await lines.refresh(); return; }
     const { path } = lines;
     const next = this.beside(path);
     const text = doc.viewer || doc.text.length > KEPT ? null : doc.text;
