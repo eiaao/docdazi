@@ -134,6 +134,7 @@ pub struct Unlooked {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Trouble {
     /// `damaged`: what was kept cannot be read and was put aside. `unwritten`: something seen was not written down.
+    /// `secret`: the text of a file with keys, kept earlier, could not be deleted.
     pub code: &'static str,
     pub message: String,
 }
@@ -237,7 +238,10 @@ impl Entry {
 /// Names of files that hold passwords and keys: of these nothing is kept but a fingerprint.
 fn is_secret(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
-    name.starts_with(".env") || name.ends_with(".pem") || name.ends_with(".key") || name.starts_with("id_rsa") || name.contains("credential") || name.contains("secret")
+    let starts = [".env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+    let ends = [".pem", ".key", ".ppk", ".p12", ".pfx", ".jks", ".keystore"];
+    let whole = [".npmrc", ".pypirc", ".netrc", "_netrc", ".pgpass", ".htpasswd"];
+    starts.iter().any(|s| name.starts_with(s)) || ends.iter().any(|e| name.ends_with(e)) || whole.contains(&name.as_str()) || name.contains("credential") || name.contains("secret")
 }
 
 /// Logs grow all the time, and folders whose name starts with a dot are not on the tree.
@@ -395,29 +399,41 @@ impl Book {
             closed: false,
         };
         let steps = lines.len();
+        // Kept before its name counted as secret, be it only in what the journal tells of earlier.
+        let mut secret = false;
         for line in lines {
             match line {
                 Line::Folder { .. } => {}
-                Line::Seen(entry) => drop(book.files.insert(key_of(&entry.path), entry)),
+                Line::Seen(mut entry) => {
+                    if is_secret(&entry.path) && entry.kept.take().is_some() {
+                        entry.why = Some(Why::Secret);
+                        secret = true;
+                    }
+                    book.files.insert(key_of(&entry.path), entry);
+                }
                 Line::Gone(path) => drop(book.files.remove(&key_of(&path))),
                 Line::Complete => book.complete = true,
                 Line::Head(head) => book.head = head,
             }
         }
         book.kept = book.files.values().filter_map(|e| e.kept.as_ref()).map(Kept::len).sum();
-        if let Err(err) = book.tidy(root, steps) {
+        if let Err(err) = book.tidy(root, steps, secret) {
             // Only room is lost; what is there still reads.
             eprintln!("DocDazi: {}: {err}", dir.display());
+            if secret {
+                book.trouble = Some(Trouble { code: "secret", message: err.to_string() });
+            }
         }
         Ok(book)
     }
 
     /// Drops texts nothing names any more, and writes the journal anew when most of it is history.
-    fn tidy(&mut self, root: &Path, steps: usize) -> io::Result<()> {
+    /// `all`: whatever it takes, so that none of them stays.
+    fn tidy(&mut self, root: &Path, steps: usize, all: bool) -> io::Result<()> {
         let packed: u64 = self.files.values().filter_map(|e| match e.kept { Some(Kept::Pack { len, .. }) => Some(len), _ => None }).sum();
         let size = fs::metadata(self.dir.join(&self.pack)).map(|m| m.len()).unwrap_or(0);
-        let waste = size > 2 * packed + (10 << 20);
-        if waste || steps > 2 * self.files.len() + 1000 {
+        let waste = size > 2 * packed + (10 << 20) || (all && size > 0);
+        if waste || all || steps > 2 * self.files.len() + 1000 {
             let mut files = self.files.clone();
             let mut pack = self.pack.clone();
             if waste {
@@ -1486,7 +1502,11 @@ mod tests {
 
     #[test]
     fn secrets_are_known_by_a_fingerprint_only() {
-        let files = [".env", ".env.local", "site.pem", "id_rsa.txt", "my-credentials.txt", "Secret plan.md", "docs/client_secret.txt"];
+        let files = [
+            ".env", ".env.local", "site.pem", "id_rsa.txt", "my-credentials.txt", "Secret plan.md", "docs/client_secret.txt",
+            "id_ed25519", "id_ed25519.pub", "id_ecdsa_work", "id_dsa", "putty.ppk", "a.p12", "a.pfx", "a.jks", "a.keystore",
+            ".npmrc", ".pypirc", ".netrc", "_netrc", ".pgpass", "docs/.htpasswd",
+        ];
         let place = Place::new(&files.map(|name| (name, "PASSWORD=hunter2\n")));
         place.list();
         for name in files {
@@ -1512,6 +1532,46 @@ mod tests {
         let gone = place.seen.compare(&place.root(), &place.path(".env").to_string_lossy(), "", None).unwrap();
         assert_eq!((gone.state, gone.old, gone.why), (State::Deleted, None, Some(Why::Secret)));
         assert!(!place.kept().contains("hunter"));
+    }
+
+    /// The rules once were shorter: what was kept then goes when the folder is opened.
+    #[test]
+    fn what_was_kept_of_a_file_that_counts_as_secret_now_is_deleted() {
+        // As if they had been called this all along: in the pack, in a file of its own, and gone since.
+        let names = [("xx_ed25519", "id_ed25519"), ("xx_ecdsa", "id_ecdsa"), ("xx_dsa", "id_dsa")];
+        let mut files = names.map(|(before, _)| (before, "KEY hunter1\n")).to_vec();
+        files.push(("a.md", "one\n"));
+        for alone in [false, true] {
+            let mut place = Place::new(if alone { &files[1..2] } else { &files });
+            place.unlooked();
+            place.write(names[1].0, "KEY hunter2\n");
+            place.see(names[1].0);
+            if !alone {
+                fs::remove_file(place.path(names[2].0)).unwrap();
+                place.seen.see(&place.root(), vec![Looked { path: place.path(names[2].0).to_string_lossy().into_owned(), hash: None, text: None }]).unwrap();
+            }
+            assert!(place.kept().contains("hunter"));
+            for folder in fs::read_dir(place.dir.path().join("data/seen")).unwrap() {
+                let journal = folder.unwrap().path().join(JOURNAL);
+                let text = names.iter().fold(fs::read_to_string(&journal).unwrap(), |text, (before, after)| text.replace(before, after));
+                fs::write(journal, text).unwrap();
+            }
+            for (before, after) in names {
+                if place.path(before).exists() {
+                    fs::rename(place.path(before), place.path(after)).unwrap();
+                }
+            }
+            place.restart();
+            assert_eq!(place.list(), [""; 0]);
+            assert!(!place.kept().contains("hunter"), "{}", place.kept());
+            // Whether it changes is still known, and so is what the others were.
+            place.write("id_ecdsa", "KEY hunter3\n");
+            assert_eq!(place.list(), ["id_ecdsa changed secret"]);
+            if !alone {
+                place.write("a.md", "two\n");
+                assert_eq!(place.compare("a.md").old.as_deref(), Some("one\n"));
+            }
+        }
     }
 
     #[test]
@@ -1679,7 +1739,7 @@ mod tests {
         let book = place.seen.store(&place.path("")).unwrap();
         let mut book = book.book.lock().unwrap();
         let steps = 10_000;
-        book.tidy(&place.path(""), steps).unwrap();
+        book.tidy(&place.path(""), steps, false).unwrap();
         drop(book);
         assert_eq!(fs::read_dir(place.journal().parent().unwrap()).unwrap().count(), 2);
         place.restart();

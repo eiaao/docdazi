@@ -13,6 +13,7 @@ const KEPT = 1 << 20;
 const troubles = {
   damaged: () => t('No se pudo leer lo que habías visto de esta carpeta. Se ha apartado y se empieza de nuevo desde ahora.'),
   unwritten: () => t('No se pudo anotar que ya viste lo que guardaste. Puede aparecer como un cambio.'),
+  secret: () => t('No se pudo borrar el texto guardado antes de un archivo con claves. Se intentará al volver a abrir la carpeta.'),
   unread: () => t('El texto anterior de un archivo está dañado y no se puede mostrar.'),
 };
 

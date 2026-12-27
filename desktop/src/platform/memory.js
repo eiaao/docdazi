@@ -199,7 +199,7 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
   };
   const isRead = (path) => !!kindOfName(path) || !disk.get(path).data;
   function whyNot(path, file) {
-    if (/^(\.env|id_rsa)|\.(pem|key)$|credential|secret/i.test(path.split('/').pop())) return 'secret';
+    if (/^(\.env|id_(rsa|dsa|ecdsa|ed25519))|\.(pem|key|ppk|p12|pfx|jks|keystore)$|^(\.npmrc|\.pypirc|[._]netrc|\.pgpass|\.htpasswd)$|credential|secret/i.test(path.split('/').pop())) return 'secret';
     if (file.data) return 'binary';
     return file.text.length > 1 << 20 ? 'large' : null;
   }

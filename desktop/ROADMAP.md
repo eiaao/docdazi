@@ -165,7 +165,7 @@ npx playwright install chromium
 - 内容相同、只有一个对得上的新旧文件，算改名。切换分支不清空留底，清单上方会说明。
 - `.log`、点开头的文件夹、生成目录不看。
 
-**留底**：`<数据目录>/seen/<文件夹指纹>/`，`journal` 逐行记录，文本在 `pack-N` 或单独文件里，先写文本后写记录。末尾断行会丢弃；中间损坏则整个目录改名留存并提示。`.env*`、`*.pem`、`*.key`、`id_rsa*`、名字含 credential / secret 的只存指纹。单个文件超过 1 MB、每个文件夹超过 100 MB 时不存内容，只说变了。设置里可关闭（`trackChanges`）和清空；重新打开后从当时算起。
+**留底**：`<数据目录>/seen/<文件夹指纹>/`，`journal` 逐行记录，文本在 `pack-N` 或单独文件里，先写文本后写记录。末尾断行会丢弃；中间损坏则整个目录改名留存并提示。只存指纹、不存内容的：`.env*`、`id_rsa*`、`id_dsa*`、`id_ecdsa*`、`id_ed25519*`、`*.pem`、`*.key`、`*.ppk`、`*.p12`、`*.pfx`、`*.jks`、`*.keystore`、`.npmrc`、`.pypirc`、`.netrc`、`_netrc`、`.pgpass`、`.htpasswd`、名字含 credential / secret 的（`is_secret`）。以前存过内容、现在算密钥类的，打开文件夹时清掉。单个文件超过 1 MB、每个文件夹超过 100 MB 时不存内容，只说变了。设置里可关闭（`trackChanges`）和清空；重新打开后从当时算起。
 
 **前端**：`changes.svelte.js`（清单、逐处走、看过了）、`lineChanges.svelte.js`（一个文档的改动）、`changesOnPage.js`（画在页面上）。改过的词用 CSS 高亮，不改动页面；插入的旧内容用 `.was`、`.gone`、`.row-was`、`.cell-was`，查找、复制和运行都要避开它们（`codeOf`）。
 
