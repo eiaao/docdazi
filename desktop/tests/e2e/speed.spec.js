@@ -219,11 +219,9 @@ test.describe('a long page', () => {
   });
 
   test('has its marks beside the blocks on screen, also after they are scrolled to', async ({ app, page }) => {
-    const at = (i) => i * LINES + 2;
-    await page.evaluate((starts) => {
-      window.docdazi.platform.state.gitLines = ({ text }) => ({ tracked: true, changes: text === null ? null : starts.map((start) => ({ kind: 'modified', start, end: start + 1 })) });
-    }, [at(0), at(100)]);
-    await app.open('/docs/long.md', long());
+    const now = long();
+    await app.changed('/docs', { '/docs/long.md': [now.replace('Paragraph 0 ', 'Before 0 ').replace('Paragraph 100 ', 'Before 100 '), now] });
+    await app.open('/docs/long.md');
     const aligned = (name) => page.evaluate((start) => {
       const node = [...document.querySelectorAll('.p-doc p')].find((item) => item.textContent.startsWith(start));
       if (!node) return null;

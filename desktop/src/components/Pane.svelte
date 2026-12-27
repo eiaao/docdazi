@@ -1,10 +1,11 @@
 <script>
-  import { getContext, onMount, setContext, untrack } from 'svelte';
+  import { getContext, onMount, setContext, tick, untrack } from 'svelte';
   import { t, currentLanguage } from '../i18n.svelte.js';
   import { offersOutline } from '../lib/workbench.svelte.js';
   import TabStrip from './TabStrip.svelte';
   import Toolbar from './Toolbar.svelte';
   import FormatBar from './FormatBar.svelte';
+  import ChangeBar from './ChangeBar.svelte';
   import FindBar from './FindBar.svelte';
   import Reader from './Reader.svelte';
   import Editor from './Editor.svelte';
@@ -39,26 +40,34 @@
     const elsewhere = active.closest('[data-pane]');
     if (active === document.body || (elsewhere && elsewhere.dataset.pane !== pane.id)) untrack(() => view.focus());
   });
-  // The editor is read-only while the window or the shown document is frozen, and on a document from the web; undo and redo
+  // The editor is read-only while the window or the shown document is frozen, and on one that is only read; undo and redo
   // check this (they bypass the transaction filter in editor.js).
-  $effect(() => { const locked = wb.frozen || !!pane.selected?.doc.frozen || !!pane.selected?.doc.link; if (mounted) untrack(() => view.editor.setLocked(locked)); });
+  $effect(() => { const locked = wb.frozen || !!pane.selected?.doc.frozen || !!pane.selected?.doc.fixed; if (mounted) untrack(() => view.editor.setLocked(locked)); });
   // A document from the web is read once it is on screen.
   $effect(() => { const doc = pane.selected?.doc; if (mounted && doc?.page === 'unread') untrack(() => doc.load()); });
   // Preferences that change how the page is drawn.
   $effect(() => { void wb.prefs.values.fontSize; void view.dark; void currentLanguage(); if (mounted) untrack(() => view.render()); });
   $effect(() => { if (mounted && wb.prefs.values.remote) untrack(() => { if (view.shown && !view.shown.remote) view.showRemoteImages(); }); });
 
-  // Git line marks: compared when a file is shown, saved elsewhere, staged or committed by another
-  // program, or the window comes back, and once typing pauses.
-  $effect(() => { const lines = pane.selected?.lines; void lines?.doc.path; void wb.returns; void wb.stagings; void wb.prefs.values.lineChanges; if (mounted && lines) untrack(() => wb.act(lines.refresh())); });
+  // What changed since the file was seen last: compared when a file is shown, when the look at the
+  // folder finds something else about it, and once typing pauses.
+  $effect(() => { const lines = pane.selected?.lines; void wb.changes.of(lines?.path); void wb.folder; void wb.prefs.values.trackChanges; if (mounted && lines) untrack(() => wb.act(lines.refresh())); });
   $effect(() => {
     const lines = pane.selected?.lines;
     void lines?.doc.version;
-    if (!mounted || !lines || !wb.prefs.values.lineChanges) return;
+    if (!mounted || !lines) return;
     const timer = setTimeout(() => wb.act(lines.catchUp()), 1000);
     return () => clearTimeout(timer);
   });
   $effect(() => { void pane.selected?.lines.result; void wb.prefs.values.lineChanges; if (mounted && view.shown) untrack(() => view.markLines()); });
+  // The bar comes and goes above the text: the line being read stays where it is.
+  const barred = $derived(!!pane.selected?.lines.result && pane.selected.mode === 'read' && wb.prefs.values.lineChanges && !wb.focusMode);
+  $effect.pre(() => {
+    void barred;
+    if (!mounted) return;
+    const { top } = reader.getBoundingClientRect();
+    tick().then(() => { if (reader?.scrollTop) reader.scrollTop += reader.getBoundingClientRect().top - top; });
+  });
 
   const tab = $derived(pane.selected);
   const mode = $derived(tab?.mode ?? 'read');
@@ -85,7 +94,7 @@
 <main class="p-main" bind:clientWidth={width} class:focused={wb.pane === pane} data-pane={pane.id} onpointerdowncapture={() => { pane.wasFocused = wb.pane === pane; wb.focusPane(pane); }} onfocusin={() => wb.focusPane(pane)}>
   <TabStrip {pane} />
   <Toolbar {actions} />
-  <FormatBar hidden={mode === 'read' || wb.focusMode || doc?.kind !== 'markdown' || !!doc?.link} />
+  <FormatBar hidden={mode === 'read' || wb.focusMode || doc?.kind !== 'markdown' || !!doc?.fixed} />
   <div class="p-banner" hidden={!(mode === 'read' && tab?.blocked > 0 && !tab?.remote)}>
     <span class="p-banner-text">{t('%d imágenes remotas bloqueadas para proteger tu privacidad.', tab?.blocked ?? 0)}</span>
     <button class="p-banner-button" onclick={() => view.showRemoteImages()}>{t('Mostrar')}</button>
@@ -99,6 +108,7 @@
       <button onclick={() => wb.act(wb.saveAs(tab))}>{t('Guardar como…')}</button>
     </div>
   {/if}
+  {#if barred}<ChangeBar />{/if}
   <FindBar />
   <div class="p-body">
     <div class="p-views" data-mode={mode} bind:this={panes} style:--split="{(wb.prefs.values.split * 100).toFixed(1)}%">

@@ -118,7 +118,7 @@ class Block {
 
   lineOf(node) { return this.start + Number(node.dataset.line); }
 
-  /** `{ node, inner, start, end }` of what Git line marks go beside: something that holds others has the lines before the first of them, `inner`. */
+  /** `{ node, inner, start, end }` of what the marks of changes go beside: something that holds others has the lines before the first of them, `inner`. */
   get spans() {
     this.#spans ??= this.lined.filter((node) => node.dataset.end).map((node) => {
       const inner = node.querySelector('[data-end]');
@@ -355,7 +355,7 @@ export class Page {
     return this.parts.slice(this.#at(top - screens * height), this.#at(bottom + screens * height) + 1);
   }
 
-  /** The parts Git line marks are worth measuring in. */
+  /** The parts marks are worth measuring in. */
   measured() { return new Set(this.long ? this.#near(1) : this.parts); }
 
   /** Draws what is on screen, at once, and goes on with the rest. True when something was drawn. */
@@ -426,6 +426,18 @@ export class Page {
   }
 
   // ---------------------------------------------------------------- lines and places
+
+  /** The lines that belong to a part: up to the next one. */
+  linesOf(part) {
+    const at = this.parts.indexOf(part);
+    return { from: at ? part.start : 0, to: this.parts[at + 1]?.start ?? Infinity };
+  }
+
+  /** Draws the part a line belongs to. */
+  fillAt(line) {
+    const part = this.parts.findLast(({ start }) => start <= line) ?? this.parts[0];
+    if (part && !part.filled) { this.#fill(part); this.#learned(); }
+  }
 
   /** The source line of something on the page. */
   lineOf(node) {
@@ -521,7 +533,7 @@ export class Page {
     };
   }
 
-  /** What Git line marks go beside (Block.spans) and the part it is in, in the order of the lines. A part that is not drawn yet counts as a whole. */
+  /** What the marks of changes go beside (Block.spans) and the part it is in, in the order of the lines. A part that is not drawn yet counts as a whole. */
   get spans() {
     return this.#spans ??= this.parts.flatMap((part, i) => (part.filled
       ? part.blocks.flatMap((block) => block.spans.map((span) => ({ ...span, part })))

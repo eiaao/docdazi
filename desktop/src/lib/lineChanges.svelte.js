@@ -1,12 +1,23 @@
-// How a document's lines differ from the version staged in Git, and where that shows on the page.
+// How a document differs from what was seen of it last (seen.rs), and which blocks of the page that is.
 
+import { SvelteSet } from 'svelte/reactivity';
 import { merged } from './merged.js';
 
+const kindOfChange = ({ start, end, oldStart, oldEnd }) => (start === end ? 'deleted' : oldStart === oldEnd ? 'added' : 'modified');
+
 export class LineChanges {
-  /** Whether Git tracks the file; null until it is known. */
-  tracked = $state(null);
-  /** `{ version, changes }`: the changes in that version of the text. */
+  /**
+   * `{ version, state, from, why, old, changes, rewritten }` as `compare_seen` gives it, for that version of
+   * the text; every change has its `kind`. Null when there is nothing to look at.
+   */
   result = $state.raw(null);
+  /** The place the user went to last, as an index into `changes`. */
+  at = $state(null);
+  /** All of the earlier text is shown, or that of the places in `opened` (the line they were at). */
+  originals = $state(false);
+  opened = new SvelteSet();
+  /** The page has no lines of the file to mark: a drawing, a notebook, JSON laid out for reading. */
+  offPage = $state(false);
   #wb;
 
   constructor(doc, workbench) {
@@ -14,49 +25,94 @@ export class LineChanges {
     this.#wb = workbench;
   }
 
+  /** Where the file is, or was. */
+  get path() { return this.doc.path ?? this.doc.earlier?.path ?? null; }
+
   refresh = merged(async () => {
-    const { path, version, text, tail, viewer } = this.doc;
-    if (!path || viewer) return;
-    const shown = this.#wb.prefs.values.lineChanges;
-    const { tracked, changes } = await this.#wb.invoke('git_lines', { path, text: shown ? text : null, tail });
-    // Saved under another name meanwhile: that asks again.
-    if (path !== this.doc.path) return;
-    this.tracked = tracked;
-    if (!tracked) this.result = null;
-    // Otherwise typed meanwhile: the last marks stay until typing pauses.
-    else if (changes && version === this.doc.version) this.result = { version, changes };
+    const { folder, prefs, changes } = this.#wb;
+    const { doc, path } = this;
+    if (doc.earlier) {
+      const entry = doc.earlier.gone ? changes.of(path) : null;
+      this.#take(entry?.state === 'deleted' ? { state: 'deleted', from: null, why: entry.why, old: doc.text, changes: [], rewritten: false } : null);
+      return;
+    }
+    if (!path || !doc.baseline || !prefs.values.trackChanges || !folder?.contains(path)) { this.#take(null); return; }
+    const { version, dirty, text, baseline } = doc;
+    const found = await this.#wb.invoke('compare_seen', { folder: folder.path, path, hash: baseline.hash, text: dirty ? text : null });
+    // Saved under another name or typed in meanwhile, or the file went on: that asks again. The last marks stay until then.
+    if (path !== doc.path || version !== doc.version || found.moved) return;
+    this.#take(found.state === 'same' || found.state === 'unknown' ? null : found);
   });
 
-  /** After typing pauses. Nothing to do for a file known to be outside Git. */
-  async catchUp() {
-    if (this.tracked !== false && this.result?.version !== this.doc.version) await this.refresh();
+  #take(found) {
+    if (!found) { this.clear(); return; }
+    const before = this.result?.changes[this.at];
+    const changes = found.changes.map((change) => ({ ...change, kind: kindOfChange(change) }));
+    this.result = { ...found, changes, version: this.doc.version };
+    // The earlier text is the same until the file is seen: the place is known by where it was in that.
+    if (before) {
+      const at = changes.findLastIndex((change) => change.oldStart <= before.oldStart);
+      this.at = changes.length ? Math.max(0, at) : null;
+    }
   }
+
+  clear() {
+    this.result = null;
+    this.at = null;
+    this.originals = false;
+    this.opened.clear();
+  }
+
+  /** After typing pauses. */
+  async catchUp() { if (this.result ? this.result.version !== this.doc.version : this.doc.dirty) await this.refresh(); }
+
+  /** Opens or closes the earlier text of a place. */
+  toggle(key) {
+    if (this.originals) {
+      // The others stay open, one by one.
+      for (const { oldStart } of this.result.changes) this.opened.add(oldStart);
+      this.originals = false;
+    }
+    if (!this.opened.delete(key)) this.opened.add(key);
+  }
+
+  isOpen(key) { return this.originals || this.opened.has(key); }
 }
 
 /**
- * Marks for the reading view, which shows blocks rather than lines. A block a change touches is
- * marked as a whole, added only when an addition covers all of it. A deletion inside a block marks
- * it modified; between blocks it goes at the top of the next one, or after the last.
- * `blocks` are `{ start, end }` lines in order. Returns `{ kind, block }`, where a deletion's block
- * is the one after it (`blocks.length` at the end).
+ * Which blocks of the page the changes touch. `blocks` are `{ start, end }` lines in order. Changes
+ * that touch the same block are one group: `{ kind, first, last, places }`, blocks `first` to before
+ * `last`, `added` only when all of them are new. What was taken out between blocks is `deleted`, and
+ * a change no block has (a comment, the address of a link) `hidden`: both sit `before` a block, or
+ * after the last one.
  */
-export function blockMarks(changes, blocks) {
-  const kinds = new Map();
-  const deletions = new Set();
+export function groupsOf(changes, blocks) {
+  const groups = [];
   let first = 0;
-  for (const { kind, start, end } of changes) {
+  changes.forEach(({ start, end, oldStart, oldEnd }, place) => {
     // Blocks that end before this change cannot meet it or any later one.
     while (first < blocks.length && blocks[first].end <= start) first++;
-    if (kind === 'deleted') {
-      if (blocks[first]?.start < start) kinds.set(first, 'modified');
-      else deletions.add(first);
-      continue;
+    let last = first;
+    if (start === end) { if (blocks[first]?.start < start) last++; } else while (last < blocks.length && blocks[last].start < end) last++;
+    if (last === first) { groups.push({ kind: start === end ? 'deleted' : 'hidden', before: first, places: [place] }); return; }
+    const together = groups.at(-1);
+    if (together?.last > first) {
+      together.last = last;
+      together.kind = 'modified';
+      together.places.push(place);
+      return;
     }
-    for (let i = first; i < blocks.length && blocks[i].start < end; i++) {
-      const covered = kind === 'added' && start <= blocks[i].start && blocks[i].end <= end;
-      kinds.set(i, covered && kinds.get(i) !== 'modified' ? 'added' : 'modified');
-    }
-  }
-  return [...[...kinds].map(([block, kind]) => ({ kind, block })), ...[...deletions].map((block) => ({ kind: 'deleted', block }))]
-    .sort((a, b) => a.block - b.block);
+    const added = oldStart === oldEnd && blocks.slice(first, last).every((block) => start <= block.start && block.end <= end);
+    groups.push({ kind: added ? 'added' : 'modified', first, last, places: [place] });
+  });
+  return groups;
+}
+
+/** The lines the text now at `start` to `end` had before; `places` are the changes that touch it. */
+export function oldLines(changes, places, start, end) {
+  const [first, last] = [changes[places[0]], changes[places.at(-1)]];
+  return {
+    start: first.start <= start ? first.oldStart : first.oldStart - (first.start - start),
+    end: last.end >= end ? last.oldEnd : last.oldEnd + (end - last.end),
+  };
 }

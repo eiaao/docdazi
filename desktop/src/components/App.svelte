@@ -26,7 +26,7 @@
 
   const wb = getContext('wb');
   const view = $derived(wb.view);
-  let settingsDialog = $state(), shortcutsDialog = $state(), pasteDialog = $state(), paste = $state();
+  let settingsDialog = $state(), settings = $state(), shortcutsDialog = $state(), pasteDialog = $state(), paste = $state();
   let pasteText = $state('');
   /** Counts the times "Open Link" was asked for; 0 while it is closed. */
   let linking = $state(0);
@@ -101,6 +101,11 @@
     view.startNote();
   }
 
+  function openSettings() {
+    showDialog(settingsDialog);
+    settings.opened();
+  }
+
   function openPaste() {
     pasteText = wb.doc.origin === 'pasted' ? wb.doc.text : '';
     showDialog(pasteDialog);
@@ -129,7 +134,7 @@
     openPaste,
     openPicker,
     openLink,
-    openSettings: () => showDialog(settingsDialog),
+    openSettings,
     toggleSidebar,
     zoom,
     openRecentFolder: (event, path) => wb.act(wb.openFolder(path, { newWindow: event.ctrlKey || event.metaKey })),
@@ -156,6 +161,7 @@
     if (mod && event.key === 'PageDown') return run(() => wb.cycleTab(1));
     if (mod && event.key === 'PageUp') return run(() => wb.cycleTab(-1));
     if (event.key === 'F3') return run(() => view.findNext(event.shiftKey));
+    if (event.key === 'F8' && !mod && !event.altKey) return run(() => wb.act(wb.changes.step(event.shiftKey ? -1 : 1)));
     if (!mod) return;
     if (event.altKey) {
       if (key === 'arrowup') return run(() => view.navigateRelative(-1));
@@ -197,6 +203,7 @@
       case 's': return run(() => wb.act(wb.save()));
       case 'r': return run(() => wb.act(wb.reload()));
       case 'q': return run(() => wb.act(wb.invoke('request_quit')));
+      case 'd': if (mode === 'read') return run(() => wb.act(wb.changes.see())); return;
       case 'e': return run(() => view.toggleEditing());
       case '1': return run(() => view.setMode('read'));
       case '2': return run(() => view.setMode('edit'));
@@ -205,7 +212,7 @@
       case 't': return run(() => wb.newTab());
       case '\\': return run(toggleSidebar);
       case '/': return run(() => showDialog(shortcutsDialog));
-      case ',': return run(() => showDialog(settingsDialog));
+      case ',': return run(openSettings);
       case 'f': return run(() => view.showFind());
       case 'g': return run(() => view.findNext(false));
       case '=': case '+': return run(() => zoom(1));
@@ -312,7 +319,7 @@
 {#if wb.picker === 'files'}<QuickOpen />{:else if wb.picker === 'text'}<FolderSearch />{:else if wb.picker === 'tabs'}<AllTabs />{/if}
 {#if wb.historyOf}<HistoryDialog />{/if}
 
-<SettingsDialog bind:dialog={settingsDialog} openShortcuts={() => showDialog(shortcutsDialog)} openChangelog={() => { closeDialogs(); wb.showChangelog(); }} checkUpdates={() => { closeDialogs(); wb.act(wb.updates.checkNow()); }} />
+<SettingsDialog bind:this={settings} bind:dialog={settingsDialog} openShortcuts={() => showDialog(shortcutsDialog)} openChangelog={() => { closeDialogs(); wb.showChangelog(); }} checkUpdates={() => { closeDialogs(); wb.act(wb.updates.checkNow()); }} />
 <ShortcutsDialog bind:dialog={shortcutsDialog} />
 <PasteDialog bind:this={paste} bind:dialog={pasteDialog} bind:text={pasteText} onread={(text) => wb.readPasted(text)} />
 <!-- One closed just before tells so late: it must not take the next one with it. -->

@@ -6,8 +6,8 @@ export const widths = { narrow: '620px', normal: '780px', wide: '980px', full: '
 
 export const SIDEBAR_WIDTH = 262;
 
-export const defaults = { theme: 'system', width: 'normal', language: 'system', accent: 'blue', fontSize: 17, remote: false, updates: false, sidebar: true, sidebarWidth: SIDEBAR_WIDTH, recentOpen: false, mentionsOpen: false, outline: true,
-  allFiles: false, showHidden: false, hideIgnored: false, lineChanges: true, split: 0.5, paneRatio: 0.5, terminal: '', lastUpdateCheck: 0 };
+export const defaults = { theme: 'system', width: 'normal', language: 'system', accent: 'blue', fontSize: 17, remote: false, updates: false, sidebar: true, sidebarWidth: SIDEBAR_WIDTH, recentOpen: false, changesOpen: true, mentionsOpen: false, outline: true,
+  allFiles: false, showHidden: false, hideIgnored: false, lineChanges: true, trackChanges: true, split: 0.5, paneRatio: 0.5, terminal: '', lastUpdateCheck: 0 };
 
 const boolean = (v) => typeof v === 'boolean';
 
@@ -22,12 +22,14 @@ const valid = {
   sidebar: boolean,
   sidebarWidth: (v) => Number.isInteger(v) && v >= 172,
   recentOpen: boolean,
+  changesOpen: boolean,
   mentionsOpen: boolean,
   outline: boolean,
   allFiles: boolean,
   showHidden: boolean,
   hideIgnored: boolean,
   lineChanges: boolean,
+  trackChanges: boolean,
   split: (v) => typeof v === 'number' && v >= 0.25 && v <= 0.75,
   paneRatio: (v) => typeof v === 'number' && v >= 0.22 && v <= 0.78,
   terminal: (v) => typeof v === 'string',

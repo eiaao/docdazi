@@ -6,6 +6,7 @@
   import PopMenu from './PopMenu.svelte';
   import WorkspaceTree from './WorkspaceTree.svelte';
   import Recent from './Recent.svelte';
+  import ChangesList from './ChangesList.svelte';
   import Favorites from './Favorites.svelte';
   import Mentions from './Mentions.svelte';
   import { openMenu } from '../lib/contextMenu.svelte.js';
@@ -42,6 +43,7 @@
   <!-- One per folder: the search and the open folders belong to it. -->
   {#key wb.folder}<WorkspaceTree openFolder={actions.openFolder} />{/key}
   <Favorites />
+  <ChangesList />
   <Mentions />
   <Recent />
   <div class="sidebar-foot">

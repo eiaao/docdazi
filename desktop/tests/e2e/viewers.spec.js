@@ -58,7 +58,7 @@ test('a picture fits the pane until it is zoomed, and is never written', async (
   for (const keys of ['3', 'e', 's', 'f', 'p']) await page.keyboard.press(`${mod}+${keys}`);
   await expect(page.locator('.p-findbar')).toBeHidden();
   await expect(page.locator('.p-views')).toHaveAttribute('data-mode', 'read');
-  for (const cmd of ['write_document', 'save_as', 'git_lines']) expect(await calls(page, cmd)).toEqual([]);
+  for (const cmd of ['write_document', 'save_as', 'mark_seen']) expect(await calls(page, cmd)).toEqual([]);
   // Save As copies the file itself.
   page.once('dialog', (dialog) => dialog.accept('/ws/copy.png'));
   await page.keyboard.press(`${mod}+Shift+s`);

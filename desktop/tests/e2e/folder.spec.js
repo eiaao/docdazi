@@ -275,11 +275,7 @@ test('2.7 an empty tab offers recent folders and files; a folder comes back with
   await expect(folders).toHaveCount(0);
 });
 
-test.describe('2.9 Git line marks', () => {
-  /** Git finds these changes whatever the text is. */
-  const answer = (page, changes) => page.evaluate((list) => {
-    window.docdazi.platform.state.gitLines = ({ text }) => ({ tracked: true, changes: text === null ? null : list });
-  }, changes);
+test.describe('2.9 marks of what changed', () => {
   const marks = (page) => page.locator('.git-mark').evaluateAll((nodes) => nodes.map((node) => {
     const { top, bottom } = node.getBoundingClientRect();
     return { kind: node.className.replace('git-mark git-mark-', ''), top, bottom };
@@ -287,17 +283,20 @@ test.describe('2.9 Git line marks', () => {
   const box = (locator) => locator.evaluate((node) => { const { left, top, bottom } = node.getBoundingClientRect(); return { left, top, bottom }; });
 
   test('the page is marked by block, the source by line, and the switch turns both off', async ({ app, page }) => {
-    await answer(page, [{ kind: 'modified', start: 3, end: 4 }, { kind: 'deleted', start: 5, end: 5 }, { kind: 'added', start: 7, end: 8 }]);
-    await app.open('/docs/a.md', '# Title\n\nfirst\nsecond\n\nkept\n\nnew\n');
-    await expect(page.locator('.git-mark')).toHaveCount(3);
+    await app.changed('/docs', { '/docs/a.md': ['# Title\n\nfirst\n2nd\n\ngone\n\nkept\n', '# Title\n\nfirst\nsecond\n\nkept\n\nnew\n'] });
+    await app.open('/docs/a.md');
+    await expect(page.locator('.git-mark')).toHaveCount(2);
     const paragraphs = page.locator('.p-doc p');
     const [changed, kept, added] = await Promise.all([0, 1, 2].map((i) => box(paragraphs.nth(i))));
     const drawn = await marks(page);
-    expect(drawn.map((mark) => mark.kind)).toEqual(['modified', 'deleted', 'added']);
+    expect(drawn.map((mark) => mark.kind)).toEqual(['modified', 'added']);
     expect(drawn[0].top).toBeCloseTo(changed.top, 0);
     expect(drawn[0].bottom).toBeCloseTo(changed.bottom, 0);
-    expect(drawn[1].top).toBeCloseTo(kept.top, 0);
-    expect(drawn[2].top).toBeCloseTo(added.top, 0);
+    // What was taken out has a line of its own, before what comes next.
+    const gone = await box(page.locator('.p-doc .gone'));
+    expect(gone.top).toBeGreaterThanOrEqual(changed.bottom);
+    expect(gone.bottom).toBeLessThanOrEqual(kept.top);
+    expect(drawn[1].top).toBeCloseTo(added.top, 0);
     expect((await page.locator('.git-mark').first().boundingBox()).x).toBeCloseTo(changed.left - 9, 0);
 
     await page.keyboard.press(`${mod}+3`);
@@ -321,8 +320,9 @@ test.describe('2.9 Git line marks', () => {
   });
 
   test('marks stay beside their blocks when the page is laid out anew', async ({ app, page }) => {
-    await answer(page, [{ kind: 'modified', start: 2, end: 3 }]);
-    await app.open('/docs/a.md', `${'long text to wrap '.repeat(60)}\n\ntarget\n`);
+    const long = 'long text to wrap '.repeat(60);
+    await app.changed('/docs', { '/docs/a.md': [`${long}\n\naim\n`, `${long}\n\ntarget\n`] });
+    await app.open('/docs/a.md');
     await expect(page.locator('.git-mark')).toHaveCount(1);
     const aligned = async () => Math.abs((await marks(page))[0].top - (await box(page.locator('.p-doc p').nth(1))).top);
     expect(await aligned()).toBeLessThan(1);
@@ -332,20 +332,21 @@ test.describe('2.9 Git line marks', () => {
     await expect.poll(aligned).toBeLessThan(1);
   });
 
-  test('plain text is marked by line; code and tables are not marked for reading', async ({ app, page }) => {
-    await answer(page, [{ kind: 'modified', start: 1, end: 2 }, { kind: 'deleted', start: 3, end: 3 }]);
-    await app.open('/docs/a.txt', 'one\ntwo\nthree\n').catch(() => {});
-    await expect(page.locator('.git-mark')).toHaveCount(2);
-    const [line, end] = await marks(page);
-    const plain = await box(page.locator('.p-doc .plain'));
-    const height = (plain.bottom - plain.top) / 3;
+  test('plain text and code are marked by line', async ({ app, page }) => {
+    await app.changed('/docs', { '/docs/a.txt': ['one\n2\nthree\nfour\n', 'one\ntwo\nthree\n'], '/docs/a.js': ['let a;\nlet c;\n', 'let a;\nlet b;\n'] });
+    await page.evaluate(() => window.docdazi.workbench.openPath('/docs/a.txt'));
+    await expect(page.locator('.git-mark')).toHaveCount(1);
+    await expect(page.locator('.p-doc .gone')).toHaveCount(1);
+    const [line] = await marks(page);
+    const [plain, gone] = await Promise.all([box(page.locator('.p-doc .plain')), box(page.locator('.p-doc .gone'))]);
+    const height = (gone.top - plain.top) / 3;
     expect(line.top - plain.top).toBeGreaterThan(height * 0.8);
     expect(line.bottom - plain.top).toBeLessThan(height * 2.2);
-    expect(end.top).toBeGreaterThan(plain.bottom - height * 0.4);
-    await app.open('/docs/a.js', 'let a;\nlet b;\n').catch(() => {});
+    await page.evaluate(() => window.docdazi.workbench.openPath('/docs/a.js'));
     await expect(page.locator('.codeblock')).toBeVisible();
     await expect(page.locator('.p-git-toggle')).toBeVisible();
-    await expect(page.locator('.git-mark')).toHaveCount(0);
+    await expect(page.locator('.git-mark-modified')).toHaveCount(1);
+    await expect(page.locator('.change-lines-modified')).toHaveCount(1);
   });
 });
 

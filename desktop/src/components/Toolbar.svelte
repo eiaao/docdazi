@@ -36,7 +36,7 @@
   <div class="spacer"></div>
   <div class="p-modes segmented" hidden={doc?.readOnly || blank}>
     {#each modes as [mode, iconName, label, keys] (mode)}
-      <button data-mode={mode} hidden={mode === 'edit' && (doc?.kind !== 'markdown' || !!doc?.link)} class:active={tab?.mode === mode} aria-pressed={tab?.mode === mode} data-tip="{t(label)} · {keys}" aria-label={t(label)}
+      <button data-mode={mode} hidden={mode === 'edit' && (doc?.kind !== 'markdown' || !!doc?.fixed)} class:active={tab?.mode === mode} aria-pressed={tab?.mode === mode} data-tip="{t(label)} · {keys}" aria-label={t(label)}
         onclick={() => view.setMode(mode)}><Icon name={iconName} /><span class="label">{t(label)}</span></button>
     {/each}
   </div>

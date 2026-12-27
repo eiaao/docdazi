@@ -47,7 +47,7 @@
 
   function hint(node, git) {
     const action = { reader: t('Ctrl+clic para abrir en una pestaña nueva'), system: t('Abrir con la aplicación predeterminada'), reveal: t('Mostrar en la carpeta') }[node.open];
-    return `${node.path}${git ? ` · ${t(gitLabels[git][1])}` : ''}\n${action}`;
+    return `${node.path}${git ? ` · Git: ${t(gitLabels[git][1])}` : ''}\n${action}`;
   }
 
   function searchKey(event) {
@@ -90,7 +90,7 @@
     {const path = $derived(folder.relative(node.path))}
     {const git = $derived(folder.git?.stateOf(path))}
     {const changed = $derived(folder.git?.containsChanges(path))}
-    <button class="tree-row folder" data-git={git} style:--inset="{depth * indent}px" aria-expanded={open} title={git ? t(gitLabels[git][1]) : changed ? t('Contiene cambios') : null} oncontextmenu={(event) => openMenu(event, { folder: node.path })} onclick={() => chosen.set(node.path, !open)}>
+    <button class="tree-row folder" data-git={git} style:--inset="{depth * indent}px" aria-expanded={open} title={git ? `Git: ${t(gitLabels[git][1])}` : changed ? `Git: ${t('Contiene cambios')}` : null} oncontextmenu={(event) => openMenu(event, { folder: node.path })} onclick={() => chosen.set(node.path, !open)}>
       <span class="chevron" class:closed={!open} hidden={!node.children.length}><Icon name="chevron" size={10} /></span><Icon name="folder" size={13} /><span class="name">{node.name}</span>
       {#if changed}<span class="git-dot" role="img" aria-label={t('Contiene cambios')}></span>{/if}
     </button>

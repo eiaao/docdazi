@@ -30,6 +30,8 @@ export class Document {
   link = $state(null);
   /** Of that document: 'unread', 'loading', 'ready' or `{ error }`. Null for any other. */
   page = $state.raw(null);
+  /** `{ path, gone }`: the text is what was seen last of that file, which may be gone. It is only read. */
+  earlier = null;
   key = null;
   lineEnding = 'lf';
   /** How the file is stored (encoding.rs). It is saved the way it was found. */
@@ -65,7 +67,7 @@ export class Document {
   #pendingChange;
 
   constructor({ platform, windowLabel, notify, onReplace, onSaved = () => {}, chooseEncoding = async () => null, docId = crypto.randomUUID(), tabId = crypto.randomUUID(),
-    origin, kind = 'markdown', text = '', path = null, key = null, baseline = null, lineEnding = 'lf', encoding = 'utf-8', tail = null, version = 0, dirty = false, recoveredFrom = null, link = null, moved = null }) {
+    origin, kind = 'markdown', text = '', path = null, key = null, baseline = null, lineEnding = 'lf', encoding = 'utf-8', tail = null, version = 0, dirty = false, recoveredFrom = null, link = null, earlier = null, moved = null }) {
     this.#platform = platform;
     this.#windowLabel = windowLabel;
     this.#notify = notify;
@@ -86,6 +88,7 @@ export class Document {
     this.version = version;
     this.recoveredFrom = recoveredFrom;
     this.link = link;
+    this.earlier = earlier;
     this.page = link && 'unread';
     // A restored draft is unsaved, and its recovery record is still on disk.
     this.savedVersion = dirty ? -1 : version;
@@ -99,8 +102,8 @@ export class Document {
   /** What shows a file that is not text (Viewer.svelte): its text here is empty. */
   get viewer() { return viewerOf(this.kind); }
 
-  /** The text is never typed in here: a log, or a document from the web. */
-  get fixed() { return this.readOnly || !!this.link; }
+  /** The text is never typed in here: a log, a document from the web, or an earlier text of a file. */
+  get fixed() { return this.readOnly || !!this.link || !!this.earlier; }
 
   get dirty() { return this.version !== this.savedVersion; }
 
@@ -201,7 +204,7 @@ export class Document {
     const { version, text, path, lineEnding } = this;
     this.saving = true;
     try {
-      const stored = await this.storing((encoding) => this.#invoke('write_document', { path, text, lineEnding, encoding, expected }));
+      const stored = await this.storing((encoding) => this.#invoke('write_document', { path, text, lineEnding, encoding, expected, based: this.baseline?.hash ?? null }));
       if (!stored) { this.#unencoded = version; return 'cancelled'; }
       this.encoding = stored.encoding;
       this.baseline = stored.result.baseline;
@@ -270,6 +273,7 @@ export class Document {
       this.baseline = baseline;
       this.origin = 'file';
       this.link = null;
+      this.earlier = null;
       this.page = null;
       this.recoveredFrom = null;
       this.savedVersion = version;
@@ -409,10 +413,10 @@ export class Document {
    */
   moveTo(send) {
     return this.queue(async () => {
-      const { docId, tabId, text, version, savedVersion, origin, kind, path, key, lineEnding, encoding, tail, baseline, conflict, missing, savedAt, recoveredFrom, recoveryVersion, link } = this;
+      const { docId, tabId, text, version, savedVersion, origin, kind, path, key, lineEnding, encoding, tail, baseline, conflict, missing, savedAt, recoveredFrom, recoveryVersion, link, earlier } = this;
       // A page still on its way is read there.
       const page = link && (this.page === 'ready' ? 'ready' : 'unread');
-      await send({ docId, tabId, text, moved: { version, savedVersion, origin, kind, path, key, lineEnding, encoding, tail, baseline, conflict, missing, savedAt, recoveredFrom, recoveryVersion, link, page } });
+      await send({ docId, tabId, text, moved: { version, savedVersion, origin, kind, path, key, lineEnding, encoding, tail, baseline, conflict, missing, savedAt, recoveredFrom, recoveryVersion, link, earlier, page } });
       this.#movedAway = true;
       this.#request++;
       this.#stopSaves();

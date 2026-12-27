@@ -12,6 +12,7 @@
     ['Formato', [['Negrita', 'Ctrl B'], ['Cursiva', 'Ctrl I'], ['Tachado', 'Ctrl ⇧ X'], ['Código en línea', 'Ctrl ⇧ K'], ['Enlace', 'Ctrl K'],
       ['Título 1, 2, 3', 'Ctrl Alt 1–3'], ['Texto normal', 'Ctrl Alt 0'], ['Lista', 'Ctrl ⇧ 7'], ['Lista numerada', 'Ctrl ⇧ 9'],
       ['Lista de tareas', 'Ctrl ⇧ L'], ['Cita', "Ctrl '"], ['Bloque de código', 'Ctrl ⇧ M'], ['Tabla', 'Ctrl Alt T']]],
+    ['Cambios', [['Cambio siguiente / anterior', 'F8 ⇧F8'], ['Ver el texto anterior', '↵'], ['Visto', 'Ctrl D']]],
     ['Navegación', [['Título anterior', 'Ctrl Alt ↑'], ['Título siguiente', 'Ctrl Alt ↓'], ['Mover al panel izquierdo', 'Ctrl Alt ←'],
       ['Mover al panel derecho', 'Ctrl Alt →'], ['Cerrar panel', 'Ctrl Alt W'], ['Mover a una ventana nueva', 'Ctrl Alt N'], ['Atajos de teclado', 'Ctrl /']]],
   ];

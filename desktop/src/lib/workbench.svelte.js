@@ -10,6 +10,7 @@ import { allowedMode, extensionOf, fileName, isImage, isOffice, kindOf } from '.
 import { print, toHTML, writePDF } from './paper.js';
 import { dropTargetAt } from './drop.js';
 import { Folder, folderName, generatedFolders } from './folder.svelte.js';
+import { Changes } from './changes.svelte.js';
 import { LineChanges } from './lineChanges.svelte.js';
 import { linkedPath } from './paths.js';
 import { findNote, noteNames, noteOf, noteTitle } from './wiki.js';
@@ -64,9 +65,9 @@ export class Tab {
 
   /** Keeps to the modes the document's kind has. */
   fitMode() {
-    this.mode = allowedMode(this.doc.kind, this.mode, !!this.doc.link);
+    this.mode = allowedMode(this.doc.kind, this.mode, this.doc.fixed);
     if (this.mode === 'edit' || this.mode === 'source') this.lastEditMode = this.mode;
-    else if (this.doc.kind !== 'markdown' || this.doc.link) this.lastEditMode = 'source';
+    else if (this.doc.kind !== 'markdown' || this.doc.fixed) this.lastEditMode = 'source';
   }
 }
 
@@ -85,6 +86,7 @@ const stem = (path) => fileName(path).replace(/(?<=.)\.[^.]+$/, '');
 export function titleOf(doc) {
   if (doc.path) return stem(doc.path);
   if (doc.link) return webTitle(doc.link);
+  if (doc.earlier) return doc.earlier.gone ? stem(doc.earlier.path) : `${stem(doc.earlier.path)} (${t('Versión anterior')})`;
   if (doc.recoveredFrom) return `${stem(doc.recoveredFrom)} (${t('Copia recuperada')})`;
   if (doc.origin === 'note') return t('Nueva nota');
   if (doc.origin === 'pasted') return t('Texto pegado');
@@ -111,6 +113,7 @@ const VIEW_FIELDS = ['mode', 'lastEditMode', 'remote', 'readerScroll', 'followsE
 /** The file name offered by Save As and used for recovered drafts. */
 export function suggestedName(doc) {
   if (doc.path || doc.link) return titleOf(doc);
+  if (doc.earlier) return stem(doc.earlier.path);
   const heading = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/m.exec(doc.text)?.[1].replace(/[\\/:*?"<>|]/g, '').slice(0, 60).trim();
   return heading || t('Sin título');
 }
@@ -118,7 +121,7 @@ export function suggestedName(doc) {
 /** The extension Save As offers: Markdown for notes, and a file keeps its own (maybe none). */
 function saveExtension(doc) {
   if (doc.kind === 'markdown') return 'md';
-  return extensionOf(doc.path ?? doc.recoveredFrom ?? (doc.link ? webName(doc.link) : '.txt'));
+  return extensionOf(doc.path ?? doc.earlier?.path ?? doc.recoveredFrom ?? (doc.link ? webName(doc.link) : '.txt'));
 }
 
 /** What a document keeps of a file that was read. */
@@ -146,8 +149,6 @@ export class Workbench {
   switching = $state(false);
   /** Bumped when the window comes to the front: other programs may have changed files and Git. */
   returns = $state(0);
-  /** Bumped when another program staged or committed something in the working folder. */
-  stagings = $state(0);
   /** The last change of the folder that is watched; they are made in order. */
   #watching = Promise.resolve();
   frozen = $state(false);
@@ -189,15 +190,18 @@ export class Workbench {
     this.prefs = new Prefs(platform);
     this.recent = new Recent();
     this.updates = new Updates(this);
+    /** What other programs changed in the working folder. */
+    this.changes = new Changes(this);
     this.panes = [this.#makePane()];
     this.#started = new Promise((resolve) => { this.#start = resolve; });
   }
 
   invoke(cmd, args) { return this.platform.invoke(cmd, args); }
 
-  notify = (error) => {
+  /** `action` is `{ label, run }`: something that can be done about it, while the message shows. */
+  notify = (error, action = null) => {
     const text = typeof error === 'string' ? error : `${error?.message ?? error}`;
-    this.message = { text, id: (this.message?.id ?? 0) + 1 };
+    this.message = { text, action, id: (this.message?.id ?? 0) + 1 };
   };
 
   /** Entry point for user actions: a failure becomes a visible message. */
@@ -523,7 +527,7 @@ export class Workbench {
     if (isOffice(path)) { await this.invoke('open_with_system', { path }); return; }
     if (dropped && !side && before === undefined && isImage(path)) {
       const { selected } = this.panes.includes(pane) ? pane : this.pane;
-      if (selected.doc.kind === 'markdown' && !selected.doc.link && !isPlaceholder(selected)) { await this.#insertImage(selected, path); return; }
+      if (selected.doc.kind === 'markdown' && !selected.doc.fixed && !isPlaceholder(selected)) { await this.#insertImage(selected, path); return; }
     }
     const existing = this.tabs.find((tab) => tab.doc.path === path);
     if (existing) {
@@ -830,7 +834,7 @@ export class Workbench {
   openTerminal(folder) { return this.invoke('open_terminal', { folder, terminal: this.prefs.values.terminal }); }
 
   /** Whether the shell code in a document gets a button to run it. */
-  canRun(doc) { return !doc.link && (doc.kind === 'markdown' || !!this.scriptShellOf(doc)); }
+  canRun(doc) { return !doc.link && !doc.earlier && (doc.kind === 'markdown' || !!this.scriptShellOf(doc)); }
 
   /** The shell for a document that is a script file, or null. */
   scriptShellOf(doc) { return doc.path && !doc.link ? scriptShell(doc.path) : null; }
@@ -910,7 +914,7 @@ export class Workbench {
     if (!path) return;
     if (format === 'pdf') await writePDF(this, doc, path);
     // The dialog has asked about a file that is there already.
-    else await this.invoke('write_document', { path, text: await toHTML(doc), lineEnding: 'lf', encoding: 'utf-8', expected: null });
+    else await this.invoke('write_document', { path, text: await toHTML(doc), lineEnding: 'lf', encoding: 'utf-8', expected: null, based: null });
     this.notify(t('Exportado: %s', fileName(path)));
     this.act(this.refreshWorkspace());
   }
@@ -991,6 +995,7 @@ export class Workbench {
       const saved = path && !keepsDocuments ? await this.#folderTabs(path) : null;
       if (path) await this.invoke('add_recent_folder', { path });
       this.folder = path ? new Folder(path, this) : null;
+      this.changes.reset();
       this.#watchFolder();
       if (path) this.act(this.refreshWorkspace());
       const panes = saved ? await this.#restorePanes(saved) : [];
@@ -1038,7 +1043,7 @@ export class Workbench {
     try {
       return await folder.refresh();
     } catch (error) {
-      if (this.folder === folder) { this.folder = null; this.#watchFolder(); this.reportLayout(); }
+      if (this.folder === folder) { this.folder = null; this.changes.reset(); this.#watchFolder(); this.reportLayout(); }
       throw error;
     }
   }
@@ -1152,7 +1157,11 @@ export class Workbench {
 
   /** Window start (contract.md §4, §6): nothing takes input until this resolves. */
   async init() {
-    await this.platform.listen('prefs-changed', (event) => this.prefs.apply(event.payload));
+    await this.platform.listen('prefs-changed', (event) => {
+      const { trackChanges } = this.prefs.values;
+      this.prefs.apply(event.payload);
+      if (this.prefs.values.trackChanges !== trackChanges) this.act(this.changes.refresh());
+    });
     await this.platform.listen('recent-changed', (event) => this.recent.apply(event.payload));
     await this.platform.listen('lifecycle', this.#whenReady((event) => this.onLifecycle(event.payload)));
     await this.platform.listen('close-abort', this.#whenReady((event) => this.onLifecycle({ kind: 'close-abort', ...event.payload })));
@@ -1164,7 +1173,6 @@ export class Workbench {
     }));
     await this.platform.listen('folder-changed', ({ payload }) => {
       if (this.folder?.path !== payload.path) return;
-      if (payload.git) this.stagings++;
       this.act(this.folder.changed(payload));
     });
     await this.platform.listen('show-tab', this.#whenReady((event) => {

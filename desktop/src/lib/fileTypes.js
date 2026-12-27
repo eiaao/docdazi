@@ -168,13 +168,20 @@ export function allowedMode(kind, mode, web = false) {
 // ---------------------------------------------------------------- turning files into something to read
 
 /** RFC 4180: quoted fields may hold separators, line breaks and doubled quotes. */
-export function parseDelimited(text, separator) {
+export const parseDelimited = (text, separator) => delimitedRows(text, separator).map(({ cells }) => cells);
+
+/** `{ cells, line }`: each row with the line it begins at. */
+export function delimitedRows(text, separator) {
   const rows = [];
+  let line = 0;
+  let start = 0;
+  const end = () => { rows.push({ cells: row, line: start }); row = []; };
   let row = [];
   let field = '';
   let quoted = false;
   for (let i = 0; i < text.length; i++) {
     const character = text[i];
+    if (character === '\n') line++;
     if (quoted) {
       if (character !== '"') field += character;
       else if (text[i + 1] === '"') { field += '"'; i++; }
@@ -186,13 +193,14 @@ export function parseDelimited(text, separator) {
     } else if (character === '\n' || character === '\r') {
       if (character === '\r' && text[i + 1] === '\n') i++;
       row.push(field); field = '';
-      rows.push(row); row = [];
+      end();
+      start = character === '\n' ? line : ++line;
     } else {
       field += character;
     }
   }
-  if (field || row.length) { row.push(field); rows.push(row); }
-  return rows.filter((cells) => cells.length > 1 || cells[0]);
+  if (field || row.length) { row.push(field); end(); }
+  return rows.filter(({ cells }) => cells.length > 1 || cells[0]);
 }
 
 const escapeCell = (cell) => cell.replace(/\r?\n/g, ' ').replace(/[\\`*_{}[\]<>#|~&$]/g, '\\$&').trim();

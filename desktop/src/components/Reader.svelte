@@ -4,15 +4,33 @@
   import { isWeb, webName } from '../lib/web.js';
   import { getContext } from 'svelte';
   import { t } from '../i18n.svelte.js';
+  import { codeOf } from '../lib/changesOnPage.js';
+  import CellWas from './CellWas.svelte';
   let { reader = $bindable(), article = $bindable(), marks = $bindable(), hidden } = $props();
   const wb = getContext('wb');
   const view = getContext('view');
   const pane = getContext('pane');
 
+  /** What a change was before: its bar, the line where something was taken out, a cell. */
+  function openChange(event) {
+    const line = event.target.closest('[data-key]');
+    if (line) { view.toggleChange(Number(line.dataset.key)); return true; }
+    const cell = event.target.closest('[data-was]');
+    if (!cell || !window.getSelection().isCollapsed || event.target.closest('a[href]')) return false;
+    view.showCell(cell);
+    return true;
+  }
+
+  function keydown(event) {
+    if (event.key === 'Enter' && event.target === reader && !event.ctrlKey && !event.metaKey && !event.altKey && view.openChange()) event.preventDefault();
+  }
+
   async function click(event) {
+    if (openChange(event)) return;
     const copy = event.target.closest('.copy');
     if (copy) {
-      const code = copy.closest('.codeblock')?.querySelector('code')?.textContent ?? '';
+      const box = copy.closest('.codeblock');
+      const code = box ? codeOf(box) : '';
       await navigator.clipboard.writeText(code);
       copy.classList.add('copied');
       copy.title = t('Copiado');
@@ -22,7 +40,7 @@
     const run = event.target.closest('.run');
     if (run) {
       const box = run.closest('.codeblock');
-      if (box) await wb.runCode(pane.selected, box.querySelector('code').textContent, box.dataset.language ?? '');
+      if (box) await wb.runCode(pane.selected, codeOf(box), box.dataset.language ?? '');
       return;
     }
     const task = event.target.closest('input.task');
@@ -51,8 +69,11 @@
   }
 </script>
 
-<section class="p-reader" tabindex="-1" {hidden} bind:this={reader}>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
+<section class="p-reader" tabindex="-1" {hidden} bind:this={reader} onkeydown={keydown}>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
   <article class="p-doc markdown" bind:this={article} onclick={(event) => wb.act(click(event))}></article>
-  <div class="p-marks" aria-hidden="true" bind:this={marks}></div>
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="p-marks" bind:this={marks} onclick={openChange}></div>
 </section>
+{#if view.cell}<CellWas />{/if}

@@ -7,7 +7,7 @@ import { Page } from './parts.js';
 import { drawFile, renderDocument, resolveImages } from './page.js';
 import { renderMath } from './math.js';
 import { allowedMode } from './fileTypes.js';
-import { blockMarks } from './lineChanges.svelte.js';
+import { ChangesOnPage } from './changesOnPage.js';
 import { currentLanguage, t } from '../i18n.svelte.js';
 
 const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
@@ -39,6 +39,10 @@ export class PaneView {
   #drawn = null;
   /** A Markdown page (parts.js); null while a file of another kind is shown. */
   page = null;
+  /** What changed since the file was seen last, on the page. */
+  #changes = null;
+  /** A changed table cell with what it was, `{ was, now, box }`, while that is shown (CellWas.svelte). */
+  cell = $state.raw(null);
   /** Counts what the page was scrolled to; a new one, or the user scrolling, ends the one before. */
   #bringing = 0;
 
@@ -55,6 +59,7 @@ export class PaneView {
     this.reader = reader;
     this.article = article;
     this.marksLayer = marks;
+    this.#changes = new ChangesOnPage(article);
     // Images, diagrams, folds and the pane's width move the blocks the marks belong to.
     this.resized = new ResizeObserver(() => { this.page?.drawNear(); this.#markPage(); });
     this.resized.observe(article);
@@ -81,6 +86,7 @@ export class PaneView {
     reader.addEventListener('scroll', () => {
       // Before the next frame, so nothing empty is seen.
       if (this.page?.drawNear() || this.page?.long) this.#markPage();
+      this.cell = null;
       onScroll();
       this.#rested();
       if (this.shown && !this.#loading) {
@@ -110,6 +116,7 @@ export class PaneView {
     this.leave();
     this.page?.pause();
     this.clearFindHit();
+    this.#changes.clear();
     this.resized.disconnect();
     this.editor.destroy();
   }
@@ -168,6 +175,8 @@ export class PaneView {
     if (!this.shown) return;
     this.#stash();
     clearTimeout(this.#renderTimer);
+    this.#changes.clear();
+    this.#drawn = null;
     this.shown = null;
   }
 
@@ -187,6 +196,7 @@ export class PaneView {
     this.findOpen = false;
     this.findStatus = '';
     this.#findHit = null;
+    this.cell = null;
     this.#loading = true;
     tab.editorState ??= tab.savedEditor ? this.editor.revive(tab.savedEditor, tab.doc) : this.#editorStateOf(tab);
     this.editor.restore(tab.editorState, tab.mode === 'read' ? tab.lastEditMode : tab.mode);
@@ -248,8 +258,10 @@ export class PaneView {
       return;
     }
     if (this.#isDrawn(tab)) { this.page?.drawNear(); this.#markPage(); return; }
+    // Of another document, marks go at once. Of this one they stay until the new text was compared.
+    if (this.#drawn?.doc !== tab.doc) this.#changes.clear();
     if (tab.doc.kind === 'markdown') this.#drawPage(tab, keepScroll); else this.#drawFile(tab, keepScroll);
-    this.#markPage();
+    if (this.#shownChanges) this.#drawChanges(); else this.#markPage();
   }
 
   #drawPage(tab, keepScroll) {
@@ -266,6 +278,7 @@ export class PaneView {
       drawn: (element) => {
         this.wb.act(resolveImages(element, this.#drawn.path, this.wb));
         this.wb.act(renderDiagrams(element, this.#drawn.dark));
+        if (this.#shownChanges) this.#changes.drawPart(this.page, this.page.parts.find((part) => part.element === element));
       },
       learned: () => this.#pageLearned(),
     });
@@ -289,6 +302,7 @@ export class PaneView {
   #drawFile(tab, keepScroll) {
     this.page?.pause();
     this.page = null;
+    this.#changes.clear();
     this.#drawn = this.#drawnFrom(tab);
     const scroll = this.reader.scrollTop;
     const { fragment, outline, blocked } = renderDocument(tab.doc, { allowRemote: tab.remote, canRun: this.#drawn.canRun });
@@ -316,9 +330,15 @@ export class PaneView {
     return !!this.#drawn && Object.keys(now).every((key) => now[key] === this.#drawn[key]) && !this.article.querySelector('.image-chip.missing');
   }
 
-  // ---------------------------------------------------------------- Git line marks
+  // ---------------------------------------------------------------- what changed since it was seen
 
   get #lineChanges() { return this.wb.prefs.values.lineChanges ? this.shown?.lines.result : null; }
+
+  /** The changes, while the page shows the text they were found in. */
+  get #shownChanges() {
+    const result = this.#lineChanges;
+    return result && this.#drawn?.doc === this.shown.doc && result.version === this.#drawn.version ? result : null;
+  }
 
   /** New marks, or none. Each side takes them only while it shows the text they were made from; until then it keeps its own. */
   markLines() {
@@ -326,58 +346,129 @@ export class PaneView {
     const result = this.#lineChanges;
     // A log is never in the editor.
     if (!doc.readOnly && (!result || result.version === doc.version)) this.editor.setLineMarks(result?.changes ?? []);
-    if (!result || (this.#drawn?.doc === doc && result.version === this.#drawn.version)) this.#markPage();
+    if (!result || this.#shownChanges) this.#drawChanges();
   }
 
-  /** Draws the marks beside the page: Markdown by block, plain text and logs by line; code and tables are laid out anew for reading. */
+  /** Draws the changes anew; what is being read stays where it is. At the very top what comes in above is to be seen. */
+  #drawChanges() {
+    this.cell = null;
+    const place = this.reader.scrollTop > 0 && this.reader.clientHeight ? this.#held() : null;
+    if (this.#shownChanges) this.#changes.draw(this.shown.lines, this.#drawn.doc, this.page); else this.#changes.clear();
+    if (place) { const moved = place(); if (moved) this.reader.scrollTop += moved; }
+    this.#markPage();
+  }
+
+  /** Remembers where the text at the top is; the answer gives how far it moved. */
+  #held() {
+    if (this.page) return this.page.hold();
+    const { left, top, width } = this.reader.getBoundingClientRect();
+    const caret = document.caretPositionFromPoint?.(left + width / 2, top + 8);
+    if (!caret || !this.article.contains(caret.offsetNode)) return null;
+    // A range moves along when text around it is cut in pieces.
+    const range = document.createRange();
+    range.setStart(caret.offsetNode, caret.offset);
+    const at = () => (range.getClientRects()[0] ?? range.startContainer.parentElement.getBoundingClientRect()).top;
+    const before = at();
+    return () => at() - before;
+  }
+
+  /** Opens or closes the earlier text of a place, by a click on its bar or its line. */
+  toggleChange(key) {
+    const { lines } = this.shown;
+    lines.toggle(key);
+    this.#drawChanges();
+  }
+
+  toggleOriginals() {
+    const { lines } = this.shown;
+    lines.originals = !lines.originals;
+    lines.opened.clear();
+    this.#drawChanges();
+  }
+
+  /** Enter, at the place the user went to. */
+  openChange() {
+    const { lines } = this.shown;
+    const group = lines.at === null || !this.#shownChanges ? null : this.#changes.groupOf(lines.at);
+    if (!group?.opens) return false;
+    const [cell] = this.#changes.cellsOf(lines.at);
+    if (cell && !lines.isOpen(group.key)) this.showCell(cell); else this.toggleChange(group.key);
+    return true;
+  }
+
+  showCell(cell) {
+    const { left, top, bottom } = cell.getBoundingClientRect();
+    const now = [...cell.childNodes].filter((node) => !node.classList?.contains('cell-was')).map((node) => node.textContent).join('');
+    this.cell = { was: cell.dataset.was, now, box: { left, top, bottom } };
+  }
+
+  /** Shows a change and marks it as the one looked at. */
+  goToChange(place) {
+    const tab = this.shown;
+    if (tab.mode !== 'read') { this.setMode('read', () => this.goToChange(place)); return; }
+    const { lines } = tab;
+    this.reader.focus({ preventScroll: true });
+    const change = lines.result?.changes[place];
+    if (!change || lines.offPage) return;
+    lines.at = place;
+    // Its part of a long page may still be to draw.
+    this.page?.fillAt(change.start);
+    const group = this.#changes.groupOf(place);
+    if (!group) { this.#markPage(); this.wb.notify(t('Este cambio no está en la vista de lectura. Míralo en el código fuente.')); return; }
+    const view = this.reader.getBoundingClientRect();
+    const { top, bottom } = group.box();
+    if (top < view.top + 40 || bottom > view.bottom - 40) this.#bring(() => group.box().top, Math.max(40, (view.height - (bottom - top)) / 3));
+    this.#markPage();
+    const [cell] = this.#changes.cellsOf(place);
+    // Once the page has come to rest there.
+    if (cell && !lines.isOpen(group.key)) requestAnimationFrame(() => requestAnimationFrame(() => { if (this.shown === tab && lines.at === place && cell.isConnected) this.showCell(cell); }));
+  }
+
+  /** In the source, where every change has a line. */
+  showInSource() {
+    const { lines } = this.shown;
+    const line = lines.result.changes[lines.at ?? 0]?.start ?? 0;
+    this.setMode('source', () => this.editor.scrollToLine(line, true));
+  }
+
+  /** Draws the bars beside what changed, the lines of code in their colour, and the place looked at. */
   #markPage() {
-    const changes = this.#lineChanges?.changes ?? [];
-    const kind = this.shown?.doc.kind;
-    const places = !changes.length || !this.article.clientHeight ? [] : this.page ? this.#blockPlaces(changes) : kind === 'text' || kind === 'log' ? this.#linePlaces(changes) : [];
+    const lines = this.#shownChanges && this.shown.lines;
+    const groups = lines && this.article.clientHeight ? this.#changes.groups : [];
     const origin = this.marksLayer.getBoundingClientRect();
-    const { left } = this.article.getBoundingClientRect();
-    const x = left + parseFloat(getComputedStyle(this.article).paddingLeft) - 9 - origin.left;
-    this.marksLayer.replaceChildren(...places.map(({ kind, top, bottom }) => {
-      const mark = document.createElement('div');
-      mark.className = `git-mark git-mark-${kind}`;
-      Object.assign(mark.style, { left: `${x}px`, top: `${top - origin.top}px`, height: `${bottom - top}px` });
-      return mark;
-    }));
-  }
-
-  #blockPlaces(changes) {
-    // A block that holds others (a list item with a list in it) has the lines before the first of them.
-    const blocks = this.page.spans;
-    if (!blocks.length) return [];
-    const measured = this.page.measured();
-    return blockMarks(changes, blocks).filter(({ block }) => measured.has(blocks[Math.min(block, blocks.length - 1)].part)).map(({ kind, block }) => {
-      const { node, inner } = blocks[Math.min(block, blocks.length - 1)];
-      const { top, bottom } = node.getBoundingClientRect();
-      if (kind === 'deleted') { const edge = block < blocks.length ? top : bottom; return { kind, top: edge, bottom: edge }; }
-      return { kind, top, bottom: inner ? inner.getBoundingClientRect().top : bottom };
-    });
-  }
-
-  #linePlaces(changes) {
-    // Each block of lines holds one text node (render.js, plainText).
-    const starts = [];
-    for (const { firstChild: node } of this.article.querySelectorAll('.plain > div')) {
-      if (!node) continue;
-      starts.push({ node, offset: 0 });
-      for (let at = node.data.indexOf('\n') + 1; at > 0 && at < node.data.length; at = node.data.indexOf('\n', at) + 1) starts.push({ node, offset: at });
-    }
-    const box = (line) => {
-      const { node, offset } = starts[line];
-      const range = document.createRange();
-      const end = node.data.indexOf('\n', offset);
-      range.setStart(node, offset);
-      range.setEnd(node, end < 0 ? node.data.length : end + 1);
-      return range.getBoundingClientRect();
+    const { left, right } = this.article.getBoundingClientRect();
+    const { paddingLeft, paddingRight } = getComputedStyle(this.article);
+    const [from, to] = [left + parseFloat(paddingLeft) - origin.left, right - parseFloat(paddingRight) - origin.left];
+    const measured = groups.length && this.page?.long ? new Set([...this.page.measured()].map((part) => part.element)) : null;
+    const view = this.reader.getBoundingClientRect();
+    const nodes = [];
+    const near = new Set();
+    const put = (node, className, x, width, top, bottom) => {
+      node.className = className;
+      Object.assign(node.style, { left: `${x}px`, top: `${top - origin.top}px`, height: `${bottom - top}px`, ...(width && { width: `${width}px` }) });
+      nodes.push(node);
     };
-    return changes.filter(() => starts.length).map(({ kind, start, end }) => {
-      if (kind === 'deleted') { const edge = start < starts.length ? box(start).top : box(starts.length - 1).bottom; return { kind, top: edge, bottom: edge }; }
-      return { kind, top: box(Math.min(start, starts.length - 1)).top, bottom: box(Math.min(end, starts.length) - 1).bottom };
-    });
+    for (const group of groups) {
+      if (measured && !measured.has(group.part)) continue;
+      const { top, bottom, lines: whole } = group.box();
+      const here = lines.at !== null && group.places.includes(lines.at);
+      if (bottom > view.top - view.height && top < view.bottom + view.height) near.add(group);
+      if (group.kind === 'deleted' || group.kind === 'hidden') { if (here) put(document.createElement('div'), 'change-here', from - 6, to - from + 12, top, bottom); continue; }
+      if (whole) put(document.createElement('div'), `change-lines change-lines-${group.kind}`, from, to - from, top, bottom);
+      if (here) put(document.createElement('div'), 'change-here', from - 6, to - from + 12, top, bottom);
+      const bar = document.createElement(group.opens ? 'button' : 'div');
+      if (group.opens) {
+        const open = lines.isOpen(group.key);
+        Object.assign(bar, { type: 'button', tabIndex: -1 });
+        bar.dataset.key = group.key;
+        bar.dataset.tip = t(open ? 'Ocultar el texto anterior' : 'Ver el texto anterior');
+        bar.setAttribute('aria-label', bar.dataset.tip);
+        bar.setAttribute('aria-expanded', open);
+      }
+      put(bar, `git-mark git-mark-${group.kind}`, from - 9, 0, top, bottom);
+    }
+    this.marksLayer.replaceChildren(...nodes);
+    if (near.size) this.#changes.paint((group) => near.has(group));
   }
 
   scheduleRender() {
@@ -486,9 +577,10 @@ export class PaneView {
     this.render();
   }
 
-  setMode(next) {
+  /** `then`: instead of going to where reading was, once the mode is on screen. */
+  setMode(next, then = null) {
     const tab = this.shown;
-    next = allowedMode(tab.doc.kind, next, !!tab.doc.link);
+    next = allowedMode(tab.doc.kind, next, tab.doc.fixed);
     // A blank tab has nothing to show in another way.
     if (next === tab.mode || tab.doc.origin === 'blank') return;
     const anchor = tab.mode === 'read' ? this.readerTopLine() : this.editor.topLine();
@@ -500,7 +592,8 @@ export class PaneView {
     requestAnimationFrame(() => {
       // Another tab came on screen within the frame: this place belongs to the one that left.
       if (this.shown !== tab) return;
-      if (next === 'read') {
+      if (then) then();
+      else if (next === 'read') {
         this.scrollReaderToLine(anchor);
         this.reader.focus({ preventScroll: true });
       } else {
@@ -514,7 +607,7 @@ export class PaneView {
 
   toggleEditing() {
     const tab = this.shown;
-    if (tab.doc.kind !== 'markdown' || tab.doc.link) { this.setMode(tab.mode === 'read' ? 'source' : 'read'); return; }
+    if (tab.doc.kind !== 'markdown' || tab.doc.fixed) { this.setMode(tab.mode === 'read' ? 'source' : 'read'); return; }
     this.setMode(tab.mode === 'edit' || tab.mode === 'source' ? 'read' : tab.lastEditMode);
   }
 
@@ -523,7 +616,7 @@ export class PaneView {
     if (action === 'undo') return this.editor.undo();
     if (action === 'redo') return this.editor.redo();
     const tab = this.shown;
-    if (tab.doc.kind !== 'markdown' || tab.doc.link) return;
+    if (tab.doc.kind !== 'markdown' || tab.doc.fixed) return;
     if (tab.mode === 'read') this.setMode('edit');
     // Only on the tab it was asked for (the frozen check is the editor's own, see editor.js).
     requestAnimationFrame(() => { if (this.shown === tab) this.editor.format(action); });
@@ -585,6 +678,7 @@ export class PaneView {
   }
 
   toggleTask(line) {
+    if (this.shown.doc.earlier) return;
     this.editor.toggleTask(line);
     this.render();
   }
@@ -613,7 +707,8 @@ export class PaneView {
     this.page?.finish();
     const nodes = [];
     let text = '';
-    const walker = document.createTreeWalker(this.article, NodeFilter.SHOW_TEXT);
+    // Not in what the text was before.
+    const walker = document.createTreeWalker(this.article, NodeFilter.SHOW_TEXT, (node) => (node.parentElement.closest('.was, .gone, .cell-was, .row-was') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT));
     for (let node = walker.nextNode(); node; node = walker.nextNode()) { nodes.push({ node, start: text.length }); text += node.data; }
     // Matched on the text itself, so offsets and lengths are the page's even where case folding
     // changes a character's length (İ).

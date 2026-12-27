@@ -41,10 +41,12 @@ export class Folder {
     this.scanning = true;
     try {
       const scanned = await this.#wb.invoke('scan_folder', { path: this.path, filter: { allFiles, showHidden }, names: { ...knownNames, generated: generatedFolders } });
-      const status = this.refreshGit();
-      this.#wb.act(status);
+      const git = this.refreshGit();
+      this.#wb.act(git);
+      const status = Promise.all([git, this.#wb.changes.refresh()]);
+      status.catch(() => {}); // Git's failure is told above.
       // Shown once Git has answered, so ignored files do not flash by.
-      if (hideIgnored) await Promise.allSettled([status]);
+      if (hideIgnored) await Promise.allSettled([git]);
       // The same files: nothing that lists them starts over.
       if (JSON.stringify(scanned) !== JSON.stringify(this.#scanned)) this.#scanned = scanned;
       return { status };

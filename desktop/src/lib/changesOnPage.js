@@ -1,0 +1,471 @@
+// What changed since a file was seen last, on the page: words in colour, the earlier text where it is
+// asked for, a line where something was taken out, table cells with what they were. The bars beside the
+// text are drawn by the view (view.svelte.js), from `groups`.
+//
+// The page itself stays as it is. Words are marked with highlights, which leave no trace in it, and
+// what is put into it is taken out again by `clear`.
+
+import { diffArrays } from 'diff';
+import { renderMarkdown } from '../render.js';
+import { t } from '../i18n.svelte.js';
+import { delimitedRows, prettyJSON } from './fileTypes.js';
+import { groupsOf, oldLines } from './lineChanges.svelte.js';
+
+/** Texts that differ in more words than this are not compared word by word. */
+const MOST_WORDS = 3_000;
+/** In a file shown line by line, words are compared up to this many places; lines always have their colour. */
+const MOST_PLACES = 500;
+
+const element = (tag, className, text = '') => Object.assign(document.createElement(tag), { className, textContent: text });
+
+// ---------------------------------------------------------------- words
+
+const following = (node, root) => {
+  while (node !== root && !node.nextSibling) node = node.parentNode;
+  return node === root ? null : node.nextSibling;
+};
+
+/** The words in some ranges, spaces and Chinese characters one by one, and where each is. A formula is one word. */
+function wordsIn(ranges) {
+  const words = [];
+  for (const range of ranges) {
+    const { startContainer, startOffset, endContainer, endOffset, commonAncestorContainer: root } = range;
+    let node = startContainer.nodeType === Node.TEXT_NODE ? startContainer : startContainer.childNodes[startOffset];
+    while (node && range.intersectsNode(node)) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const from = node === startContainer ? startOffset : 0;
+        const text = node.data.slice(from, node === endContainer ? endOffset : undefined);
+        for (const { 0: word, index } of text.matchAll(/[\p{Script=Latin}\p{M}\p{N}_]+(?:\.\p{N}+)*|\s+|./gsu)) {
+          words.push({ text: word.trim() || ' ', node, start: from + index, end: from + index + word.length });
+        }
+      } else if (node.dataset?.tex) words.push({ text: `$${node.dataset.tex}$` });
+      else if (node.firstChild && !node.matches('.was, .gone, .diagram, .codehead, .math')) { node = node.firstChild; continue; }
+      node = following(node, root);
+    }
+    words.push({ text: ' ' });
+  }
+  return words;
+}
+
+/** Which words of each side the other does not have, as stretches `[first, last)`. */
+export function wordDiff(old, now) {
+  const parts = diffArrays(old, now, { maxEditLength: MOST_WORDS, timeout: 200 });
+  if (!parts) return null;
+  const steps = parts.map(({ added, removed, value }) => ({ added, removed, count: value.length }));
+  const stretches = { old: [], now: [] };
+  const add = (list, from, to) => { if (list.at(-1)?.[1] === from) list.at(-1)[1] = to; else if (to > from) list.push([from, to]); };
+  let [a, b] = [0, 0];
+  steps.forEach(({ added, removed, count }, i) => {
+    // One or two words that stayed between two changes read better as part of them.
+    const between = !added && !removed && count <= 2 && i > 0 && i < steps.length - 1;
+    if (removed || between) add(stretches.old, a, a + count);
+    if (added || between) add(stretches.now, b, b + count);
+    if (!added) a += count;
+    if (!removed) b += count;
+  });
+  return stretches;
+}
+
+/** Highlights for the words of stretches: one per text node. */
+function highlight(words, stretches) {
+  const ranges = [];
+  for (const [from, to] of stretches) {
+    let range = null;
+    for (const { node, start, end } of words.slice(from, to)) {
+      if (!node) { range = null; continue; }
+      if (range?.endContainer === node) range.endOffset = end;
+      else ranges.push(range = { startContainer: node, startOffset: start, endContainer: node, endOffset: end });
+    }
+  }
+  return ranges.map((range) => new StaticRange(range));
+}
+
+// ---------------------------------------------------------------- the earlier text
+
+/** Earlier Markdown lines as they read on a page, without anything that leads somewhere or counts for the page. */
+function earlierMarkdown(lines) {
+  const indent = Math.min(...lines.filter((line) => line.trim()).map((line) => /^\s*/.exec(line)[0].length));
+  const { fragment } = renderMarkdown(lines.map((line) => line.slice(indent)).join('\n'));
+  for (const node of fragment.querySelectorAll('.codehead')) node.remove();
+  for (const node of fragment.querySelectorAll('h1, h2, h3, h4, h5, h6')) { const line = element('p', 'was-heading'); line.append(...node.childNodes); node.replaceWith(line); }
+  for (const node of fragment.querySelectorAll('.diagram')) { const box = element('pre', ''); box.append(element('code', '', node.dataset.source)); node.replaceWith(box); }
+  for (const node of fragment.querySelectorAll('.math, .math-block')) node.replaceWith(element(node.matches('.math') ? 'code' : 'pre', '', node.dataset.tex));
+  for (const node of fragment.querySelectorAll('img')) node.replaceWith(element('span', 'image-chip', node.alt || node.dataset.local || t('Imagen')));
+  for (const node of fragment.querySelectorAll('input')) node.disabled = true;
+  for (const node of fragment.querySelectorAll('[id], [data-line], [data-end]')) { node.removeAttribute('id'); delete node.dataset.line; delete node.dataset.end; }
+  return fragment;
+}
+
+function wasBox(label, content) {
+  const box = element('div', 'was');
+  box.append(element('span', 'was-label', label), content);
+  return box;
+}
+
+const rangeOf = (node) => { const range = document.createRange(); range.selectNodeContents(node); return range; };
+
+/** A place where something was taken out: a line to open it with. */
+function goneLine(key, text, open) {
+  const button = Object.assign(element('button', 'gone', `${text} ${open ? t('Ocultar') : t('Ver')}`), { type: 'button' });
+  button.dataset.key = key;
+  button.setAttribute('aria-expanded', open);
+  return button;
+}
+
+// ---------------------------------------------------------------- tables
+
+/** Rows by their first cell where that names them on both sides, in their order; otherwise one by one when as many came as went. */
+export function pairRows(old, now) {
+  const once = (rows) => { const count = Map.groupBy(rows.keys(), (i) => rows[i][0]); return (i) => count.get(rows[i][0]).length === 1; };
+  const [onceOld, onceNow] = [once(old), once(now)];
+  const pairs = [];
+  let from = 0;
+  now.forEach((row, i) => {
+    if (!onceNow(i)) return;
+    const at = old.findIndex((other, j) => j >= from && onceOld(j) && other[0] === row[0]);
+    if (at >= 0) { pairs.push([at, i]); from = at + 1; }
+  });
+  if (!pairs.length && old.length === now.length) return now.map((_, i) => [i, i]);
+  return pairs;
+}
+
+// ---------------------------------------------------------------- the page
+
+export class ChangesOnPage {
+  /** `{ key, kind, places, part, box() }`: what a bar goes beside. `opens`: it has an earlier text to show. */
+  groups = [];
+  #article;
+  #lines = null;
+  #old = [];
+  #undo = [];
+  #marked = { new: [], old: [] };
+  /** Groups whose words are still to be compared. */
+  #unread = new Set();
+
+  constructor(article) { this.#article = article; }
+
+  get #changes() { return this.#lines.result.changes; }
+
+  clear() {
+    for (const undo of this.#undo.splice(0).reverse()) undo();
+    for (const kind of ['new', 'old']) this.#highlight(kind, []);
+    this.groups = [];
+    this.#unread.clear();
+    this.#lines = null;
+  }
+
+  /** Draws what `lines` (lineChanges.svelte.js) has for the document that is on the page. */
+  draw(lines, doc, page) {
+    this.clear();
+    lines.offPage = false;
+    if (!lines.result.changes.length) return;
+    this.#lines = lines;
+    this.#old = lines.result.old.split('\n');
+    const { kind, text } = doc;
+    if (page) { for (const part of page.parts) if (part.filled) this.drawPart(page, part); return; }
+    if (kind === 'csv' || kind === 'tsv') lines.offPage = !this.#drawTable(text, kind === 'csv' ? ',' : '\t');
+    else if (kind === 'svg' || kind === 'notebook' || (kind === 'code:json' && prettyJSON(text) !== text)) lines.offPage = true;
+    else this.#drawLines();
+  }
+
+  /** Marks more ranges, or with an empty list takes this page's away. Every pane shares the highlight styles.css names. */
+  #highlight(kind, ranges) {
+    if (!globalThis.CSS?.highlights) return;
+    const name = `change-${kind}`;
+    const shared = CSS.highlights.get(name) ?? new Highlight();
+    if (!ranges.length) for (const range of this.#marked[kind].splice(0)) shared.delete(range);
+    for (const range of ranges) { shared.add(range); this.#marked[kind].push(range); }
+    if (shared.size) CSS.highlights.set(name, shared); else CSS.highlights.delete(name);
+  }
+
+  #insert(node, before, parent = before.parentNode) {
+    parent.insertBefore(node, before);
+    this.#undo.push(() => node.remove());
+    return node;
+  }
+
+  #mark(node, className) {
+    node.classList.add(className);
+    this.#undo.push(() => { node.classList.remove(className); if (!node.className) node.removeAttribute('class'); });
+  }
+
+  /** Lines of the earlier text. */
+  #was(start, end) { return this.#old.slice(start, end); }
+
+  /** All of some nodes is what was before. */
+  #strike(nodes) {
+    const words = wordsIn(nodes.map(rangeOf));
+    this.#highlight('old', highlight(words, [[0, words.length]]));
+  }
+
+  // ---------------------------------------------------------------- Markdown
+
+  /** A part of the page (parts.js) that has just been drawn. */
+  drawPart(page, part) {
+    if (!this.#lines) return;
+    const { from, to } = page.linesOf(part);
+    const all = this.#changes;
+    const first = all.findIndex((change) => change.end > from || change.start >= from);
+    if (first < 0) return;
+    const known = this.groups.length;
+    let last = first;
+    while (last < all.length && all[last].start < to) last++;
+    const spans = part.blocks.filter((block) => !block.isNotes).flatMap((block) => block.spans).filter((span) => span.end > span.start).sort((a, b) => a.start - b.start);
+    const notes = page.parts.flatMap(({ filled, blocks }) => (filled ? blocks.filter((block) => block.isNotes).flatMap((block) => block.spans) : [])).filter((span) => span.end > span.start);
+    for (const group of groupsOf(all.slice(first, last), spans)) {
+      const places = group.places.map((place) => place + first);
+      if (group.kind !== 'deleted' && group.kind !== 'hidden') { this.#drawBlocks(places, group.kind, spans.slice(group.first, group.last), from); continue; }
+      const [change] = places.map((place) => all[place]);
+      // Footnotes are written anywhere and stand at the end.
+      const note = notes.find((span) => span.start < Math.max(change.end, change.start + 1) && span.end > change.start);
+      if (note) { this.#drawBlocks(places, 'modified', [note], from); continue; }
+      // Before what comes next, or the list it is the first of; after the last thing on this part of the page.
+      let anchor = spans[group.before] && this.#outer(spans[group.before].node);
+      while (anchor && anchor.parentNode !== part.element && !anchor.previousElementSibling) anchor = anchor.parentNode;
+      const parent = anchor?.parentNode ?? part.element;
+      this.#drawGone(places[0], group.kind, (node) => this.#insert(node, anchor ?? null, parent));
+    }
+    for (const group of this.groups.slice(known)) group.part = part.element;
+  }
+
+  /** A table scrolls in a box of its own. */
+  #outer(node) { return node.closest('.table-wrap') ?? node; }
+
+  /** One line in place of what was taken out, or of a change that is not to be seen on the page. */
+  #drawGone(place, kind, insert) {
+    const change = this.#changes[place];
+    const key = change.oldStart;
+    const open = this.#lines.isOpen(key);
+    const line = insert(goneLine(key, t(kind === 'hidden' ? 'Aquí cambió algo que no se ve en la página.' : 'Aquí se quitó un trozo.'), open));
+    if (open) {
+      const was = this.#was(change.oldStart, change.oldEnd);
+      const content = kind === 'hidden' ? element('pre', '', was.join('\n')) : earlierMarkdown(was);
+      const box = insert(wasBox(kind === 'hidden' ? t('Antes') : t('Quitado'), content));
+      this.#strike([...box.childNodes].slice(1));
+    }
+    this.groups.push({ key, kind, places: [place], opens: true, box: () => line.getBoundingClientRect() });
+  }
+
+  #drawBlocks(places, kind, blocks, from) {
+    const [first] = blocks;
+    const key = this.#changes[places[0]].oldStart;
+    const box = () => {
+      const last = blocks.at(-1);
+      return { top: this.#outer(first.node).getBoundingClientRect().top, bottom: last.inner ? last.inner.getBoundingClientRect().top : this.#outer(last.node).getBoundingClientRect().bottom };
+    };
+    const group = { key, kind, places, opens: false, box };
+    this.groups.push(group);
+    // The rest of a change that began in the part above: what it was is shown there.
+    if (kind === 'added' || this.#changes[places[0]].start < from) return;
+    if (blocks.length === 1 && first.node.localName === 'table' && this.#drawRows(group, first)) return;
+    group.opens = true;
+    const { start, end } = oldLines(this.#changes, places, first.start, blocks.at(-1).end);
+    const lines = this.#was(start, end);
+    const shown = this.#lines.isOpen(key) ? wasBox(t('Antes'), earlierMarkdown(lines)) : null;
+    if (shown) this.#insert(shown, this.#outer(first.node));
+    group.words = () => {
+      const old = shown ?? wasBox('', earlierMarkdown(lines));
+      const own = (span) => {
+        const range = rangeOf(span.node);
+        if (span.inner) range.setEndBefore(span.inner);
+        return range;
+      };
+      return [wordsIn([...old.childNodes].slice(1).map(rangeOf)), wordsIn(blocks.map(own))];
+    };
+    group.showsOld = !!shown;
+    this.#unread.add(group);
+  }
+
+  /** Rows of a table in Markdown. False when its first two lines changed: then it is another table. */
+  #drawRows(group, { node, start }) {
+    const all = this.#changes;
+    if (group.places.some((place) => all[place].start < start + 2)) return false;
+    const rows = [...node.rows];
+    const [head] = rows;
+    const read = (lines) => [...renderMarkdown(`${this.#headOf(head)}\n${lines.join('\n')}`).fragment.querySelectorAll('tr')].slice(1);
+    const cells = (row) => [...row.cells].map((cell) => cell.textContent);
+    for (const place of group.places) {
+      const change = all[place];
+      const [from, to] = [change.start - start - 1, change.end - start - 1];
+      const old = read(this.#was(change.oldStart, change.oldEnd));
+      this.#compareRows(place, group.key, old.map(cells), rows.slice(from, to), cells, rows[from] ?? null, node.tBodies[0] ?? node);
+    }
+    group.opens = true;
+    return true;
+  }
+
+  #headOf(row) { const { length } = row.cells; return `|${' |'.repeat(length)}\n|${' --- |'.repeat(length)}`; }
+
+  // ---------------------------------------------------------------- CSV
+
+  /** False when the columns are others: no row can be found again. */
+  #drawTable(text, separator) {
+    const rows = [...this.#article.querySelectorAll('tr')];
+    const [old, now] = [delimitedRows(this.#lines.result.old, separator), delimitedRows(text, separator)];
+    if (!rows.length || !old.length || old[0].cells.length !== now[0].cells.length) return false;
+    /** The rows a stretch of lines belongs to: one may take several. */
+    const within = (list, start, end) => {
+      const first = list.findLastIndex(({ line }) => line <= start);
+      const last = list.findIndex(({ line }) => line >= end);
+      const stop = last < 0 ? list.length : last;
+      return start === end ? [stop, 0] : [Math.max(0, first), stop - Math.max(0, first)];
+    };
+    this.#changes.forEach((change, place) => {
+      const [first, count] = within(now, change.start, change.end);
+      const [oldFirst, oldCount] = within(old, change.oldStart, change.oldEnd);
+      const own = rows.slice(first, first + count);
+      // Of a long table only the beginning is on the page.
+      if (first + count > rows.length) return;
+      const values = new Map(own.map((row, i) => [row, now[first + i].cells]));
+      const drawn = this.#compareRows(place, change.oldStart, old.slice(oldFirst, oldFirst + oldCount).map(({ cells }) => cells), own, (row) => values.get(row), rows[first] ?? null, this.#article.querySelector('tbody') ?? rows[0].closest('table'));
+      this.groups.push({ key: change.oldStart, kind: change.kind, places: [place], opens: change.kind !== 'added', box: () => ({ top: drawn[0].getBoundingClientRect().top, bottom: drawn.at(-1).getBoundingClientRect().bottom }) });
+    });
+    return true;
+  }
+
+  /** Marks what is new in `rows`, and puts in a line for rows that went, before `next`. Returns the rows it is about. */
+  #compareRows(place, key, old, rows, cellsOf, next, body) {
+    const open = this.#lines.isOpen(key);
+    const now = rows.map(cellsOf);
+    const pairs = pairRows(old, now);
+    const known = new Map(pairs.map(([a, b]) => [b, a]));
+    const about = [...rows];
+    rows.forEach((row, i) => {
+      if (!known.has(i)) { this.#mark(row, 'row-new'); return; }
+      const was = old[known.get(i)];
+      [...row.cells].forEach((cell, column) => {
+        const before = was[column] ?? '';
+        if (before === (now[i][column] ?? '')) return;
+        this.#mark(cell, 'cell-changed');
+        cell.dataset.was = before;
+        cell.dataset.place = place;
+        this.#undo.push(() => { delete cell.dataset.was; delete cell.dataset.place; });
+        if (open) this.#insert(element('span', 'cell-was', `${t('Antes')}: ${before || t('vacío')}`), null, cell);
+      });
+    });
+    const kept = new Set(pairs.map(([a]) => a));
+    const gone = old.filter((_, i) => !kept.has(i));
+    if (gone.length) {
+      const width = Math.max(1, ...gone.map((row) => row.length));
+      const line = element('tr', 'row-cut');
+      const cell = Object.assign(element('td', ''), { colSpan: width });
+      cell.append(goneLine(key, gone.length === 1 ? t('Aquí se quitó una fila.') : t('Aquí se quitaron %d filas.', gone.length), open));
+      line.append(cell);
+      const lines = [line];
+      if (open) for (const row of gone) { const was = element('tr', 'row-was'); was.append(...row.map((value) => element('td', '', value))); lines.push(was); }
+      // Rows above the first of the body are the head's.
+      const before = next?.parentNode === body || !next ? next : body.firstChild;
+      for (const node of lines) this.#insert(node, before, before?.parentNode ?? body);
+      about.unshift(line);
+    }
+    return about.length ? about : [next ?? body];
+  }
+
+  // ---------------------------------------------------------------- plain text and code
+
+  /** Text nodes of the page with where each begins, and where each line does. */
+  #index(root) {
+    const nodes = [];
+    const starts = [0];
+    let length = 0;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ALL, (node) => (node.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT : node.nodeType === Node.ELEMENT_NODE && node.matches('.was, .gone') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP));
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.data) continue;
+      nodes.push({ node, start: length });
+      for (let at = node.data.indexOf('\n'); at >= 0; at = node.data.indexOf('\n', at + 1)) starts.push(length + at + 1);
+      length += node.data.length;
+    }
+    // A point at the end of one node and at the start of the next: `after` takes the second.
+    const point = (offset, after) => {
+      let [low, high] = [0, nodes.length - 1];
+      while (low < high) { const middle = (low + high + 1) >> 1; if (after ? nodes[middle].start <= offset : nodes[middle].start < offset) low = middle; else high = middle - 1; }
+      return [nodes[low].node, offset - nodes[low].start];
+    };
+    return {
+      empty: !nodes.length,
+      length,
+      point,
+      /** Where a line begins, and where the text above it ends. */
+      start: (line) => starts[line] ?? length,
+      end: (line) => (line < starts.length ? starts[line] - 1 : length),
+      range: (from, to) => { const range = document.createRange(); range.setStart(...point(from, true)); range.setEnd(...point(to, false)); return range; },
+    };
+  }
+
+  #drawLines() {
+    const root = this.#article.querySelector('.plain, .codeblock code');
+    let index = this.#index(root);
+    if (index.empty) { this.#lines.offPage = true; return; }
+    const changes = this.#changes;
+    const drawn = new Map();
+    // From the end, so what is put in does not move the places still to come.
+    let split = false;
+    for (let place = changes.length - 1; place >= 0; place--) {
+      const { start, oldStart, oldEnd, kind } = changes[place];
+      const open = this.#lines.isOpen(oldStart);
+      if (kind === 'added' || (kind === 'modified' && !open)) continue;
+      const count = oldEnd - oldStart;
+      const nodes = [];
+      if (kind === 'deleted') nodes.push(goneLine(oldStart, count === 1 ? t('Aquí se quitó una línea.') : t('Aquí se quitaron %d líneas.', count), open));
+      if (open) { const was = wasBox('', element('span', '', this.#was(oldStart, oldEnd).join('\n'))); was.firstChild.remove(); nodes.push(was); }
+      const at = document.createRange();
+      const offset = index.start(start);
+      at.setStart(...index.point(offset, offset < index.length));
+      for (const node of nodes.reverse()) { at.insertNode(node); this.#undo.push(() => node.remove()); }
+      split = true;
+      drawn.set(place, nodes.reverse());
+    }
+    if (split) {
+      // Taking them out leaves the text in more pieces than it was.
+      this.#undo.unshift(() => root.normalize());
+      index = this.#index(root);
+    }
+    changes.forEach(({ start, end, oldStart, oldEnd, kind }, place) => {
+      const own = drawn.get(place);
+      if (kind === 'deleted') {
+        this.groups.push({ key: oldStart, kind, places: [place], opens: true, box: () => own[0].getBoundingClientRect() });
+        if (own.length > 1) this.#strike([own[1]]);
+        return;
+      }
+      const [from, to] = [index.start(start), index.end(end)];
+      const [first, last] = [index.range(from, from + 1), index.range(to - 1, to)];
+      const box = () => ({ top: first.getBoundingClientRect().top, bottom: last.getBoundingClientRect().bottom, lines: true });
+      const group = { key: oldStart, kind, places: [place], opens: kind !== 'added', box };
+      this.groups.push(group);
+      if (kind === 'added' || changes.length > MOST_PLACES) return;
+      const shown = own?.[0];
+      group.showsOld = !!shown;
+      group.words = () => [wordsIn([rangeOf(shown ?? element('div', '', this.#was(oldStart, oldEnd).join('\n')))]), wordsIn([index.range(from, to)])];
+      this.#unread.add(group);
+    });
+  }
+
+  // ---------------------------------------------------------------- places
+
+  /** Compares the words of the groups for which `near` holds. */
+  paint(near) {
+    for (const group of this.#unread) {
+      if (!near(group)) continue;
+      this.#unread.delete(group);
+      const [old, now] = group.words();
+      const found = wordDiff(old.map(({ text }) => text), now.map(({ text }) => text));
+      if (!found) continue;
+      this.#highlight('new', highlight(now, found.now));
+      if (group.showsOld) this.#highlight('old', highlight(old, found.old));
+    }
+  }
+
+  groupOf(place) { return this.groups.find((group) => group.places.includes(place)) ?? null; }
+
+  /** The changed cells of a place. */
+  cellsOf(place) { return [...this.#article.querySelectorAll(`[data-place="${place}"]`)]; }
+}
+
+/** The text of a code box as the file has it, without the earlier lines shown in it. */
+export function codeOf(box) {
+  const code = box.querySelector('code');
+  if (!code.querySelector('.was, .gone')) return code.textContent;
+  const copy = code.cloneNode(true);
+  for (const node of copy.querySelectorAll('.was, .gone')) node.remove();
+  return copy.textContent;
+}

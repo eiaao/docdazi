@@ -372,11 +372,9 @@ describe('the working folder follows other programs', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     const scans = calls(platform, 'scan_folder').length;
     platform.state.gitStatus = { entries: { 'two.md': 'added' }, dirtyFolders: [] };
-    const { stagings } = workbench;
     platform.folderChanged({ files: false, git: true });
     await until(() => letters(workbench)['two.md'] === 'added', 'the letter');
     expect(calls(platform, 'scan_folder')).toHaveLength(scans);
-    expect(workbench.stagings).toBe(stagings + 1);
   });
 
   it('while Git is slow, any number of changes make one more look and nothing waits', async () => {

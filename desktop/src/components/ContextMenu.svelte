@@ -84,6 +84,8 @@
     <hr>
     {@render item(t('Cerrar pestaña'), () => wb.closeTab(tab), 'Ctrl+W')}
     {@render item(t('Cerrar las demás'), () => wb.closeOthers(tab), '', pane.tabs.length < 2)}
+  {:else if target?.changes}
+    {@render item(t('Marcar todo como visto'), () => wb.changes.seeAll())}
   {:else if target?.path}
     {const path = $derived(target.path)}
     {@render item(t('Abrir'), () => wb.openPath(path))}

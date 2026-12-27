@@ -22,7 +22,7 @@
     id: tab.tabId, tab, doc: tab.doc, group: wb.panes.length === 1 ? t('Esta ventana') : i ? t('Panel derecho') : t('Panel izquierdo'),
   }))));
   const all = $derived([...own, ...others]);
-  const where = ({ doc }) => (doc.path ? parentOf(doc.path) : doc.link ? doc.link : doc.origin === 'blank' ? t('Pestaña vacía') : t('Nota sin guardar'));
+  const where = ({ doc }) => (doc.path ? parentOf(doc.path) : doc.link ? doc.link : doc.earlier ? parentOf(doc.earlier.path) : doc.origin === 'blank' ? t('Pestaña vacía') : t('Nota sin guardar'));
   const items = $derived(rank(query, all, ({ doc }) => titleOf(doc), where));
   const grouped = $derived(!query.trim() && new Set(all.map(({ group }) => group)).size > 1);
   // The list begins at the tab in front.

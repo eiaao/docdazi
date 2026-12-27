@@ -5,9 +5,12 @@
   $effect(() => {
     if (!wb.message) return;
     visible = true;
-    const timer = setTimeout(() => { visible = false; }, 4500);
+    const timer = setTimeout(() => { visible = false; }, wb.message.action ? 8000 : 4500);
     return () => clearTimeout(timer);
   });
 </script>
 
-<div id="toast" hidden={!visible}>{wb.message?.text}</div>
+<div id="toast" role="status" hidden={!visible}>
+  <span>{wb.message?.text}</span>
+  {#if wb.message?.action}<button onclick={() => { visible = false; wb.act(wb.message.action.run()); }}>{wb.message.action.label}</button>{/if}
+</div>

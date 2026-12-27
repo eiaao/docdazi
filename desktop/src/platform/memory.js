@@ -2,6 +2,7 @@
 // It keeps files, ownership, recovery records, preferences and the close/quit coordinator the
 // way the native side does, and lets a test hold any command to prove the order of operations.
 
+import { diffArrays } from 'diff';
 import { kindOfName, viewerOf } from '../lib/fileTypes.js';
 import { fold } from '../lib/folder.svelte.js';
 
@@ -34,10 +35,35 @@ function deferred() {
   return { promise, resolve };
 }
 
+/** As compare.rs, for texts in which hardly anything stayed only by their words' lines. */
+export function compareTexts(old, now) {
+  const lines = (text) => text.split('\n').map((line) => line.trimEnd());
+  const [before, after] = [lines(old), lines(now)];
+  const changes = [];
+  let [a, c, joined] = [0, 0, false];
+  for (const { added, removed, value } of diffArrays(before, after)) {
+    if (!added && !removed) { a += value.length; c += value.length; joined = false; continue; }
+    if (!joined) changes.push({ start: c, end: c, oldStart: a, oldEnd: a });
+    joined = true;
+    if (removed) changes.at(-1).oldEnd = a += value.length; else changes.at(-1).end = c += value.length;
+  }
+  for (const change of changes) {
+    while (change.start < change.end && !after[change.end - 1]) change.end--;
+    while (change.start < change.end && !after[change.start]) change.start++;
+    while (change.oldStart < change.oldEnd && !before[change.oldEnd - 1]) change.oldEnd--;
+    while (change.oldStart < change.oldEnd && !before[change.oldStart]) change.oldStart++;
+  }
+  const kept = changes.filter(({ start, end, oldStart, oldEnd }) => start < end || oldStart < oldEnd);
+  const written = (list) => list.filter(Boolean).length;
+  const rewritten = Math.min(written(before), written(after)) >= 10
+    && kept.reduce((sum, { start, end }) => sum + written(after.slice(start, end)), 0) > written(after) * 0.8;
+  return { changes: rewritten ? [] : kept, rewritten };
+}
+
 export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, prefs = {}, recent = [], recentFolders = [], session = null, recovery = [], peer = null, adopt = null } = {}) {
   // What the native side shares between windows; `peer` is the platform of another window.
   const core = peer?.core ?? { clock: 1, ids: 1, disk: new Map(), registry: new Map(), records: new Map(), windows: new Map(), moves: new Map(), openWindow: null,
-    recent: { rev: 1, files: [...recent], folders: [...recentFolders], favorites: [] }, folderTabs: new Map(), versions: new Map() };
+    recent: { rev: 1, files: [...recent], folders: [...recentFolders], favorites: [] }, folderTabs: new Map(), versions: new Map(), seen: new Map() };
   const { disk, registry, records } = core;
   for (const record of recovery) records.set(record.docId, record);
   const watchers = new Map();
@@ -61,9 +87,11 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
     floating: false,
     /** What `window_under_pointer` answers. */
     underPointer: null,
-    /** What Git answers: `git_status` as is, `git_lines` as a function of its arguments. */
+    /** What Git answers. */
     gitStatus: null,
-    gitLines: () => ({ tracked: false, changes: null }),
+    /** What `unseen_files` says besides the files. */
+    switched: false,
+    trouble: null,
     /** What `fetch_page` finds, by address. */
     pages: new Map(),
     fullscreen: false,
@@ -162,6 +190,65 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
     return list(root);
   }
 
+  // ------------------------------------------------ what was seen last, as seen.rs
+
+  const isWatched = (root, path) => {
+    const parts = path.startsWith(root + '/') ? path.slice(root.length + 1).split('/') : [];
+    const name = parts.pop();
+    return !!name && !/\.log$/i.test(name) && !parts.some((part) => part.startsWith('.') || ['build', 'node_modules'].includes(part));
+  };
+  const isRead = (path) => !!kindOfName(path) || !disk.get(path).data;
+  function whyNot(path, file) {
+    if (/^(\.env|id_rsa)|\.(pem|key)$|credential|secret/i.test(path.split('/').pop())) return 'secret';
+    if (file.data) return 'binary';
+    return file.text.length > 1 << 20 ? 'large' : null;
+  }
+  const hashOf = (file) => baseline(file).hash;
+  const entryOf = (path, file) => { const why = whyNot(path, file); return { hash: hashOf(file), text: why ? null : file.text, why }; };
+  const tracks = () => prefState.values.trackChanges !== false;
+
+  /** The entries of a folder. The first time all that is in it counts as seen. */
+  function seenIn(root) {
+    if (!core.seen.has(root)) core.seen.set(root, { files: new Map([...disk].filter(([path]) => isWatched(root, path) && isRead(path)).map(([path, file]) => [path, entryOf(path, file)])), undo: [] });
+    return core.seen.get(root).files;
+  }
+
+  function against(path, entry, file, text = file.text) {
+    const why = entry.why ?? whyNot(path, file);
+    if (why) return { state: 'changed', why, old: null, changes: [], rewritten: false };
+    const plain = (value) => value.replace(/\r\n?/g, '\n');
+    if (plain(entry.text) === plain(text)) return null;
+    return { state: 'changed', why: null, old: entry.text, ...compareTexts(plain(entry.text), plain(text)) };
+  }
+
+  /** `based`: the hash of the text it was made from; undefined when the app made the file. */
+  function savedHere(path, based) {
+    for (const [root, { files: known }] of core.seen) {
+      if (isWatched(root, path) && (based === undefined || known.get(path)?.hash === based)) known.set(path, entryOf(path, disk.get(path)));
+    }
+  }
+
+  function unseen(root) {
+    const known = seenIn(root);
+    const found = [];
+    for (const [path, file] of disk) {
+      if (!isWatched(root, path) || !isRead(path)) continue;
+      const entry = known.get(path);
+      const now = hashOf(file);
+      if (entry?.hash === now) continue;
+      if (!entry) { found.push({ path, state: 'new', from: null, count: null, why: null, hash: now }); continue; }
+      const result = against(path, entry, file);
+      if (result) found.push({ path, state: 'changed', from: null, count: result.why || result.rewritten ? null : result.changes.length, why: result.why, hash: now });
+    }
+    for (const [path, entry] of known) {
+      if (disk.has(path)) continue;
+      const other = found.filter((file) => file.state === 'new' && file.hash === entry.hash);
+      if (other.length === 1) Object.assign(other[0], { state: 'renamed', from: path });
+      else found.push({ path, state: 'deleted', from: null, count: null, why: entry.why, hash: null });
+    }
+    return found.sort((a, b) => a.path.localeCompare(b.path, 'en', { numeric: true }));
+  }
+
   /** Sends a lifecycle event to the window and resolves with its reply. */
   function lifecycle(kind) {
     const id = ++lifecycleId;
@@ -210,10 +297,11 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
       return { text: file.text, lineEnding: file.lineEnding, encoding: file.encoding, baseline: baseline(file), size: file.text.length, tail: null };
     },
     read_text({ path }) { return this.read_document({ path }).text; },
-    write_document({ path, text, lineEnding, encoding, expected }) {
+    write_document({ path, text, lineEnding, encoding, expected, based }) {
       checkEncoding(text, encoding);
       check(path, expected);
       put(path, text, { lineEnding, encoding });
+      savedHere(path, based ?? undefined);
       return { baseline: baseline(disk.get(path)) };
     },
     save_as({ fromKey, path, windowLabel: label, tabId, text, lineEnding, encoding, expected }) {
@@ -223,6 +311,7 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
       if (entry && !(entry.state === 'owned' && entry.tabId === tabId)) throw fail(entry.state === 'owned' ? 'owned' : 'busy');
       check(path, expected);
       put(path, text, { lineEnding, encoding });
+      savedHere(path);
       if (fromKey && fromKey !== key) registry.delete(fromKey);
       registry.set(key, { state: 'owned', windowLabel: label, tabId });
       return { key, baseline: baseline(disk.get(path)) };
@@ -296,14 +385,16 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
     create_note({ path, text }) {
       if (disk.has(path)) throw fail('already-exists');
       put(path, text);
+      savedHere(path);
     },
     duplicate_file({ path, word, text }) {
       const [, stem, extension] = /^(.*?)(\.[^./]+)?$/.exec(path);
       const copy = freeName((n) => `${stem} ${word}${n > 1 ? ` ${n}` : ''}${extension ?? ''}`);
       put(copy, text ?? disk.get(path).text);
+      savedHere(copy);
       return copy;
     },
-    copy_file({ from, to }) { const { text, ...options } = disk.get(from); put(to, text, options); fileChanged(to); },
+    copy_file({ from, to }) { const { text, ...options } = disk.get(from); put(to, text, options); savedHere(to); fileChanged(to); },
     picture_png({ path }) { throw fail('io', { message: path }); },
     save_image({ docPath, extension, data }) {
       const path = freeName((n) => `${dirname(docPath)}/assets/pasted${n > 1 ? `-${n}` : ''}.${extension}`);
@@ -379,7 +470,50 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
     /** Keeps what would be printed, for the tests to look at. */
     print_pdf({ path }) { put(path, '', { data: document.getElementById('print').outerHTML }); },
     git_status() { return state.gitStatus; },
-    git_lines(args) { return state.gitLines(args); },
+    unseen_files({ folder }) {
+      if (!tracks()) return { files: [], switched: false, trouble: null };
+      const { trouble } = state;
+      state.trouble = null;
+      const found = unseen(folder);
+      if (!found.length) state.switched = false;
+      return { files: found, switched: state.switched, trouble };
+    },
+    compare_seen({ folder, path, hash: asked, text }) {
+      const plain = (kind, more) => ({ state: kind, from: null, why: null, hash: null, old: null, changes: [], rewritten: false, moved: false, ...more });
+      if (!tracks() || !isWatched(folder, path)) return plain('unknown');
+      const entry = seenIn(folder).get(path);
+      const file = disk.get(path);
+      if (!file) return entry ? plain('deleted', { why: entry.why, old: entry.text }) : plain('unknown');
+      const now = hashOf(file);
+      if (!entry) {
+        const listed = unseen(folder).find((item) => item.path === path);
+        return listed ? plain(listed.state, { from: listed.from?.slice(folder.length + 1) ?? null, hash: now, moved: now !== asked }) : plain('unknown');
+      }
+      if (entry.hash === asked) return plain('same');
+      if (text === null && now !== asked) return plain('unknown', { moved: true });
+      const result = against(path, entry, file, text ?? file.text);
+      return result ? plain('changed', { hash: asked, ...result }) : plain('same');
+    },
+    mark_seen({ folder, files: looked }) {
+      const known = seenIn(folder);
+      const undo = [];
+      const set = (path, entry) => { undo.push([path, known.get(path)]); if (entry) known.set(path, entry); else known.delete(path); };
+      for (const { path, hash: seen, text } of looked) {
+        const file = disk.get(path);
+        const from = unseen(folder).find((item) => item.path === path)?.from;
+        if (!seen) { if (!file) set(path, null); continue; }
+        if (file && hashOf(file) === seen) set(path, entryOf(path, file));
+        else if (text !== null) set(path, { hash: seen, text, why: null });
+        if (from) set(from, null);
+      }
+      core.seen.get(folder).undo = undo;
+    },
+    undo_seen({ folder }) {
+      const store = core.seen.get(folder);
+      for (const [path, entry] of store.undo.splice(0).reverse()) if (entry) store.files.set(path, entry); else store.files.delete(path);
+    },
+    seen_size() { return [...core.seen.values()].flatMap((store) => [...store.files.values()]).reduce((sum, { text }) => sum + (text?.length ?? 0), 0); },
+    clear_seen() { core.seen.clear(); },
     is_dir({ path }) {
       const folder = normalize(path);
       return [...disk.keys()].some((item) => item.startsWith(folder + '/'));
@@ -497,6 +631,8 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
       disk.delete(path);
       fileChanged(path);
     },
+    /** What was seen last of a file, whatever it is now: the changes of `writeFile` are told from this. */
+    sawFile(folder, path, text) { seenIn(folder).set(path, { hash: hash(text), text, why: null }); },
     /** Another program did something in the working folder; `git` is about its index or branches. */
     folderChanged({ files = true, git = false } = {}) { emit('folder-changed', { path: state.watchedFolder, files, git }); },
     owner(path) { return registry.get(normalize(path)) ?? null; },

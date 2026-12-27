@@ -32,14 +32,15 @@
   {/if}
   {#if !doc?.viewer}<span class="p-stat-progress">{Math.round(view.progress * 100)}%</span>{/if}
   <span class="spacer"></span>
-  {#if pane.selected?.lines.tracked}
+  {#if pane.selected?.lines.result}
     <button class="p-git-toggle" class:active={wb.prefs.values.lineChanges} aria-pressed={wb.prefs.values.lineChanges}
-      title={t('Marca las líneas añadidas, modificadas o eliminadas respecto a la versión preparada en Git')}
-      onclick={() => wb.act(wb.prefs.update({ lineChanges: !wb.prefs.values.lineChanges }))}>± {t('Cambios de Git')}</button>
+      title={t('Marca en el texto lo que cambiaron otros programas desde la última vez que lo viste. No es lo mismo que el estado de Git.')}
+      onclick={() => wb.act(wb.prefs.update({ lineChanges: !wb.prefs.values.lineChanges }))}>± {t('Marcas de cambios')}</button>
   {/if}
   {#if wb.updates.ready && wb.panes.at(-1) === pane}
     <button class="p-update" title={t('Reinicia DocDazi y vuelve a abrir tus documentos. Si no, se instala al salir.')} onclick={() => wb.act(wb.updates.install())}>{t('Actualizar a %s', wb.updates.ready)}</button>
   {/if}
+  {#if doc?.earlier}<span class="p-source" title={doc.earlier.path}>{t('Versión anterior')} · {t('Solo lectura')}</span>{/if}
   {#if doc?.link}<span class="p-source" title={doc.link}>{new URL(doc.link).host} · {t('Solo lectura')}</span>{/if}
   {#if !doc?.viewer}
     <span class="p-save-state">{saveState}</span>
