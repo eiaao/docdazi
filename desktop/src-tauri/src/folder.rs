@@ -34,7 +34,7 @@ pub fn opens_in_system(path: &Path) -> bool {
 
 /// The files the reader knows by name, lower case: extensions, whole names, and beginnings of names;
 /// and the generated folders, left out while only supported files are shown.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Names {
     pub extensions: Vec<String>,
     pub names: Vec<String>,

@@ -34,6 +34,7 @@
     "shortDescription": "A lightweight Markdown reader and editor",
     "longDescription": "DocDazi reads and edits Markdown: GitHub Flavored Markdown, HTML, code highlighting, alerts, and Mermaid diagrams, without accounts or telemetry.",
     "copyright": "MIT License",
+    "resources": ["docdazi.sh"],
     "license": "MIT",
     "homepage": "https://github.com/eiaao/docdazi",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png", "icons/icon.ico"],

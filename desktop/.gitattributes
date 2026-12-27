@@ -1,0 +1,2 @@
+# It runs inside WSL, also when it was checked out on Windows.
+src-tauri/docdazi.sh text eol=lf

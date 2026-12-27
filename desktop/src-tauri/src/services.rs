@@ -4,6 +4,7 @@
 use crate::disk::{self, Baseline, Expected, Format, KeyLocks, Known, ReadResult};
 use crate::error::{AppError, AppResult};
 use crate::history::History;
+use crate::inbox::Inbox;
 use crate::lifecycle::SessionSink;
 use crate::pathkey;
 use crate::recovery::{RecoveryEntry, RecoveryStore};
@@ -109,10 +110,11 @@ pub struct Services {
     pub store: SharedStore,
     pub history: History,
     pub seen: Seen,
+    pub inbox: Inbox,
 }
 
 /// On unless it was switched off.
-fn follows_changes(prefs: &Prefs) -> bool {
+pub fn follows_changes(prefs: &Prefs) -> bool {
     prefs.values.get("trackChanges") != Some(&Value::Bool(false))
 }
 
@@ -120,7 +122,7 @@ impl Services {
     pub fn open(dir: &Path) -> io::Result<Self> {
         let store = SharedStore::open(dir)?;
         let seen = Seen::open(dir, follows_changes(&store.prefs()));
-        Ok(Services { registry: Registry::default(), locks: KeyLocks::default(), recovery: RecoveryStore::open(dir)?, store, history: History::open(dir), seen })
+        Ok(Services { registry: Registry::default(), locks: KeyLocks::default(), recovery: RecoveryStore::open(dir)?, store, history: History::open(dir), seen, inbox: Inbox::open(dir)? })
     }
 
     pub fn claim_open(&self, path: &str, window: &str, tab: &str, request: &str) -> AppResult<ClaimResult> {

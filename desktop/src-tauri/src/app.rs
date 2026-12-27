@@ -6,6 +6,7 @@ use crate::lifecycle::{Coordinator, Effect};
 use crate::recovery::RecoveryEntry;
 use crate::services::{self, DataLock, FileSink, Services};
 use crate::session::{assign_recovery, Debouncer, Snapshot, SESSION_DELAY};
+use crate::talk;
 use crate::terminal::Runs;
 use crate::update::{self, Updates};
 use crate::watch::Watcher;
@@ -166,25 +167,39 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         recovery: started.recovery,
         _lock: started.lock,
     });
+    // The app works without the AIs being heard.
+    let exe = std::env::current_exe()?.to_string_lossy().into_owned();
+    if let Err(err) = app.state::<AppState>().services.inbox.know(|desk| desk.exe = exe) {
+        eprintln!("DocDazi: {err}");
+    }
+    if let Err(err) = talk::listen(app) {
+        eprintln!("DocDazi: inbox: {err}");
+    }
+    let behind = std::env::args().any(|arg| arg == BACKGROUND);
     let mut last: Option<&str> = None;
     for (label, _) in &windows {
-        create_window(app, label, last)?;
+        create_window(app, label, last, behind)?;
         last = Some(label);
     }
     Ok(())
 }
 
+/// Started by the command line for an AI: behind what the user is doing.
+const BACKGROUND: &str = "--background";
+
 /// How far a window opens from the one before it, so neither hides the other.
 const CASCADE: f64 = 32.0;
 
 /// `beside`: the window this one opens next to; without it, the middle of the screen.
-pub fn create_window(app: &AppHandle, label: &str, beside: Option<&str>) -> tauri::Result<()> {
+/// `behind`: what the user is doing stays in front.
+pub fn create_window(app: &AppHandle, label: &str, beside: Option<&str>, behind: bool) -> tauri::Result<()> {
     let state = app.state::<AppState>();
     state.coordinator().window_created(label);
     let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title(TITLE)
         .inner_size(1180.0, 820.0)
         .min_inner_size(720.0, 480.0)
+        .focused(!behind)
         // The link on the clipboard is offered in "Open Link".
         .enable_clipboard_access();
     // A maximized or minimized window has no place to count from.
@@ -196,10 +211,14 @@ pub fn create_window(app: &AppHandle, label: &str, beside: Option<&str>) -> taur
         }
         None => builder.center(),
     };
-    if let Err(err) = builder.build() {
-        let effects = state.coordinator().window_destroyed(label);
-        run_effects(app, effects);
-        return Err(err);
+    match builder.build() {
+        Ok(window) if behind => talk::flash(&window),
+        Ok(_) => {}
+        Err(err) => {
+            let effects = state.coordinator().window_destroyed(label);
+            run_effects(app, effects);
+            return Err(err);
+        }
     }
     Ok(())
 }

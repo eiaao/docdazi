@@ -8,6 +8,7 @@ repository = "https://github.com/eiaao/docdazi"
 edition = "2021"
 # std::fs::File::try_lock (the data directory lock) is stable since 1.89.
 rust-version = "1.89"
+default-run = "docdazi"
 
 [lib]
 name = "docdazi_lib"
@@ -15,6 +16,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+serde_json = "1"
 
 [dependencies]
 tauri = { version = "2", features = ["protocol-asset"] }
@@ -23,7 +25,8 @@ tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# Settings of other programs are written back in the order they were in.
+serde_json = { version = "1", features = ["preserve_order"] }
 uuid = { version = "1", features = ["v4"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -37,7 +40,7 @@ chardetng = "1"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # The same versions as Tauri's own, whose web view these are used on.
 webview2-com = "0.39"
 windows-core = "0.62"

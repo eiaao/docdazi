@@ -149,6 +149,11 @@ impl<S: SessionSink> Coordinator<S> {
         self.session.windows.iter().filter(|w| w.label != label && self.windows.contains(&w.label)).map(|w| (w.label.clone(), w.snapshot.clone())).collect()
     }
 
+    /// The layouts of all windows there are.
+    pub fn layouts(&self) -> SessionData {
+        SessionData { windows: self.session.windows.iter().filter(|w| self.windows.contains(&w.label)).cloned().collect(), pending_opens: Vec::new() }
+    }
+
     /// The window that shows this working folder.
     pub fn folder_window(&self, path: &str) -> Option<String> {
         let shows = |s: &Snapshot| s.rest.get("workspace").and_then(|w| w.as_str()).is_some_and(|w| same_folder(w, path));

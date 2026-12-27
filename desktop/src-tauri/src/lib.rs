@@ -1,6 +1,8 @@
 mod app;
+mod cli;
 mod commands;
 mod compare;
+mod connect;
 mod disk;
 mod encoding;
 mod error;
@@ -21,11 +23,17 @@ mod seen;
 mod services;
 mod session;
 mod store;
+mod talk;
 mod terminal;
 mod update;
 mod watch;
 mod web;
 mod wsl;
+
+/// The other program, `docdazi-cli`: how it ends.
+pub fn cli() -> i32 {
+    cli::main()
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -88,6 +96,20 @@ pub fn run() {
             commands::undo_seen,
             commands::seen_size,
             commands::clear_seen,
+            commands::notes_overview,
+            commands::add_note,
+            commands::edit_note,
+            commands::ask_again,
+            commands::solve_note,
+            commands::remove_note,
+            commands::restore_note,
+            commands::keep_note_draft,
+            commands::choose_ai,
+            commands::locate_notes,
+            commands::hand_over,
+            commands::notes_as_text,
+            commands::notes_copied,
+            commands::how_to_connect,
             commands::find_folder,
             commands::add_recent_folder,
             commands::remove_recent_folder,

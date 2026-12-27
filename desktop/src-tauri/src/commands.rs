@@ -8,10 +8,12 @@ use crate::error::{AppError, AppResult};
 use crate::folder::{self, Filter, Names, Node};
 use crate::git;
 use crate::history::Version;
+use crate::inbox::{Inbox, Lang, Note, Overview};
 use crate::lifecycle::{QuitReason, Reply};
 use crate::notes::{self, Hit};
 use crate::pathkey;
 use crate::picture;
+use crate::place::{Found, Place};
 use crate::print;
 use crate::recovery::{self, RecoveryEntry, RecoveryRecord};
 use crate::registry::ClaimResult;
@@ -19,11 +21,14 @@ use crate::seen::{Compared, Looked, Unlooked};
 use crate::services::{SaveAsResult, Services};
 use crate::session::Snapshot;
 use crate::store::{Prefs, Recent};
+use crate::talk;
 use crate::terminal::{self, Said, Shell, Terminal};
 use crate::update;
 use crate::web::{self, Page};
+use crate::wsl::Wsl;
 use serde::Serialize;
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -360,7 +365,7 @@ fn new_window(app: &AppHandle, state: &AppState, label: &str, beside: &str, snap
         init.snapshots.insert(label.to_string(), snapshot);
         init.adopt.extend(adopt.map(|adopt| (label.to_string(), adopt)));
     }
-    app::create_window(app, label, Some(beside)).map_err(|e| AppError::new("io", e.to_string()))
+    app::create_window(app, label, Some(beside), false).map_err(|e| AppError::new("io", e.to_string()))
 }
 
 #[tauri::command]
@@ -497,7 +502,13 @@ pub async fn git_status(state: State<'_, AppState>, path: String) -> AppResult<O
 /// The files of a working folder with something not looked at yet.
 #[tauri::command]
 pub async fn unseen_files(state: State<'_, AppState>, folder: String, names: Names) -> AppResult<Unlooked> {
-    blocking(&state.services, move |s| s.seen.unlooked(&folder, &names)).await
+    blocking(&state.services, move |s| {
+        let found = s.seen.unlooked(&folder, &names)?;
+        // For `docdazi changes` while the app is closed.
+        s.inbox.know(|desk| desk.names = Some(names))?;
+        Ok(found)
+    })
+    .await
 }
 
 /// `hash` is that of the baseline of the document; `text` is given only when it has edits.
@@ -526,6 +537,103 @@ pub async fn seen_size(state: State<'_, AppState>) -> AppResult<u64> {
 #[tauri::command]
 pub async fn clear_seen(state: State<'_, AppState>) -> AppResult<()> {
     blocking(&state.services, move |s| s.seen.clear()).await
+}
+
+// Remarks (inbox.rs). Every window is told when one of them changes something.
+
+/// `lang`: `zh` or `en`, how the command line and the AIs are written to.
+#[tauri::command]
+pub async fn notes_overview(state: State<'_, AppState>, lang: Lang) -> AppResult<Overview> {
+    blocking(&state.services, move |s| {
+        s.inbox.know(|desk| desk.lang = lang)?;
+        s.inbox.overview()
+    })
+    .await
+}
+
+async fn changing<T: Send + 'static>(app: &AppHandle, state: &State<'_, AppState>, job: impl FnOnce(&Inbox) -> AppResult<T> + Send + 'static) -> AppResult<T> {
+    let result = blocking(&state.services, move |s| job(&s.inbox)).await?;
+    talk::tell(app);
+    Ok(result)
+}
+
+/// `text` is the whole document as it is on the page, where `place` is in.
+#[tauri::command]
+pub async fn add_note(app: AppHandle, state: State<'_, AppState>, path: String, text: String, place: Place, words: String) -> AppResult<Note> {
+    changing(&app, &state, move |inbox| inbox.add(&path, &text, place, &words)).await
+}
+
+#[tauri::command]
+pub async fn edit_note(app: AppHandle, state: State<'_, AppState>, id: u32, words: String) -> AppResult<()> {
+    changing(&app, &state, move |inbox| inbox.edit(id, &words)).await
+}
+
+#[tauri::command]
+pub async fn ask_again(app: AppHandle, state: State<'_, AppState>, id: u32, words: String) -> AppResult<()> {
+    changing(&app, &state, move |inbox| inbox.more(id, &words)).await
+}
+
+#[tauri::command]
+pub async fn solve_note(app: AppHandle, state: State<'_, AppState>, id: u32, solved: bool) -> AppResult<()> {
+    changing(&app, &state, move |inbox| inbox.solve(id, solved)).await
+}
+
+/// Gives the note as it was, for `restore_note`.
+#[tauri::command]
+pub async fn remove_note(app: AppHandle, state: State<'_, AppState>, id: u32) -> AppResult<Note> {
+    changing(&app, &state, move |inbox| inbox.remove(id)).await
+}
+
+#[tauri::command]
+pub async fn restore_note(app: AppHandle, state: State<'_, AppState>, note: Note) -> AppResult<()> {
+    changing(&app, &state, move |inbox| inbox.restore(note)).await
+}
+
+/// What is being written, on every pause; no window needs to hear of it.
+#[tauri::command]
+pub async fn keep_note_draft(state: State<'_, AppState>, draft: Option<Value>) -> AppResult<()> {
+    blocking(&state.services, move |s| s.inbox.keep_draft(draft)).await
+}
+
+#[tauri::command]
+pub async fn choose_ai(app: AppHandle, state: State<'_, AppState>, folder: String, session: String) -> AppResult<()> {
+    changing(&app, &state, move |inbox| inbox.choose(&folder, &session)).await
+}
+
+#[tauri::command]
+pub async fn locate_notes(state: State<'_, AppState>, path: String, text: String) -> AppResult<HashMap<u32, Found>> {
+    blocking(&state.services, move |s| s.inbox.locate(&path, &text)).await
+}
+
+#[tauri::command]
+pub async fn hand_over(app: AppHandle, state: State<'_, AppState>, ids: Vec<u32>, to: String, lang: Lang) -> AppResult<()> {
+    changing(&app, &state, move |inbox| inbox.hand_over(&ids, &to, lang)).await
+}
+
+#[tauri::command]
+pub async fn notes_as_text(state: State<'_, AppState>, ids: Vec<u32>, lang: Lang) -> AppResult<String> {
+    blocking(&state.services, move |s| s.inbox.clipboard(&ids, lang)).await
+}
+
+#[tauri::command]
+pub async fn notes_copied(app: AppHandle, state: State<'_, AppState>, ids: Vec<u32>) -> AppResult<()> {
+    changing(&app, &state, move |inbox| inbox.copied(&ids)).await
+}
+
+#[derive(Serialize)]
+pub struct HowToConnect {
+    /// Commands for a terminal inside WSL, and for one of Windows.
+    wsl: String,
+    windows: String,
+}
+
+#[tauri::command]
+pub fn how_to_connect() -> AppResult<HowToConnect> {
+    let dir = std::env::current_exe()?.parent().map(Path::to_path_buf).ok_or_else(|| AppError::invalid("exe"))?;
+    let program = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    // Where WSL has the drives unless told otherwise; the script itself asks for it.
+    let wsl = Wsl { distro: String::new(), mount: "/mnt/".into() };
+    Ok(HowToConnect { wsl: format!("sh '{}' connect", wsl.to_unix(&program("docdazi.sh"))), windows: format!("'{}' connect", program("docdazi-cli.exe").replace('\\', "/")) })
 }
 
 #[derive(Serialize)]
