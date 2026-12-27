@@ -64,6 +64,10 @@
       <p class="setting-note">{t('Para comparar se guarda en este equipo una copia de los archivos que has visto. De los que pueden contener claves solo se anota si cambiaron. Si lo apagas, no se guarda nada más; al encenderlo se empieza de nuevo.')}</p>
       <div class="setting-line"><button type="button" id="forget-seen" disabled={!kept} onclick={() => wb.act(forget())}>{t('Borrar las copias')}</button>{#if kept !== null}<span class="muted">{fileSize(kept)}</span>{/if}</div>
     </div>
+    <div class="field"><span>{t('Notas para la IA')}</span>
+      <p class="setting-note">{t('Conectado, Claude Code recibe tus notas en cuanto las envías y puede abrirte documentos aquí. Todo pasa por archivos de este equipo.')}</p>
+      <div class="setting-line"><button type="button" id="connect-ai" onclick={() => { wb.notes.connecting = true; }}>{t('Conectar una IA…')}</button></div>
+    </div>
     <hr>
     <label class="toggle"><input type="checkbox" id="remote-setting" checked={values.remote} onchange={(event) => set({ remote: event.target.checked })}><span>{t('Cargar siempre imágenes remotas')}</span></label>
     <label class="toggle"><input type="checkbox" id="update-setting" checked={values.updates} onchange={(event) => set({ updates: event.target.checked })}><span>{t('Buscar actualizaciones automáticamente')}</span></label>

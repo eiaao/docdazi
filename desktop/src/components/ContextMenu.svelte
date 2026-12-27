@@ -52,7 +52,10 @@
 {/snippet}
 
 <div id="context-menu" class="menu" popover="auto" role="menu" bind:this={menu} ontoggle={(event) => { if (event.newState === 'closed') contextMenu.target = null; }}>
-  {#if pane}
+  {#if target?.words}
+    {@render item(t('Copiar'), () => navigator.clipboard.writeText(target.words), 'Ctrl+C')}
+    {@render item(t('Escribir una nota…'), () => wb.writeNote(target.noteOf, target.target), 'Ctrl+Alt+M')}
+  {:else if pane}
     {const path = $derived(tab.doc.path)}
     {@render item(t('Guardar'), () => wb.save(tab), 'Ctrl+S', tab.doc.readOnly)}
     {@render item(t('Guardar como…'), () => wb.saveAs(tab), 'Ctrl+Shift+S')}

@@ -29,6 +29,7 @@
   --shadow: 0 1px 2px rgba(20, 30, 60, 0.06);
   --ins: color-mix(in srgb, #28a745 20%, transparent); --del: color-mix(in srgb, #ff3b30 20%, transparent);
   --ins-soft: color-mix(in srgb, #28a745 9%, transparent); --del-soft: color-mix(in srgb, #ff3b30 7%, transparent);
+  --noted: color-mix(in srgb, #ffd60a 38%, transparent);
   --note: #0969da; --tip: #1a7f37; --important: #8250df; --warning: #9a6700; --caution: #cf222e;
   --kw: #9b2393; --str: #c41a16; --com: #6e7781; --num: #1c00cf; --type: #0b4f79; --fn: #326d74; --attr: #815f03;
   color-scheme: light;
@@ -55,6 +56,7 @@
   --shadow: none;
   --ins: color-mix(in srgb, #28a745 38%, transparent); --del: color-mix(in srgb, #ff3b30 36%, transparent);
   --ins-soft: color-mix(in srgb, #28a745 15%, transparent); --del-soft: color-mix(in srgb, #ff3b30 13%, transparent);
+  --noted: color-mix(in srgb, #ffd60a 24%, transparent);
   --note: #4493f8; --tip: #3fb950; --important: #ab7df8; --warning: #d29922; --caution: #f85149;
   --kw: #ff7ab2; --str: #ff8170; --com: #8b949e; --num: #d9c97c; --type: #5dd8ff; --fn: #67b7a4; --attr: #e3a869;
   color-scheme: dark;
@@ -125,6 +127,67 @@ html { overflow: hidden; }
 .search-box:focus-within { border-color: var(--accent); }
 .search-box input { flex: 1; min-width: 0; padding: 0; border: 0; outline: none; background: none; font: inherit; font-size: 12.5px; color: var(--text); }
 .count { font-variant-numeric: tabular-nums; color: var(--sidebar-label); }
+
+/* ------------------------------------------------------------ remarks */
+
+.p-notes-button { display: flex; align-items: center; gap: 6px; flex: none; height: 30px; padding: 0 10px; border-radius: 8px; color: var(--muted); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+.p-notes-button:hover { background: var(--hover); color: var(--text); }
+.p-notes-button.active { color: var(--accent); background: var(--active-bg); }
+.p-notes-button .count { font-variant-numeric: tabular-nums; }
+.p-notes-button .fresh { min-width: 17px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; line-height: 17px; text-align: center; }
+#app .p-notes { flex: 0 0 320px; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 10px 0 0; border-left: 1px solid var(--hairline); font-size: 13px; color: var(--sidebar-text); background: var(--paper); }
+#app .p-notes.over { position: absolute; inset: 0 0 0 auto; z-index: 5; width: min(320px, 100%); box-shadow: -8px 0 28px rgba(0,0,0,0.16); }
+.p-notes .outline-head { padding: 0 10px 2px; }
+.note-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 12px; }
+.note-list .empty { margin: 8px 6px; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.note-group { display: flex; align-items: center; gap: 6px; margin: 0; padding: 10px 6px 6px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.note-group .count { font-weight: 400; }
+.note { margin-bottom: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--rule); font-size: 12.5px; line-height: 1.5; }
+.note.current { border-color: var(--accent); }
+.note.unfinished { border-style: dashed; }
+.note-place { display: block; width: 100%; text-align: left; }
+.note-where { display: block; color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
+.note-quote { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 2px; padding-left: 8px; border-left: 3px solid #e8c04a; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.note-place:hover .note-quote { color: var(--text); }
+.note .hint { display: block; margin-top: 4px; font-size: 11.5px; color: var(--warning); }
+.note-message { margin-top: 8px; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-message.ai { padding: 7px 10px; border-radius: 8px; background: var(--hover); }
+.note-message .who { margin-right: 6px; font-size: 11px; font-weight: 600; color: var(--muted); }
+.note-compare { margin-top: 8px; border-radius: 8px; border: 1px solid var(--hairline); overflow: hidden; color: var(--text); }
+.note-compare > div { max-height: 220px; overflow-y: auto; padding: 6px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-compare small { display: block; font-size: 11px; color: var(--muted); }
+.note-compare .old { background: var(--del-soft); }
+.note-compare .new { background: var(--ins-soft); }
+.note-compare del { background: var(--del); }
+.note-compare ins { background: var(--ins); text-decoration: none; }
+.note-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 9px; }
+.note-row .hint { font-size: 11px; color: var(--muted); }
+.note-button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 27px; padding: 3px 11px; border-radius: 7px; border: 1px solid var(--rule); background: var(--paper); color: var(--text); font-size: 12.5px; }
+.note-button:hover:enabled { border-color: var(--faint); }
+.note-button:disabled { opacity: 0.45; cursor: default; }
+.note-button.active { color: var(--accent); background: var(--active-bg); border-color: transparent; }
+.note-button.primary { background: #0a6fd8; color: #fff; border-color: transparent; font-weight: 500; }
+.note-button.primary:hover:enabled { background: #095fba; }
+.note-button.wide { width: 100%; min-height: 32px; }
+.note-row .note-button.wide { flex: 1 1 120px; width: auto; }
+.note-field { display: block; width: 100%; min-height: 70px; margin-top: 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--rule); background: var(--paper); color: var(--text); font: 13px/1.5 var(--body-font); outline: none; resize: vertical; }
+.note-field:focus { border-color: var(--accent); }
+.note-foot { flex: none; padding: 10px 12px 12px; border-top: 1px solid var(--hairline); font-size: 12px; line-height: 1.5; }
+.note-state { display: flex; gap: 7px; margin-bottom: 8px; color: var(--muted); overflow-wrap: anywhere; }
+.note-state:last-child { margin-bottom: 0; }
+.note-state .dot { flex: none; width: 7px; height: 7px; margin-top: 5.5px; border-radius: 50%; background: var(--faint); }
+.note-state .live { background: var(--live); }
+.note-state .bad { background: var(--caution); }
+.note-state .busy { background: var(--accent); animation: note-busy 1.2s ease-in-out infinite; }
+@keyframes note-busy { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .note-state .busy { animation: none; } }
+.note-target { width: 100%; height: 30px; margin-bottom: 8px; padding: 0 6px; font: inherit; border-radius: 7px; border: 1px solid var(--rule); background: var(--paper); color: var(--text); }
+.note-link { margin-top: 8px; padding: 2px 0; color: var(--accent); font-size: 12px; }
+.note-link:hover { text-decoration: underline; }
+.compose { position: fixed; inset: auto; margin: 0; width: min(330px, calc(100vw - 16px)); padding: 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--paper); color: var(--text); box-shadow: 0 10px 34px rgba(0,0,0,0.2); font-size: 12.5px; }
+#connect { width: min(560px, calc(100vw - 32px)); }
+#connect p { margin: 0 0 10px; font-size: 13px; line-height: 1.55; }
+.connect-text { max-height: 40vh; margin: 0 0 10px; overflow-y: auto; padding: 10px 12px; border-radius: 8px; background: var(--code-bg); font: 12px/1.6 var(--mono-font); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 
 /* ------------------------------------------------------------ outline */
 
@@ -378,7 +441,15 @@ tr.row-cut .gone { width: 100%; margin: 0; padding: 5px 10px; }
 .cell-pop dt { color: var(--muted); white-space: nowrap; }
 .cell-pop dd { margin: 0; overflow-wrap: anywhere; }
 .cell-pop .now { font-weight: 600; }
+.cell-pop .note-button { margin-top: 10px; }
 .git-mark-deleted::before { top: -4px; }
+
+/* Remarks: their numbers beside the text, a corner on cells, the button at a selection. */
+.note-pin { position: absolute; min-width: 18px; padding: 0 4px; border-radius: 9px; background: #e8b400; color: #1f2328; font: 600 11px/18px var(--body-font); text-align: center; pointer-events: auto; }
+.note-pin.current { box-shadow: 0 0 0 2px var(--accent); }
+#app .p-reader .noted { background-image: linear-gradient(to bottom left, #e8b400 50%, transparent 50%); background-size: 9px 9px; background-position: top right; background-repeat: no-repeat; }
+.note-offer { position: fixed; z-index: 30; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 9px; background: var(--paper); color: var(--text); font-size: 12.5px; box-shadow: 0 8px 26px rgba(0,0,0,0.18); }
+.note-offer:hover { color: var(--accent); }
 #app .p-editor :is(.git-added, .git-modified, .git-deleted) { position: relative; }
 #app .p-editor :is(.git-added, .git-modified)::before { content: ""; position: absolute; left: -9px; top: 0; bottom: 0; width: 3px; }
 #app .p-editor .git-deleted::after { left: -9px; top: -4px; }

@@ -12,6 +12,7 @@
   import StatusBar from './StatusBar.svelte';
   import DropPreview from './DropPreview.svelte';
   import EmptyTab from './EmptyTab.svelte';
+  import Notes from './Notes.svelte';
   import Outline from './Outline.svelte';
   import RunPanel from './RunPanel.svelte';
   import WebPage from './WebPage.svelte';
@@ -69,12 +70,22 @@
     tick().then(() => { if (reader?.scrollTop) reader.scrollTop += reader.getBoundingClientRect().top - top; });
   });
 
+  $effect(() => { pane.width = width; });
+  // The remarks are others, or it is known where they are in the text that is on the page now.
+  $effect(() => {
+    const doc = pane.selected?.doc;
+    void wb.notes.current; void wb.notes.open;
+    if (wb.notes.mine.length && doc) void wb.notes.placesIn(doc.path ?? '', doc.text);
+    if (mounted && view.shown) untrack(() => view.notesChanged());
+  });
+
   const tab = $derived(pane.selected);
   const mode = $derived(tab?.mode ?? 'read');
   const doc = $derived(tab?.doc);
   const blank = $derived(doc?.origin === 'blank');
   // Below 600 px the text would be squeezed, so the column steps aside without changing the switch.
-  const outline = $derived(wb.prefs.values.outline && offersOutline(tab) && !wb.focusMode && width >= 600);
+  const notes = $derived(wb.notes.open && wb.panes.at(-1) === pane && !wb.focusMode);
+  const outline = $derived(!notes && wb.prefs.values.outline && offersOutline(tab) && !wb.focusMode && width >= 600);
 
   function dragDivider(event) {
     const box = panes.getBoundingClientRect();
@@ -124,6 +135,7 @@
     {#if doc?.link && doc.page !== 'ready'}<WebPage {doc} />{/if}
     <!-- One per document: folds and the filter belong to the document they were made in. -->
     {#if outline}{#key tab}<Outline />{/key}{/if}
+    {#if notes}<Notes over={width < 600} />{/if}
   </div>
   {#if tab?.run}<RunPanel {tab} />{/if}
   <StatusBar />

@@ -12,6 +12,7 @@ import { dropTargetAt } from './drop.js';
 import { Folder, folderName, generatedFolders } from './folder.svelte.js';
 import { Changes } from './changes.svelte.js';
 import { LineChanges } from './lineChanges.svelte.js';
+import { Notes } from './notes.svelte.js';
 import { linkedPath } from './paths.js';
 import { findNote, noteNames, noteOf, noteTitle } from './wiki.js';
 import { linkIn, rawURL, webName, webTitle } from './web.js';
@@ -77,6 +78,8 @@ export class Pane {
   id = crypto.randomUUID();
   /** The pane on screen (editor and reader); absent in model tests. */
   view = null;
+  /** On screen, in pixels. */
+  width = 0;
   /** Whether the pane already had the focus when the pointer last went down in it. */
   wasFocused = false;
 }
@@ -192,6 +195,8 @@ export class Workbench {
     this.updates = new Updates(this);
     /** What other programs changed in the working folder. */
     this.changes = new Changes(this);
+    /** Remarks on documents, for an AI. */
+    this.notes = new Notes(this);
     this.panes = [this.#makePane()];
     this.#started = new Promise((resolve) => { this.#start = resolve; });
   }
@@ -518,9 +523,10 @@ export class Workbench {
 
   /**
    * `dropped`: a file already open in this window moves to where it was dropped, and an image goes
-   * into the document. `line`: the line to show, instead of where reading stopped.
+   * into the document. `line`: the line to show, instead of where reading stopped. `behind`: what is
+   * on screen stays there.
    */
-  async #openOne(path, { newTab = false, pane, side, before, dropped = false, line = null } = {}) {
+  async #openOne(path, { newTab = false, pane, side, before, dropped = false, line = null, behind = false } = {}) {
     // A tab on its way out still owns its file; only what is left after that can be shown.
     await this.#operationsDone();
     if (await this.invoke('is_dir', { path })) { await this.#openFolder(path); return; }
@@ -531,6 +537,7 @@ export class Workbench {
     }
     const existing = this.tabs.find((tab) => tab.doc.path === path);
     if (existing) {
+      if (behind) return;
       if (dropped) this.moveTab(existing, { pane, side, before });
       else this.#show(existing, line);
       return;
@@ -543,7 +550,7 @@ export class Workbench {
     const stopped = tab.doc.readOnly ? null : await this.invoke('get_position', { path });
     if (line !== null) tab.goTo = { line, exact: true };
     else if (stopped) tab.goTo = { line: stopped, exact: false };
-    this.place(tab, { newTab, pane, side, before });
+    if (behind) { this.#insert(tab, this.#paneFor(pane)); this.reportLayout(); } else this.place(tab, { newTab, pane, side, before });
     await this.#install(path, loaded);
   }
 
@@ -717,6 +724,19 @@ export class Workbench {
   /** Closes the other tabs of its pane, asking as usual; an answer that keeps one ends it. */
   async closeOthers(tab) {
     for (const other of this.paneOf(tab).tabs.filter((item) => item !== tab)) if (!(await this.closeTab(other))) return;
+  }
+
+  /** Opens the window to write a remark in; `target`: what about, when that is known already. */
+  async writeNote(tab = this.tab, target = this.paneOf(tab)?.view?.noteTarget) {
+    const { doc, lines } = tab;
+    if (doc.viewer || doc.origin === 'blank') return;
+    if (!doc.path) { this.notify(t('Guarda primero el documento para escribir notas.')); return; }
+    if (!target) {
+      const drawn = tab.mode === 'read' && (lines.offPage || ['svg', 'notebook', 'code:json'].includes(doc.kind)) && !window.getSelection().isCollapsed;
+      this.notify(drawn ? t('Aquí no se sabe de qué línea es. Selecciónalo en el código fuente.') : t('Selecciona primero el texto, o haz clic en una celda.'));
+      return;
+    }
+    await this.notes.write(tab, target);
   }
 
   /** Closes a pane without closing its documents: its tabs join the other pane (macOS closePane). */
@@ -1166,6 +1186,8 @@ export class Workbench {
     await this.platform.listen('lifecycle', this.#whenReady((event) => this.onLifecycle(event.payload)));
     await this.platform.listen('close-abort', this.#whenReady((event) => this.onLifecycle({ kind: 'close-abort', ...event.payload })));
     await this.platform.listen('open-paths', (event) => this.act(this.openPaths(event.payload.paths)));
+    await this.platform.listen('notes-changed', () => this.act(this.notes.refresh()));
+    await this.platform.listen('open-for-ai', (event) => this.act(this.notes.openForAi(event.payload.path)));
     // A change to a file whose tab is still being restored reaches it once the tab is in place.
     await this.platform.listen('file-changed', this.#whenReady((event) => {
       const tab = this.tabs.find((item) => item.doc.path === event.payload.path);
@@ -1302,6 +1324,9 @@ export class Workbench {
     throw new Error(`Unknown lifecycle event: ${kind}`);
   }
 
+  /** The last words of a remark that is being written; the window closes regardless. */
+  #keepNoteDraft() { return this.notes.keep().catch((error) => console.error(error)); }
+
   /** Title bar close: never asks. Files save, untitled text goes to Recovered. */
   async #closeWindow(id) {
     this.freeze();
@@ -1318,6 +1343,7 @@ export class Workbench {
       }
     }
     const ok = failed.length === 0;
+    await this.#keepNoteDraft();
     // The window closes regardless: at worst the folder opens with older tabs next time.
     if (ok && this.folder) await this.#rememberFolder().catch((error) => console.error(error));
     if (ok) await this.#endRuns();
@@ -1340,6 +1366,7 @@ export class Workbench {
     this.freeze();
     await this.#idle();
     const { stopped, discards } = await this.#settleAll();
+    await this.#keepNoteDraft();
     this.pendingDiscards = new Set(discards);
     await this.#reply(id, { ok: !stopped, snapshot: this.snapshot(), seq: ++this.seq });
     if (!stopped) return;

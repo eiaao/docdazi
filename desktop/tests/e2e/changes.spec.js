@@ -99,7 +99,7 @@ test('a cell tells what it was; rows are found again by their first cell', async
   const cell = page.locator('.p-doc .cell-changed');
   await expect(cell).toHaveText('313');
   await cell.click();
-  await expect(page.locator('.cell-pop')).toHaveText('Before331Now313');
+  await expect(page.locator('.cell-pop dl')).toHaveText('Before331Now313');
   await page.keyboard.press('Escape');
   await expect(page.locator('.cell-pop')).toHaveCount(0);
   await expect(page.locator('.p-doc .row-new')).toHaveText(/^\s*Rum\s*9\s*$/);

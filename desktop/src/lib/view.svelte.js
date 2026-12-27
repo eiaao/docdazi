@@ -8,6 +8,7 @@ import { drawFile, renderDocument, resolveImages } from './page.js';
 import { renderMath } from './math.js';
 import { allowedMode } from './fileTypes.js';
 import { ChangesOnPage } from './changesOnPage.js';
+import { canNote, NotesOnPage, targetInSource, targetOnCell, targetOnChange, targetOnPage } from './notesOnPage.js';
 import { currentLanguage, t } from '../i18n.svelte.js';
 
 const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
@@ -41,7 +42,10 @@ export class PaneView {
   page = null;
   /** What changed since the file was seen last, on the page. */
   #changes = null;
-  /** A changed table cell with what it was, `{ was, now, box }`, while that is shown (CellWas.svelte). */
+  /** The remarks on the page, and whether they are to be drawn anew before the next frame. */
+  #notes = null;
+  #noting = 0;
+  /** A table cell that was clicked with what it was, `{ was, now, box }`, while that is shown (CellWas.svelte). */
   cell = $state.raw(null);
   /** Counts what the page was scrolled to; a new one, or the user scrolling, ends the one before. */
   #bringing = 0;
@@ -60,6 +64,7 @@ export class PaneView {
     this.article = article;
     this.marksLayer = marks;
     this.#changes = new ChangesOnPage(article);
+    this.#notes = new NotesOnPage(article);
     // Images, diagrams, folds and the pane's width move the blocks the marks belong to.
     this.resized = new ResizeObserver(() => { this.page?.drawNear(); this.#markPage(); });
     this.resized.observe(article);
@@ -117,6 +122,7 @@ export class PaneView {
     this.page?.pause();
     this.clearFindHit();
     this.#changes.clear();
+    this.#clearNotes();
     this.resized.disconnect();
     this.editor.destroy();
   }
@@ -176,6 +182,7 @@ export class PaneView {
     this.#stash();
     clearTimeout(this.#renderTimer);
     this.#changes.clear();
+    this.#clearNotes();
     this.#drawn = null;
     this.shown = null;
   }
@@ -260,8 +267,9 @@ export class PaneView {
     if (this.#isDrawn(tab)) { this.page?.drawNear(); this.#markPage(); return; }
     // Of another document, marks go at once. Of this one they stay until the new text was compared.
     if (this.#drawn?.doc !== tab.doc) this.#changes.clear();
+    this.#clearNotes();
     if (tab.doc.kind === 'markdown') this.#drawPage(tab, keepScroll); else this.#drawFile(tab, keepScroll);
-    if (this.#shownChanges) this.#drawChanges(); else this.#markPage();
+    if (this.#shownChanges) this.#drawChanges(); else { this.#noteNow(); this.#markPage(); }
   }
 
   #drawPage(tab, keepScroll) {
@@ -279,6 +287,7 @@ export class PaneView {
         this.wb.act(resolveImages(element, this.#drawn.path, this.wb));
         this.wb.act(renderDiagrams(element, this.#drawn.dark));
         if (this.#shownChanges) this.#changes.drawPart(this.page, this.page.parts.find((part) => part.element === element));
+        this.drawNotes();
       },
       learned: () => this.#pageLearned(),
     });
@@ -355,8 +364,57 @@ export class PaneView {
     const place = this.reader.scrollTop > 0 && this.reader.clientHeight ? this.#held() : null;
     if (this.#shownChanges) this.#changes.draw(this.shown.lines, this.#drawn.doc, this.page); else this.#changes.clear();
     if (place) { const moved = place(); if (moved) this.reader.scrollTop += moved; }
+    // What was put in or taken out cut the text in other pieces.
+    this.#noteNow();
     this.#markPage();
   }
+
+  // ---------------------------------------------------------------- remarks
+
+  #clearNotes() {
+    cancelAnimationFrame(this.#noting);
+    this.#noting = 0;
+    this.#notes.clear();
+  }
+
+  /** The remarks on the shown document, once it is known where they are in the text on the page. */
+  #noteNow() {
+    this.#clearNotes();
+    const doc = this.shown?.doc;
+    if (!canNote(doc) || this.#drawn?.doc !== doc || !this.wb.notes.mine.length) return;
+    const places = this.wb.notes.placesIn(doc.path, this.#drawn.text);
+    if (places) this.#notes.draw(this.wb.notes.mine.filter(({ id, state }) => state !== 'solved' && places[id]), places, doc, this.page);
+  }
+
+  /** Before the next frame: parts of a long page come one after another. */
+  drawNotes() {
+    if (this.#noting || !this.wb.notes.mine.length) return;
+    this.#noting = requestAnimationFrame(() => { this.#noting = 0; this.#noteNow(); this.#markPage(); });
+  }
+
+  /** They are others, or somewhere else. */
+  notesChanged() {
+    if (!this.wb.notes.mine.length && !this.#notes.pins.length) return;
+    this.#noteNow();
+    this.#markPage();
+  }
+
+  /** What a remark would be about: the selection, or the change the user went to. Null when that is nothing. */
+  get noteTarget() {
+    const tab = this.shown;
+    if (!canNote(tab.doc)) return null;
+    const inPage = tab.mode === 'read' || (tab.mode === 'split' && this.article.contains(window.getSelection().anchorNode));
+    const selected = inPage ? targetOnPage(this.article, tab, this.page) : targetInSource(this.editor, tab);
+    if (selected) return selected;
+    const { lines } = tab;
+    const change = lines.at === null || !this.#shownChanges || tab.mode !== 'read' ? null : lines.result.changes[lines.at];
+    if (!change) return null;
+    const { left } = this.article.getBoundingClientRect();
+    const { top, bottom } = this.#changes.groupOf(lines.at)?.box() ?? this.reader.getBoundingClientRect();
+    return targetOnChange(change, tab, { left: left + 40, top, bottom });
+  }
+
+  noteOnCell(cell) { return canNote(this.shown.doc) ? targetOnCell(cell, this.shown, this.page) : null; }
 
   /** Remembers where the text at the top is; the answer gives how far it moved. */
   #held() {
@@ -399,7 +457,7 @@ export class PaneView {
   showCell(cell) {
     const { left, top, bottom } = cell.getBoundingClientRect();
     const now = [...cell.childNodes].filter((node) => !node.classList?.contains('cell-was')).map((node) => node.textContent).join('');
-    this.cell = { was: cell.dataset.was, now, box: { left, top, bottom } };
+    this.cell = { was: cell.dataset.was, now, box: { left, top, bottom }, element: cell };
   }
 
   /** Shows a change and marks it as the one looked at. */
@@ -435,7 +493,8 @@ export class PaneView {
   #markPage() {
     const lines = this.#shownChanges && this.shown.lines;
     const groups = lines && this.article.clientHeight ? this.#changes.groups : [];
-    if (!groups.length) { this.marksLayer.replaceChildren(); return; }
+    const pins = this.article.clientHeight ? this.#notes.pins : [];
+    if (!groups.length && !pins.length) { this.marksLayer.replaceChildren(); return; }
     const origin = this.marksLayer.getBoundingClientRect();
     const { left, right } = this.article.getBoundingClientRect();
     const { paddingLeft, paddingRight } = getComputedStyle(this.article);
@@ -467,6 +526,20 @@ export class PaneView {
         bar.setAttribute('aria-expanded', open);
       }
       put(bar, `git-mark git-mark-${group.kind}`, from - 9, 0, top, bottom);
+    }
+    /** How many numbers stand at a height already. */
+    const beside = new Map();
+    for (const { note, part, box } of pins) {
+      if (measured && !measured.has(part)) continue;
+      const { top } = box();
+      const row = Math.round(top / 20);
+      const before = beside.get(row) ?? 0;
+      beside.set(row, before + 1);
+      const pin = Object.assign(document.createElement('button'), { type: 'button', tabIndex: -1, textContent: note.id });
+      pin.dataset.note = note.id;
+      pin.dataset.tip = t('Ver esta nota');
+      pin.setAttribute('aria-label', t('Nota %d', note.id));
+      put(pin, this.wb.notes.open && this.wb.notes.current === note.id ? 'note-pin current' : 'note-pin', to + 6 + before * 20, 0, top, top + 18);
     }
     this.marksLayer.replaceChildren(...nodes);
     if (near.size) this.#changes.paint((group) => near.has(group));

@@ -559,8 +559,24 @@ async fn changing<T: Send + 'static>(app: &AppHandle, state: &State<'_, AppState
 
 /// `text` is the whole document as it is on the page, where `place` is in.
 #[tauri::command]
-pub async fn add_note(app: AppHandle, state: State<'_, AppState>, path: String, text: String, place: Place, words: String) -> AppResult<Note> {
-    changing(&app, &state, move |inbox| inbox.add(&path, &text, place, &words)).await
+pub async fn begin_note(app: AppHandle, state: State<'_, AppState>, path: String, text: String, place: Place) -> AppResult<()> {
+    changing(&app, &state, move |inbox| inbox.begin(&path, &text, place)).await
+}
+
+/// On every pause; the windows hear of it when the writing ends.
+#[tauri::command]
+pub async fn keep_note_draft(state: State<'_, AppState>, words: String) -> AppResult<()> {
+    blocking(&state.services, move |s| s.inbox.keep_draft(Some(&words))).await
+}
+
+#[tauri::command]
+pub async fn drop_note_draft(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    changing(&app, &state, |inbox| inbox.keep_draft(None)).await
+}
+
+#[tauri::command]
+pub async fn add_note(app: AppHandle, state: State<'_, AppState>, words: String) -> AppResult<Note> {
+    changing(&app, &state, move |inbox| inbox.add(&words)).await
 }
 
 #[tauri::command]
@@ -587,12 +603,6 @@ pub async fn remove_note(app: AppHandle, state: State<'_, AppState>, id: u32) ->
 #[tauri::command]
 pub async fn restore_note(app: AppHandle, state: State<'_, AppState>, note: Note) -> AppResult<()> {
     changing(&app, &state, move |inbox| inbox.restore(note)).await
-}
-
-/// What is being written, on every pause; no window needs to hear of it.
-#[tauri::command]
-pub async fn keep_note_draft(state: State<'_, AppState>, draft: Option<Value>) -> AppResult<()> {
-    blocking(&state.services, move |s| s.inbox.keep_draft(draft)).await
 }
 
 #[tauri::command]

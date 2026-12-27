@@ -22,6 +22,8 @@
   import Presentation from './Presentation.svelte';
   import UpdateDialog from './UpdateDialog.svelte';
   import Toast from './Toast.svelte';
+  import Compose from './Compose.svelte';
+  import ConnectDialog from './ConnectDialog.svelte';
   import HoverTip from './HoverTip.svelte';
 
   const wb = getContext('wb');
@@ -65,6 +67,17 @@
     if (!wb.ready || !doc) return;
     wb.act(wb.invoke('set_title', { windowLabel: wb.windowLabel, title: `${doc.dirty ? '• ' : ''}${titleOf(doc)} — ${t('DocDazi')}` }));
   });
+
+  // Where the remarks are follows the texts: what is typed, and what other programs do to files that are not open.
+  $effect(() => {
+    if (!wb.ready || !wb.notes.mine.length) return;
+    for (const { doc } of wb.tabs) void doc.version;
+    void wb.changes.files;
+    const timer = setTimeout(() => wb.act(wb.notes.locate()), 250);
+    return () => clearTimeout(timer);
+  });
+  // The AIs are written to in the language of the app.
+  $effect(() => { void currentLanguage(); if (wb.ready) untrack(() => wb.act(wb.notes.refresh())); });
 
   // ------------------------------------------------------------ actions
 
@@ -175,12 +188,14 @@
       if (key === 'r') return run(() => wb.act(wb.runScript(wb.tab)));
       if (key === 'enter') return run(() => wb.present(wb.tab));
       if (event.shiftKey && key === 'f') return run(() => openPicker('text'));
+      if (event.code === 'KeyM' && !event.shiftKey) return run(() => wb.act(wb.writeNote()));
       const altFormats = { 1: 'heading1', 2: 'heading2', 3: 'heading3', 0: 'paragraph', t: 'table' };
       const code = event.code.replace(/^(Digit|Key)/, '').toLowerCase();
       if (mode === 'read' && altFormats[code]) return run(() => view.format(altFormats[code]));
       return;
     }
     if (event.shiftKey) {
+      if (key === 'enter') return run(() => wb.act(wb.notes.send()));
       if (key === 'n') return run(() => wb.act(wb.newWindow()));
       if (event.code === 'Backslash') return run(() => openPicker('tabs'));
       if (key === 's') return run(() => wb.act(wb.saveAs()));
@@ -327,6 +342,8 @@
 {#if wb.confirmation}<RunDialog />{/if}
 {#if wb.presenting}<Presentation />{/if}
 {#if wb.updates.open}<UpdateDialog />{/if}
+{#if wb.notes.writing}<Compose />{/if}
+{#if wb.notes.connecting}<ConnectDialog />{/if}
 <Toast />
 <HoverTip />
 <div id="freeze" hidden={wb.ready && !wb.frozen && !wb.switching}></div>

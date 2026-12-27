@@ -5,17 +5,60 @@
   import { getContext } from 'svelte';
   import { t } from '../i18n.svelte.js';
   import { codeOf } from '../lib/changesOnPage.js';
+  import { canNote } from '../lib/notesOnPage.js';
+  import { openMenu } from '../lib/contextMenu.svelte.js';
   import CellWas from './CellWas.svelte';
+  import Icon from './Icon.svelte';
   let { reader = $bindable(), article = $bindable(), marks = $bindable(), hidden } = $props();
   const wb = getContext('wb');
   const view = getContext('view');
   const pane = getContext('pane');
 
+  /** A cell of a table that a remark can be written on, for one who works with an AI. */
+  function cellToNote(target) {
+    const cell = target.closest('td:not(.cut), th');
+    if (!cell || !wb.notes.engaged || cell.closest('.was, .row-was') || target.closest('input, button')) return null;
+    const { doc } = pane.selected;
+    return canNote(doc) && ['markdown', 'csv', 'tsv'].includes(doc.kind) ? cell : null;
+  }
+
+  /** The button beside a selection: where it goes, or null. */
+  let offer = $state.raw(null);
+  function selected(event) {
+    offer = null;
+    if (event.button || !wb.notes.engaged || wb.notes.writing) return;
+    // The selection is settled after the event.
+    requestAnimationFrame(() => {
+      const target = view.shown && view.shown.mode !== 'edit' && view.shown.mode !== 'source' && !view.cell ? view.noteTarget : null;
+      if (target && !window.getSelection().isCollapsed) offer = { left: Math.max(8, Math.min(event.clientX, window.innerWidth - 140)), top: Math.min(target.box.bottom + 6, window.innerHeight - 44) };
+    });
+  }
+  $effect(() => {
+    if (!offer) return;
+    const gone = () => { if (window.getSelection().isCollapsed) offer = null; };
+    const leave = () => { offer = null; };
+    document.addEventListener('selectionchange', gone);
+    reader.addEventListener('scroll', leave);
+    window.addEventListener('resize', leave);
+    return () => { document.removeEventListener('selectionchange', gone); reader.removeEventListener('scroll', leave); window.removeEventListener('resize', leave); };
+  });
+  $effect(() => { void pane.selected; void pane.selected?.mode; offer = null; });
+
+  /** On words of the page: copy, or write about them. Anywhere else the menu is the system's. */
+  function menu(event) {
+    const text = window.getSelection().toString();
+    if (!text || !article.contains(window.getSelection().anchorNode) || !canNote(pane.selected.doc)) return;
+    offer = null;
+    openMenu(event, { words: text, target: view.noteTarget, noteOf: pane.selected });
+  }
+
   /** What a change was before: its bar, the line where something was taken out, a cell. */
   function openChange(event) {
     const line = event.target.closest('[data-key]');
     if (line) { view.toggleChange(Number(line.dataset.key)); return true; }
-    const cell = event.target.closest('[data-was]');
+    const pin = event.target.closest('[data-note]');
+    if (pin) { wb.notes.show(Number(pin.dataset.note)); return true; }
+    const cell = event.target.closest('[data-was]') ?? cellToNote(event.target);
     if (!cell || !window.getSelection().isCollapsed || event.target.closest('a[href]')) return false;
     view.showCell(cell);
     return true;
@@ -70,10 +113,12 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
-<section class="p-reader" tabindex="-1" {hidden} bind:this={reader} onkeydown={keydown}>
+<section class="p-reader" tabindex="-1" {hidden} bind:this={reader} onkeydown={keydown} onpointerup={selected} oncontextmenu={menu}>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
   <article class="p-doc markdown" bind:this={article} onclick={(event) => wb.act(click(event))}></article>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="p-marks" bind:this={marks} onclick={openChange}></div>
 </section>
 {#if view.cell}<CellWas />{/if}
+<!-- The selection stays while the button is pressed. -->
+{#if offer}<button class="note-offer" style:left="{offer.left}px" style:top="{offer.top}px" onpointerdown={(event) => event.preventDefault()} onclick={() => { offer = null; wb.act(wb.writeNote()); }}><Icon name="bubble" size={14} />{t('Escribir una nota')}</button>{/if}

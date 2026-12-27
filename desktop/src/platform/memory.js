@@ -63,7 +63,8 @@ export function compareTexts(old, now) {
 export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, prefs = {}, recent = [], recentFolders = [], session = null, recovery = [], peer = null, adopt = null } = {}) {
   // What the native side shares between windows; `peer` is the platform of another window.
   const core = peer?.core ?? { clock: 1, ids: 1, disk: new Map(), registry: new Map(), records: new Map(), windows: new Map(), moves: new Map(), openWindow: null,
-    recent: { rev: 1, files: [...recent], folders: [...recentFolders], favorites: [] }, folderTabs: new Map(), versions: new Map(), seen: new Map() };
+    recent: { rev: 1, files: [...recent], folders: [...recentFolders], favorites: [] }, folderTabs: new Map(), versions: new Map(), seen: new Map(),
+    notes: { rev: 0, last: 0, connected: false, notes: [], draft: null, targets: {} }, noteTexts: new Map(), sessions: new Map(), untaken: new Set() };
   const { disk, registry, records } = core;
   for (const record of recovery) records.set(record.docId, record);
   const watchers = new Map();
@@ -247,6 +248,64 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
       else found.push({ path, state: 'deleted', from: null, count: null, why: entry.why, hash: null });
     }
     return found.sort((a, b) => a.path.localeCompare(b.path, 'en', { numeric: true }));
+  }
+
+  // ------------------------------------------------ remarks, as inbox.rs and place.rs
+
+  const { notes: book } = core;
+  const noteOf = (id) => book.notes.find((note) => note.id === id) ?? (() => { throw fail('stale'); })();
+  /** Every window hears of it, as when the command line says something. */
+  function noted() {
+    book.rev++;
+    for (const window of core.windows.values()) window.emit('notes-changed');
+  }
+  const go = (note, to) => Object.assign(note, { state: to, at: Date.now() });
+  const batchOf = (ids) => {
+    const batches = new Set(ids.map((id) => noteOf(id)).filter(({ state: at }) => at === 'sent' || at === 'got').map(({ batch }) => batch));
+    return book.notes.filter((note) => ids.includes(note.id) || (batches.has(note.batch) && (note.state === 'sent' || note.state === 'got')));
+  };
+
+  function placeIn(note, text) {
+    const { place, base, secret } = note;
+    const same = hash(text) === base;
+    const own = place.lines.join('\n');
+    if (same || secret) return { standing: same ? 'same' : 'lost', start: same ? place.start : 0, end: same ? place.end : 0, quoted: same && !place.stale, was: place.cell ? place.quote : own, now: place.cell ? place.quote : own };
+    const [before, after] = [core.noteTexts.get(base).split('\n'), text.split('\n')];
+    if (compareTexts(before.join('\n'), text).rewritten) return { standing: 'lost', start: 0, end: 0, quoted: false, was: own, now: '' };
+    /** The line now of every line that stayed. */
+    const to = new Map();
+    let [a, c] = [0, 0];
+    for (const { added, removed, value } of diffArrays(before, after)) {
+      if (!added && !removed) value.forEach((_, i) => to.set(a + i, c + i));
+      if (!added) a += value.length;
+      if (!removed) c += value.length;
+    }
+    const known = Array.from({ length: place.end - place.start }, (_, i) => to.get(place.start + i));
+    const all = known.every((line) => line !== undefined);
+    let start = all ? known[0] : (to.get(place.start - 1) ?? -1) + 1;
+    let end = all ? known.at(-1) + 1 : to.get(place.end) ?? after.length;
+    while (start < end && !after[start]) start++;
+    while (start < end && !after[end - 1]) end--;
+    const standing = start >= end ? 'gone' : all ? 'same' : 'changed';
+    const now = text.split('\n').slice(start, end).join('\n');
+    if (!place.cell) return { standing, start, end, quoted: now.includes(place.quote) && !place.stale, was: own, now };
+    const value = (line) => line.split(/[|,\t]/).filter((cell, i, all) => (cell || (i && i < all.length - 1))).map((cell) => cell.trim())[place.cell.column] ?? '';
+    return { standing: value(now) === value(own) ? 'same' : standing, start, end, quoted: standing === 'same', was: value(own), now: value(now) };
+  }
+
+  /** As they go out: with the places they have in the files now. */
+  function sendAs(notes, to, more) {
+    for (const note of notes) {
+      const text = disk.get(note.file)?.text;
+      const found = text === undefined ? null : placeIn(note, text);
+      if (found && (found.standing === 'same' || found.standing === 'changed') && !note.secret) {
+        Object.assign(note.place, { start: found.start, end: found.end, stale: !found.quoted, lines: text.split('\n').slice(found.start, found.end) });
+        note.base = hash(text);
+        core.noteTexts.set(note.base, text);
+      }
+      core.untaken.delete(note.batch);
+      Object.assign(go(note, to), more);
+    }
   }
 
   /** Sends a lifecycle event to the window and resolves with its reply. */
@@ -514,6 +573,65 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
     },
     seen_size() { return [...core.seen.values()].flatMap((store) => [...store.files.values()]).reduce((sum, { text }) => sum + (text?.length ?? 0), 0); },
     clear_seen() { core.seen.clear(); },
+    notes_overview() {
+      const pending = new Set(book.notes.filter(({ state: at }) => at === 'sent' || at === 'got').map(({ to }) => to));
+      return { ...book, sessions: [...core.sessions.values()].filter(({ presence, key }) => presence !== 'away' || pending.has(key)), untaken: [...core.untaken] };
+    },
+    begin_note({ path, text, place }) {
+      if (book.draft?.words.trim()) return;
+      const secret = whyNot(path, { text }) === 'secret';
+      const base = hash(text);
+      if (!secret) core.noteTexts.set(base, text);
+      const own = secret ? { ...place, quote: '', heading: '', cell: null, lines: [] } : { ...place, lines: text.split('\n').slice(place.start, place.end) };
+      book.draft = { file: path, base, secret, words: '', place: own };
+      noted();
+    },
+    keep_note_draft({ words }) { book.draft.words = words; },
+    drop_note_draft() { book.draft = null; noted(); },
+    add_note({ words }) {
+      const { words: _, ...about } = book.draft;
+      const note = { id: ++book.last, ...about, messages: [{ ai: false, text: words, at: Date.now() }], state: 'draft', was: null, round: 1, to: null, toName: '', batch: null, at: Date.now() };
+      book.notes.push(note);
+      book.draft = null;
+      noted();
+      return note;
+    },
+    edit_note({ id, words }) { noteOf(id).messages.at(-1).text = words; noted(); },
+    ask_again({ id, words }) {
+      const note = noteOf(id);
+      note.messages.push({ ai: false, text: words, at: Date.now() });
+      note.round++;
+      note.was = note.state;
+      go(note, 'draft');
+      noted();
+    },
+    solve_note({ id, solved }) {
+      const note = noteOf(id);
+      const before = note.was ?? 'replied';
+      note.was = solved ? note.state : null;
+      go(note, solved ? 'solved' : before);
+      noted();
+    },
+    remove_note({ id }) {
+      const note = structuredClone(noteOf(id));
+      if (note.state === 'draft' && note.round > 1) { const own = noteOf(id); own.messages.pop(); own.round--; go(own, own.was); own.was = null; }
+      else book.notes.splice(book.notes.indexOf(noteOf(id)), 1);
+      noted();
+      return note;
+    },
+    restore_note({ note }) { book.notes = [...book.notes.filter(({ id }) => id !== note.id), note].sort((a, b) => a.id - b.id); noted(); },
+    choose_ai({ folder, session: key }) { book.targets[folder] = key; noted(); },
+    locate_notes({ path, text }) { return Object.fromEntries(book.notes.filter(({ file }) => file === path).map((note) => [note.id, placeIn(note, text)])); },
+    hand_over({ ids, to }) {
+      if (!core.sessions.has(to)) throw fail('stale');
+      const batch = String(core.ids++);
+      sendAs(batchOf(ids), 'sent', { to, toName: core.sessions.get(to).name, batch });
+      core.untaken.add(batch);
+      noted();
+    },
+    notes_as_text({ ids }) { return batchOf(ids).map((note) => `${note.id}. ${note.file}\n   ${note.place.quote}\n   ${note.messages.at(-1).text}`).join('\n'); },
+    notes_copied({ ids }) { sendAs(batchOf(ids), 'copied', { to: null, batch: null }); noted(); },
+    how_to_connect() { return { wsl: "sh '/mnt/c/DocDazi/docdazi.sh' connect", windows: "'C:/DocDazi/docdazi-cli.exe' connect" }; },
     is_dir({ path }) {
       const folder = normalize(path);
       return [...disk.keys()].some((item) => item.startsWith(folder + '/'));
@@ -608,6 +726,15 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
     },
 
     // ------------------------------------------------ test and preview controls
+
+    /** An AI on the other side: `ai.joins('a', 'Claude Code · w', '/w')`, and what it does. */
+    ai: {
+      joins(key, name, cwd, presence = 'waiting') { core.sessions.set(key, { key, name, cwd, presence, tool: 'Claude Code', at: Date.now() }); book.connected = true; noted(); },
+      is(key, presence, at) { Object.assign(core.sessions.get(key), { presence, ...(at && { at }) }); noted(); },
+      takes(key) { for (const { to, batch } of book.notes) if (to === key) core.untaken.delete(batch); core.sessions.get(key).presence = 'busy'; noted(); },
+      gets(...ids) { for (const id of ids) go(noteOf(id), 'got'); noted(); },
+      replies(id, text) { const note = noteOf(id); note.messages.push({ ai: true, text, at: Date.now() }); go(note, 'replied'); noted(); },
+    },
 
     state,
     /** Calls to `cmd` wait until `resume(cmd)`. */

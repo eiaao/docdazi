@@ -22,7 +22,14 @@
   const slides = $derived(!!doc && hasSlides(doc));
   const copied = $derived(!!tab?.copied);
   const copyLabel = $derived(copied ? t('Copiado') : t(doc?.tail ? 'Copiar la parte cargada, el final del registro' : 'Copiar todo el texto'));
-  const outline = $derived(wb.prefs.values.outline);
+  // The column beside the text has room for one of the two.
+  const noted = $derived(last && wb.notes.any);
+  const outline = $derived(wb.prefs.values.outline && !(last && wb.notes.open));
+  function showOutline() {
+    if (last && wb.notes.open) { wb.notes.open = false; if (wb.prefs.values.outline) return; }
+    wb.act(wb.prefs.update({ outline: !outline }));
+  }
+  const notesLabel = $derived(wb.notes.open ? t('Ocultar las notas') : t('Mostrar las notas'));
   const outlineLabel = $derived(outline ? t('Ocultar el esquema') : t('Mostrar el esquema'));
   const modes = [['read', 'book', 'Lectura', 'Ctrl+1'], ['edit', 'pencil', 'Editor', 'Ctrl+2'], ['source', 'code', 'Código', 'Ctrl+3'], ['split', 'split', 'Dividida', 'Ctrl+4']];
 </script>
@@ -44,7 +51,10 @@
   <button class="p-present-button icon-button" hidden={!slides} data-tip="{t('Presentar')} · Ctrl+Alt+Enter" aria-label={t('Presentar')} onclick={() => wb.present(tab)}><Icon name="present" /></button>
   <button class="p-find-button icon-button" hidden={blank || !!viewer} data-tip="{t('Buscar')} · Ctrl+F" aria-label={t('Buscar')} onclick={() => view.showFind()}><Icon name="search" /></button>
   <button class="p-copy-button icon-button" class:active={copied} hidden={blank || !!viewer} data-tip={copied ? copyLabel : `${copyLabel} · Ctrl+Shift+C`} aria-label={copyLabel} onclick={() => wb.act(wb.copyAll(tab))}><Icon name={copied ? 'done' : 'copy'} /></button>
-  <button class="p-outline-button icon-button" class:active={outline} hidden={!offersOutline(tab)} aria-pressed={outline} data-tip={outlineLabel} aria-label={outlineLabel} onclick={() => wb.act(wb.prefs.update({ outline: !outline }))}><Icon name="outline" /></button>
+  {#if noted}
+    <button class="p-notes-button" class:active={wb.notes.open} aria-pressed={wb.notes.open} data-tip={wb.notes.answered ? `${notesLabel} · ${t('Por revisar')}: ${wb.notes.answered}` : notesLabel} aria-label={notesLabel} onclick={() => { wb.notes.open = !wb.notes.open; }}><Icon name="bubble" /><span class="label">{t('Notas')}</span>{#if wb.notes.count}<span class="count" class:fresh={wb.notes.answered > 0}>{wb.notes.count}</span>{/if}</button>
+  {/if}
+  <button class="p-outline-button icon-button" class:active={outline} hidden={!offersOutline(tab)} aria-pressed={outline} data-tip={outlineLabel} aria-label={outlineLabel} onclick={showOutline}><Icon name="outline" /></button>
   {#if viewer}
     <button class="p-open-button icon-button" data-tip={t('Abrir con la aplicación predeterminada')} aria-label={t('Abrir con la aplicación predeterminada')} onclick={() => wb.act(wb.invoke('open_with_system', { path: doc.path }))}><Icon name="external" /></button>
   {/if}

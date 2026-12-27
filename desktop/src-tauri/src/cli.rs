@@ -731,7 +731,11 @@ mod tests {
         let one = room.line("one");
         one.enter("id".into(), String::new(), None).unwrap();
         let file = room.docs.join("a.md").to_string_lossy().into_owned();
-        let ids: Vec<u32> = ["x", "y"].iter().map(|words| room.inbox.add(&file, "one\n\ntwo\n\nthree\n", Place { start: 2, end: 3, quote: "two".into(), ..Place::default() }, words).unwrap().id).collect();
+        let write = |words: &&str| {
+            room.inbox.begin(&file, "one\n\ntwo\n\nthree\n", Place { start: 2, end: 3, quote: "two".into(), ..Place::default() }).unwrap();
+            room.inbox.add(words).unwrap().id
+        };
+        let ids: Vec<u32> = ["x", "y"].iter().map(write).collect();
         assert!(room.runs("one", &["comments"]).unwrap().contains("no remarks"));
         assert!(room.runs("one", &["reply", "1", "early"]).is_err());
         room.inbox.hand_over(&ids, "one", Lang::En).unwrap();
