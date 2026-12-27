@@ -106,6 +106,22 @@ pub fn status(folder: &Path) -> AppResult<Option<Status>> {
     Ok(Some(parse_status(&String::from_utf8_lossy(&output), prefix.trim_end_matches(['\r', '\n']))))
 }
 
+/// The folders with Git's own records of the repository around `folder`: that of the work tree (the
+/// index, HEAD) and the one its work trees share (branches). None without Git or outside a repository.
+pub fn records(folder: &Path) -> AppResult<Vec<PathBuf>> {
+    let at = |e| AppError::io_at(e, "git");
+    let Some(output) = answer(command(folder).args(["rev-parse", "--absolute-git-dir", "--git-common-dir"])).map_err(at)? else { return Ok(Vec::new()) };
+    let mut records: Vec<PathBuf> = Vec::new();
+    for line in String::from_utf8_lossy(&output).lines() {
+        // The second is relative to `folder` unless it is elsewhere.
+        let dir = crate::pathkey::normalize(&folder.join(line).to_string_lossy())?;
+        if !records.iter().any(|known| dir.starts_with(known)) {
+            records.push(dir);
+        }
+    }
+    Ok(records)
+}
+
 // ---------------------------------------------------------------- lines
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

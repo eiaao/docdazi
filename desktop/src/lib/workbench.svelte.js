@@ -9,7 +9,7 @@ import { welcome } from '../welcome.js';
 import { allowedMode, extensionOf, fileName, isImage, isOffice, kindOf } from './fileTypes.js';
 import { print, toHTML, writePDF } from './paper.js';
 import { dropTargetAt } from './drop.js';
-import { Folder, folderName } from './folder.svelte.js';
+import { Folder, folderName, generatedFolders } from './folder.svelte.js';
 import { LineChanges } from './lineChanges.svelte.js';
 import { linkedPath } from './paths.js';
 import { findNote, noteNames, noteOf, noteTitle } from './wiki.js';
@@ -146,6 +146,10 @@ export class Workbench {
   switching = $state(false);
   /** Bumped when the window comes to the front: other programs may have changed files and Git. */
   returns = $state(0);
+  /** Bumped when another program staged or committed something in the working folder. */
+  stagings = $state(0);
+  /** The last change of the folder that is watched; they are made in order. */
+  #watching = Promise.resolve();
   frozen = $state(false);
   ready = $state(false);
   message = $state(null);
@@ -987,6 +991,7 @@ export class Workbench {
       const saved = path && !keepsDocuments ? await this.#folderTabs(path) : null;
       if (path) await this.invoke('add_recent_folder', { path });
       this.folder = path ? new Folder(path, this) : null;
+      this.#watchFolder();
       if (path) this.act(this.refreshWorkspace());
       const panes = saved ? await this.#restorePanes(saved) : [];
       if (panes.length) this.#replacePanes(panes, saved.focusedPane);
@@ -1031,11 +1036,27 @@ export class Workbench {
     const { folder } = this;
     if (!folder) return;
     try {
-      await folder.refresh();
+      return await folder.refresh();
     } catch (error) {
-      if (this.folder === folder) { this.folder = null; this.reportLayout(); }
+      if (this.folder === folder) { this.folder = null; this.#watchFolder(); this.reportLayout(); }
       throw error;
     }
+  }
+
+  /** From now on `folder-changed` tells what other programs do in the working folder. */
+  #watchFolder() {
+    const { folder, windowLabel } = this;
+    this.#watching = this.#watching.then(async () => {
+      if (folder !== this.folder) return;
+      if (!folder) { await this.invoke('unwatch_folder', { windowLabel }); return; }
+      try {
+        await this.invoke('watch_folder', { path: folder.path, generated: generatedFolders, windowLabel });
+      } catch (error) {
+        // One that is gone is reported by whoever reads it.
+        if (folder === this.folder && await this.invoke('is_dir', { path: folder.path })) this.notify(error);
+      }
+    });
+    this.act(this.#watching);
   }
 
   /** The window came to the front. */
@@ -1141,6 +1162,11 @@ export class Workbench {
       const tab = this.tabs.find((item) => item.doc.path === event.payload.path);
       return tab?.doc.externalChange(event.payload.baseline);
     }));
+    await this.platform.listen('folder-changed', ({ payload }) => {
+      if (this.folder?.path !== payload.path) return;
+      if (payload.git) this.stagings++;
+      this.act(this.folder.changed(payload));
+    });
     await this.platform.listen('show-tab', this.#whenReady((event) => {
       const tab = this.tabs.find((item) => item.tabId === event.payload.tabId);
       if (tab) this.#show(tab, event.payload.line);
@@ -1188,6 +1214,7 @@ export class Workbench {
     this.focusedPane = Math.min(init.snapshot?.focusedPane ?? 0, panes.length - 1);
     if (init.snapshot?.workspace) {
       this.folder = new Folder(init.snapshot.workspace, this);
+      this.#watchFolder();
       this.act(this.refreshWorkspace());
     }
     this.ready = true;

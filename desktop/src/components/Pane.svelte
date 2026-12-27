@@ -48,9 +48,9 @@
   $effect(() => { void wb.prefs.values.fontSize; void view.dark; void currentLanguage(); if (mounted) untrack(() => view.render()); });
   $effect(() => { if (mounted && wb.prefs.values.remote) untrack(() => { if (view.shown && !view.shown.remote) view.showRemoteImages(); }); });
 
-  // Git line marks: compared when a file is shown, saved elsewhere, or the window comes back
-  // (staging and committing happen in other programs), and once typing pauses.
-  $effect(() => { const lines = pane.selected?.lines; void lines?.doc.path; void wb.returns; void wb.prefs.values.lineChanges; if (mounted && lines) untrack(() => wb.act(lines.refresh())); });
+  // Git line marks: compared when a file is shown, saved elsewhere, staged or committed by another
+  // program, or the window comes back, and once typing pauses.
+  $effect(() => { const lines = pane.selected?.lines; void lines?.doc.path; void wb.returns; void wb.stagings; void wb.prefs.values.lineChanges; if (mounted && lines) untrack(() => wb.act(lines.refresh())); });
   $effect(() => {
     const lines = pane.selected?.lines;
     void lines?.doc.version;

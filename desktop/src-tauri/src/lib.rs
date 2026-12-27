@@ -4,6 +4,7 @@ mod disk;
 mod encoding;
 mod error;
 mod folder;
+mod folder_watch;
 mod git;
 mod history;
 mod lifecycle;
@@ -45,6 +46,8 @@ pub fn run() {
             commands::stat_document,
             commands::watch,
             commands::unwatch,
+            commands::watch_folder,
+            commands::unwatch_folder,
             commands::write_recovery,
             commands::delete_recovery,
             commands::preserve_draft,

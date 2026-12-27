@@ -21,6 +21,8 @@ export class Folder {
   scanning = $state(false);
   /** Null outside a Git repository. */
   git = $state.raw(null);
+  /** Whether files changed, not only Git's records, since the tree was last read for it. */
+  #filesChanged = false;
   #wb;
 
   /** What is shown of the folder: everything outside a repository, in a folder that is itself ignored, or without Git. */
@@ -43,7 +45,9 @@ export class Folder {
       this.#wb.act(status);
       // Shown once Git has answered, so ignored files do not flash by.
       if (hideIgnored) await Promise.allSettled([status]);
-      this.#scanned = scanned;
+      // The same files: nothing that lists them starts over.
+      if (JSON.stringify(scanned) !== JSON.stringify(this.#scanned)) this.#scanned = scanned;
+      return { status };
     } finally {
       this.scanning = false;
     }
@@ -53,6 +57,25 @@ export class Folder {
   refreshGit = merged(async () => {
     const status = await this.#wb.invoke('git_status', { path: this.path });
     this.git = status && new GitStatus(status);
+  });
+
+  /**
+   * Another program changed something here (folder_watch.rs). Reading a large folder and asking Git
+   * can take seconds: changes meanwhile share one more look, and as long as a look took nothing is
+   * looked at again, so a program that keeps writing never keeps the disk busy.
+   */
+  changed({ files }) {
+    this.#filesChanged ||= files;
+    return this.#look();
+  }
+
+  #look = merged(async () => {
+    const start = performance.now();
+    const files = this.#filesChanged;
+    this.#filesChanged = false;
+    if (files) await (await this.#wb.refreshWorkspace())?.status; else await this.refreshGit();
+    const took = performance.now() - start;
+    await new Promise((resolve) => setTimeout(resolve, took));
   });
 
   /** Every file that can be read here, in the tree's order. */

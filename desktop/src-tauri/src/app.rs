@@ -1,6 +1,7 @@
 //! Tauri glue: startup, window creation, and forwarding window and runtime events to the
 //! coordinator. Decisions live in `lifecycle`, `services` and `session`; this file carries them out.
 
+use crate::folder_watch::FolderWatches;
 use crate::lifecycle::{Coordinator, Effect};
 use crate::recovery::RecoveryEntry;
 use crate::services::{self, DataLock, FileSink, Services};
@@ -24,6 +25,7 @@ pub struct AppState {
     pub coordinator: Arc<Mutex<Coordinator<FileSink>>>,
     pub debouncer: Arc<Debouncer>,
     pub watcher: Watcher,
+    pub folder_watches: FolderWatches,
     /// What each startup window receives from `get_window_init`, taken once.
     pub init: Mutex<InitShares>,
     pub moves: Moves,
@@ -156,6 +158,7 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         coordinator,
         debouncer,
         watcher,
+        folder_watches: FolderWatches::default(),
         init: Mutex::new(InitShares { snapshots, recovery: shares, adopt: HashMap::new() }),
         moves: Moves::default(),
         runs: Runs::default(),
@@ -243,6 +246,7 @@ pub fn run_effects(app: &AppHandle, effects: Vec<Effect>) {
             Effect::ReleaseWindow(label) => {
                 state.services.registry.release_window(&label);
                 state.watcher.remove_window(&label);
+                state.folder_watches.unwatch(&label);
                 state.moves.window_gone(&label);
             }
             Effect::Destroy(label) => {

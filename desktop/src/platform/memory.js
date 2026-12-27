@@ -67,6 +67,8 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
     /** What `fetch_page` finds, by address. */
     pages: new Map(),
     fullscreen: false,
+    /** The working folder whose changes are told. */
+    watchedFolder: null,
     /** What the updater finds: `{ version, installable }`. */
     update: { version: null, installable: false },
     justUpdated: false,
@@ -231,6 +233,8 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
     },
     watch({ path, windowLabel: label }) { watchers.set(path, label); },
     unwatch({ path }) { watchers.delete(path); },
+    watch_folder({ path }) { state.watchedFolder = path; },
+    unwatch_folder() { state.watchedFolder = null; },
     write_recovery({ record }) { records.set(record.docId, structuredClone(record)); },
     delete_recovery({ docId, version }) {
       const record = records.get(docId);
@@ -493,6 +497,8 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
       disk.delete(path);
       fileChanged(path);
     },
+    /** Another program did something in the working folder; `git` is about its index or branches. */
+    folderChanged({ files = true, git = false } = {}) { emit('folder-changed', { path: state.watchedFolder, files, git }); },
     owner(path) { return registry.get(normalize(path)) ?? null; },
     recovery(docId) { return records.get(docId) ?? null; },
     recoveryRecords() { return [...records.values()]; },

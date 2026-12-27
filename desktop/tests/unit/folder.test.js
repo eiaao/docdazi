@@ -349,3 +349,70 @@ describe('2.8 the same questions before a switch as before a quit', () => {
     expect(second.workbench.tabs).toContain(beta);
   });
 });
+
+describe('the working folder follows other programs', () => {
+  const files = { '/p/alpha/one.md': '1' };
+  const open = async () => {
+    const { platform, workbench } = await setup({ files });
+    await workbench.openFolder('/p/alpha');
+    await until(() => workbench.folder.files.length && calls(platform, 'git_status').length, 'the tree');
+    await settle();
+    return { platform, workbench };
+  };
+  const letters = (workbench) => Object.fromEntries(workbench.folder.git?.entries ?? []);
+
+  it('new files, and what Git says of them, show without anything being asked for', async () => {
+    const { platform, workbench } = await open();
+    platform.writeFile('/p/alpha/two.md', '2');
+    platform.state.gitStatus = { entries: { 'two.md': 'untracked' }, dirtyFolders: [] };
+    platform.folderChanged();
+    await until(() => workbench.folder.files.length === 2 && workbench.folder.git, 'the new file');
+    expect(letters(workbench)).toEqual({ 'two.md': 'untracked' });
+    // Staged elsewhere: only Git is asked.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const scans = calls(platform, 'scan_folder').length;
+    platform.state.gitStatus = { entries: { 'two.md': 'added' }, dirtyFolders: [] };
+    const { stagings } = workbench;
+    platform.folderChanged({ files: false, git: true });
+    await until(() => letters(workbench)['two.md'] === 'added', 'the letter');
+    expect(calls(platform, 'scan_folder')).toHaveLength(scans);
+    expect(workbench.stagings).toBe(stagings + 1);
+  });
+
+  it('while Git is slow, any number of changes make one more look and nothing waits', async () => {
+    const { platform, workbench } = await open();
+    const before = calls(platform, 'git_status').length;
+    platform.hold('git_status');
+    platform.folderChanged();
+    await until(() => calls(platform, 'git_status').length === before + 1, 'the first look');
+    for (let i = 0; i < 50; i++) { platform.writeFile(`/p/alpha/n${i}.md`, 'x'); platform.folderChanged(); await settle(2); }
+    expect(calls(platform, 'git_status')).toHaveLength(before + 1);
+    platform.resume('git_status');
+    await vi.waitFor(() => expect(workbench.folder.files).toHaveLength(51));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(calls(platform, 'git_status')).toHaveLength(before + 2);
+  });
+
+  it('the same files leave the tree as it is', async () => {
+    const { platform, workbench } = await open();
+    const { tree } = workbench.folder;
+    const scans = calls(platform, 'scan_folder').length;
+    platform.folderChanged();
+    await until(() => calls(platform, 'scan_folder').length > scans && !workbench.folder.scanning, 'the look');
+    expect(workbench.folder.tree).toBe(tree);
+  });
+
+  it('only the folder of the window is watched, and none once it is closed', async () => {
+    const { platform, workbench } = await open();
+    expect(platform.state.watchedFolder).toBe('/p/alpha');
+    const [{ args }] = calls(platform, 'watch_folder');
+    expect(args.generated).toContain('node_modules');
+    await workbench.closeFolder();
+    await settle();
+    expect(platform.state.watchedFolder).toBeNull();
+    const scans = calls(platform, 'scan_folder').length;
+    platform.emit('folder-changed', { path: '/p/alpha', files: true, git: true });
+    await settle();
+    expect(calls(platform, 'scan_folder')).toHaveLength(scans);
+  });
+});

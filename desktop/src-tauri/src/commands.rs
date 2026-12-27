@@ -137,6 +137,25 @@ pub fn unwatch(state: State<'_, AppState>, path: String, window_label: String) -
     state.watcher.unwatch(&path, &window_label)
 }
 
+/// `folder-changed` goes to the window from now on, for this folder instead of the one before (folder_watch.rs).
+#[tauri::command]
+pub async fn watch_folder(app: AppHandle, state: State<'_, AppState>, path: String, generated: Vec<String>, window_label: String) -> AppResult<()> {
+    blocking(&state.services, move |_| {
+        let (emitter, label) = (app.clone(), window_label.clone());
+        app.state::<AppState>().folder_watches.watch(&window_label, &path, generated, move |change| {
+            if let Err(err) = emitter.emit_to(label.as_str(), "folder-changed", change) {
+                eprintln!("DocDazi: folder-changed to {label}: {err}");
+            }
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn unwatch_folder(state: State<'_, AppState>, window_label: String) {
+    state.folder_watches.unwatch(&window_label);
+}
+
 // 3. Recovery
 
 #[tauri::command]

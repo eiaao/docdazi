@@ -1,7 +1,7 @@
 //! `watch` / `unwatch`: tell a window when a file it shows changes on disk. The parent folder is
 //! watched, because saving by atomic replace (ours and most editors') swaps the file itself.
 //! Events that come close together are reported once. Logs are also polled: Windows does not
-//! report what a program appends to a file it keeps open until it closes it.
+//! report what a program appends to a file it keeps open until it closes it. So are files in WSL.
 
 use crate::disk;
 use crate::error::{AppError, AppResult};
@@ -59,7 +59,7 @@ fn report(changes: &mpsc::Receiver<Subscription>, subscriptions: &Mutex<Vec<Subs
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {
                 next_poll = Instant::now() + LOG_POLL;
-                let open: Vec<_> = subscriptions.lock().expect("watch").iter().filter(|s| disk::is_log(Path::new(&s.path))).cloned().collect();
+                let open: Vec<_> = subscriptions.lock().expect("watch").iter().filter(|s| disk::is_log(Path::new(&s.path)) || pathkey::is_in_wsl(Path::new(&s.path))).cloned().collect();
                 logs.retain(|path, _| open.iter().any(|s| s.path == *path));
                 let now: HashMap<_, _> = open.iter().map(|s| (s.path.clone(), stamp(&s.path))).collect();
                 // A log seen for the first time counts too: it may have grown since it was read.

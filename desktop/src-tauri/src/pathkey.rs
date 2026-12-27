@@ -64,6 +64,12 @@ pub fn normalize(raw: &str) -> AppResult<PathBuf> {
     Ok(path)
 }
 
+/// A folder of a Linux system inside Windows (WSL). Windows takes a watch there and never tells anything.
+pub fn is_in_wsl(path: &Path) -> bool {
+    let start: String = path.to_string_lossy().chars().take(16).collect::<String>().to_lowercase();
+    start.starts_with(r"\\wsl.localhost\") || start.starts_with(r"\\wsl$\")
+}
+
 #[cfg(not(windows))]
 fn key_for(canonical_dir: &Path, leaf: &str) -> String {
     canonical_dir.join(leaf).to_string_lossy().into_owned()
