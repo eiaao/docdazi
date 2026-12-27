@@ -19,7 +19,8 @@
 <p align="center"><a href="#download">Download</a> · <a href="#highlights">Highlights</a> · <a href="#build-from-source">Build from source</a> · <a href="#macos-and-windows">macOS and Windows</a> · <a href="#shortcuts">Shortcuts</a></p>
 
 <p align="center">
-  <img src="docs/screenshots/reading-en.webp" alt="DocDazi reading a Markdown guide, with the folder tree on the left and the outline on the right" width="920">
+  <a href="https://github.com/eiaao/docdazi/releases/download/v0.1.0/docdazi-60s-en.mp4"><img src="docs/video/docdazi-en.gif" alt="Animation: after an AI edits a project, DocDazi shows which files changed and where, and opens the data beside the report to check it" width="920"></a>
+  <br><sub>Click to download the full video (60 seconds, with music, 12 MB)</sub>
 </p>
 
 A project folder is rarely just Markdown. DocDazi opens the README, the script, the CSV, the growing log and the PDF in one place, and shows each the way it reads best.
@@ -42,6 +43,10 @@ The installers are not signed by a registered developer, so the first launch may
 - **Windows**: if SmartScreen appears, click **More info**, then **Run anyway**.
 
 ## Highlights
+
+<p align="center">
+  <img src="docs/screenshots/reading-en.webp" alt="DocDazi reading a Markdown guide, with the folder tree on the left and the outline on the right" width="920">
+</p>
 
 ### Write on the left, read on the right
 
