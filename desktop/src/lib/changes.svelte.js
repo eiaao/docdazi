@@ -143,7 +143,13 @@ export class Changes {
   }
 
   async #mark(files) {
-    await this.#wb.invoke('mark_seen', { folder: this.#wb.folder.path, files });
+    try {
+      await this.#wb.invoke('mark_seen', { folder: this.#wb.folder.path, files });
+    } catch (error) {
+      // Of many, the others may have been noted.
+      this.#wb.act(this.refresh());
+      throw error;
+    }
     const seen = new Set(files.map(({ path }) => path));
     this.files = this.files.filter(({ path }) => !seen.has(path));
     this.finished = !this.files.length;

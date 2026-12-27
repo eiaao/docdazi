@@ -929,13 +929,18 @@ impl Seen {
     /// The user looked at these. Only what they saw counts: a file that went on since stays, with what is new.
     pub fn see(&self, root: &str, looked: Vec<Looked>) -> AppResult<()> {
         let mut steps: HashMap<PathBuf, (Arc<Store>, Vec<Step>)> = HashMap::new();
+        // One that cannot be read stays to be seen; the others do not wait for it.
+        let mut failed = None;
         for item in looked {
             let path = pathkey::normalize(&item.path)?;
             let _turn = self.stripe(&path);
             let now = match look(&path) {
                 Ok(now) => Some(now),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-                Err(err) => return Err(AppError::io_at(err, path.display())),
+                Err(err) => {
+                    failed.get_or_insert(AppError::io_at(err, path.display()));
+                    continue;
+                }
             };
             let seen = match (&item.hash, now) {
                 (None, None) => None,
@@ -966,7 +971,7 @@ impl Seen {
             undo.extend(before);
         }
         self.undo.lock().expect("seen undo").insert(key_of(&pathkey::normalize(root)?.to_string_lossy()), undo);
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     /// Takes the last `see` of this folder back.
@@ -1262,6 +1267,21 @@ mod tests {
         assert_eq!(place.list(), ["a.md deleted"]);
         place.write("a.md", "six\n");
         place.seen.see(&place.root(), vec![Looked { path: place.path("a.md").to_string_lossy().into_owned(), hash: None, text: None }]).unwrap();
+        assert_eq!(place.list(), ["a.md changed 1"]);
+    }
+
+    #[test]
+    fn one_that_cannot_be_read_does_not_keep_the_others_from_being_seen() {
+        let place = Place::new(&[("a.md", "a\n"), ("b.md", "b\n")]);
+        place.unlooked();
+        place.write("a.md", "A\n");
+        place.write("b.md", "B\n");
+        let looked = vec![place.looked("a.md"), place.looked("b.md")];
+        fs::remove_file(place.path("a.md")).unwrap();
+        fs::create_dir(place.path("a.md")).unwrap();
+        assert!(place.seen.see(&place.root(), looked).is_err());
+        fs::remove_dir(place.path("a.md")).unwrap();
+        place.write("a.md", "A\n");
         assert_eq!(place.list(), ["a.md changed 1"]);
     }
 
