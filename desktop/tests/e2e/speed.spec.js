@@ -187,6 +187,8 @@ test.describe('a long page', () => {
     await page.evaluate(() => window.docdazi.view.navigate(window.docdazi.workbench.tab.outline[110]));
     await expect.poll(() => headingAt(page, 'Part 110')).toBe(18);
     // So that this heading, not the end of the part before, is at the top.
+    // The jump corrects itself for a few frames; a wheel, a key or the pointer would end that.
+    for (let i = 0; i < 5; i++) await frames(page);
     await page.evaluate(() => { document.querySelector('.p-reader').scrollTop += 10; });
     const near = async (at) => expect.poll(async () => Math.abs((await headingAt(page, 'Part 110')) - at)).toBeLessThanOrEqual(3);
     await page.keyboard.press(`${mod}+3`);
