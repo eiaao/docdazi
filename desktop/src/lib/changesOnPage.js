@@ -82,6 +82,21 @@ function highlight(words, stretches) {
   return ranges.map((range) => new StaticRange(range));
 }
 
+/** The highlights' colours. While they are there the browser works them out for every element, which a long page feels: only while something is marked. */
+let colours = null;
+function colour() {
+  const marked = CSS.highlights.has('change-new') || CSS.highlights.has('change-old');
+  if (marked === !!colours) return;
+  if (marked) {
+    colours = new CSSStyleSheet();
+    colours.replaceSync('::highlight(change-new) { background-color: var(--ins); } ::highlight(change-old) { background-color: var(--del); text-decoration: line-through; }');
+    document.adoptedStyleSheets.push(colours);
+  } else {
+    document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== colours);
+    colours = null;
+  }
+}
+
 // ---------------------------------------------------------------- the earlier text
 
 /** Earlier Markdown lines as they read on a page, without anything that leads somewhere or counts for the page. */
@@ -100,6 +115,8 @@ function earlierMarkdown(lines) {
 
 function wasBox(label, content) {
   const box = element('div', 'was');
+  // Said here and not in the style sheet, where it would be asked of everything on the page.
+  if (content.lastElementChild) content.lastElementChild.style.marginBottom = 0;
   box.append(element('span', 'was-label', label), content);
   return box;
 }
@@ -170,7 +187,7 @@ export class ChangesOnPage {
     else this.#drawLines();
   }
 
-  /** Marks more ranges, and takes some away. Every pane shares the highlight styles.css names. */
+  /** Marks more ranges, and takes some away. Every pane shares the two highlights. */
   #highlight(kind, ranges, away = []) {
     if (!globalThis.CSS?.highlights) return;
     const name = `change-${kind}`;
@@ -178,6 +195,8 @@ export class ChangesOnPage {
     for (const range of away) shared.delete(range);
     for (const range of ranges) { shared.add(range); this.#marked[kind].push(range); }
     if (shared.size) CSS.highlights.set(name, shared); else CSS.highlights.delete(name);
+    // A page drawn anew loses its marks and gets them back at once.
+    if (shared.size) colour(); else setTimeout(colour);
   }
 
   #insert(node, before, parent = before.parentNode) {
@@ -353,7 +372,7 @@ export class ChangesOnPage {
       const gone = cut.map((i) => old[i]);
       const width = Math.max(1, ...gone.map((row) => row.length));
       const line = element('tr', 'row-cut');
-      const cell = Object.assign(element('td', ''), { colSpan: width });
+      const cell = Object.assign(element('td', 'cut'), { colSpan: width });
       cell.append(goneLine(key, gone.length === 1 ? t('Aquí se quitó una fila.') : t('Aquí se quitaron %d filas.', gone.length), open));
       line.append(cell);
       const lines = [line];

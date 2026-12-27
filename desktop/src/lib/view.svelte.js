@@ -435,11 +435,12 @@ export class PaneView {
   #markPage() {
     const lines = this.#shownChanges && this.shown.lines;
     const groups = lines && this.article.clientHeight ? this.#changes.groups : [];
+    if (!groups.length) { this.marksLayer.replaceChildren(); return; }
     const origin = this.marksLayer.getBoundingClientRect();
     const { left, right } = this.article.getBoundingClientRect();
     const { paddingLeft, paddingRight } = getComputedStyle(this.article);
     const [from, to] = [left + parseFloat(paddingLeft) - origin.left, right - parseFloat(paddingRight) - origin.left];
-    const measured = groups.length && this.page?.long ? new Set([...this.page.measured()].map((part) => part.element)) : null;
+    const measured = this.page?.long ? new Set([...this.page.measured()].map((part) => part.element)) : null;
     const view = this.reader.getBoundingClientRect();
     const nodes = [];
     const near = new Set();

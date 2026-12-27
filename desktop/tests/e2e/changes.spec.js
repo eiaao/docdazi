@@ -81,8 +81,11 @@ test('new words are marked, and the earlier text opens above with the old ones',
   expect(await highlighted(page, 'new')).toEqual(['四', 'y2']);
   await page.locator('.p-change-originals').click();
   await expect(text.locator('.was')).toHaveCount(0);
+  const coloured = () => page.evaluate(() => document.adoptedStyleSheets.filter((sheet) => [...sheet.cssRules].some((rule) => rule.selectorText?.includes('change-new'))).length);
+  expect(await coloured()).toBe(1);
   await page.locator('.p-git-toggle').click();
   await expect(text.locator('.gone')).toHaveCount(0);
+  await expect.poll(coloured).toBe(0);
   expect(await highlighted(page, 'new')).toEqual([]);
 });
 
