@@ -284,3 +284,10 @@ test.describe('HTML in a page drawn in parts', () => {
     await check();
   });
 });
+
+test('a link inside a notebook, which is not drawn in parts, still works', async ({ app, page }) => {
+  const cells = [{ cell_type: 'markdown', source: `[go](#the-end)\n\n${'text\n\n'.repeat(80)}## The end\n\n${'more\n\n'.repeat(40)}` }];
+  await app.open('/docs/book.ipynb', JSON.stringify({ cells, metadata: {}, nbformat: 4, nbformat_minor: 5 })).catch(() => {});
+  await page.locator('.p-doc a', { hasText: 'go' }).click();
+  await expect.poll(() => headingAt(page, 'The end')).toBe(18);
+});

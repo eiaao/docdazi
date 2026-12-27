@@ -551,7 +551,8 @@ export class PaneView {
 
   /** Follows a link inside the page. */
   goToName(id) {
-    const target = this.page?.named(id) ?? this.page?.named(id.toLowerCase());
+    const find = (name) => (this.page ? this.page.named(name) : this.article.querySelector(`[id="${CSS.escape(name)}"]`));
+    const target = find(id) ?? find(id.toLowerCase());
     if (target) this.#bringNode(target, 18);
   }
 
