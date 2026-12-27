@@ -120,7 +120,7 @@ npx playwright install chromium
 | 2.6 | 文件树显示 Git 状态（M、A、U、!、忽略变灰、文件夹圆点） | `GitStatus.swift`；`GitStatusTests.swift` |
 | 2.7 | 最近的文件夹，每个文件夹记住并恢复自己的标签 | `RecentFolders.swift`、`Session.swift`、`Workspace.swift`（`switchFolder`） |
 | 2.8 | 退出和切换文件夹共用一套保存询问 | `Workspace.swift`（`confirmDiscard(in:)`） |
-| 2.9 | Git 行级变更标记，底部栏有开关 | `GitLineChanges.swift`、`TextKitSupport.swift`；`GitLineChangesTests.swift` |
+| 2.9 | 改动标记，底部栏有开关。原来和 Git 比，现在和“上次看过”比，见“看改动” | `GitLineChanges.swift`、`TextKitSupport.swift`；`GitLineChangesTests.swift` |
 | 2.10 | 大纲常驻正文右侧，工具栏开关；源码模式不显示 | `DocDaziApp.swift`（`outlinePanelVisible`） |
 | 2.11 | 分屏时源码侧可滚过文末；点大纲后高亮准确 | `DocumentView.swift`、`TextKitSupport.swift` |
 
@@ -129,7 +129,7 @@ npx playwright install chromium
 已定的细节：
 - **打开文件的三种动作**：能显示的在应用内打开；其他文档交给系统应用；可执行程序只在文件夹中定位，**绝不启动**。按内容推断出的脚本不提供“运行”。动作由 Rust 的 `folder.rs` 判断，前端照做。
 - **文件树**：不限制深度和数量。链接和联接点只列出，不进入。
-- **Git 行标记**：对比暂存区；停止输入约 1 秒后更新；全应用最多同时 2 个 Git 进程；行尾空格、换行符和纯空行的变化不标；阅读模式按块标，编辑模式按行标；开关全局共用，默认开。
+- **改动标记**：和“上次看过”比，不再和 Git 比；停止输入约 1 秒后更新；行尾空格、换行符和纯空行的变化不标；阅读模式里正文按块标，代码、纯文本按行标，编辑模式按行标；开关全局共用，默认开。
 - **Git 命令**要固定参数，不受用户配置影响，也不触发 fsmonitor、外部 diff 等其他程序。参数照搬 `GitStatus.swift`、`GitLineChanges.swift`。Windows 上还要避免弹出控制台窗口；没装 Git 时文件树保持原样。
 - **大纲**：全局开关，默认开；窗格宽度小于 600 或专注模式时暂时隐藏，不改变开关。
 
@@ -142,16 +142,35 @@ npx playwright install chromium
 - 搜索框按文件名或相对路径筛选，回车打开第一项，Esc 返回文件树。
 - 文件树和它的 Git 状态跟着其他程序的改动更新（§2 `watch_folder`）；打开文件夹、切回应用、手动刷新和应用内保存后也各更新一次。同一时间只有一次扫描和一次 `git status`，期间的改动合并成下一次；上一次花了多久，就至少再歇多久。
 - 打开最近的文件夹：点击在当前窗口打开，Ctrl+点击或右键菜单在新窗口打开；“打开”菜单的“在新窗口打开文件夹…”和文件树里文件夹的右键菜单也可以。当前窗口不变；已在别的窗口打开时切到那个窗口。换文件夹时，有路径的文件直接保存，未命名的逐个询问，取消则不切换；随后恢复新文件夹上次的标签。原本没有文件夹时，已开的标签保留。
-- 行标记只对 Git 已跟踪的文件显示，底部栏“Git 变更”开关所有窗口共用。代码和表格在阅读模式下不标。
+- 改动标记只在工作文件夹里、有没看过的改动时显示，底部栏“改动标记”开关所有窗口共用。文件树的字母、颜色和圆点仍来自 Git，提示文字以“Git：”开头。
 - 大纲在正文右侧，工具栏开关所有窗口共用；窗格窄于 600、专注模式、源码模式时不显示。
 - 分屏时源码可滚过文末，点大纲后两侧对齐到同一标题。
 - **与之前不同**：新标签和新窗口是空白页，列出最近 5 个文件夹；欢迎页只在第一次启动时出现。退出时取消询问，停在被询问的那个标签上。星标按钮已去掉。
 
 实现要点：
-- `src/lib/merged.js`：同类任务同时只跑一个，期间的请求合并成一次补跑。文件树扫描、Git 状态和行标记共用。
+- `src/lib/merged.js`：同类任务同时只跑一个，期间的请求合并成一次补跑。文件树扫描、Git 状态、改动清单和行标记共用。
 - 换文件夹在打开链里进行（`workbench.switching`），期间不接收别的窗口移来的标签。
 - 关标签、退出、换文件夹共用 `#settle` / `#settleAll` 询问和保存。
-- `git_lines` 不保存状态，每次重新读暂存区；`GIT` 参数照搬 Swift，加上 `CREATE_NO_WINDOW`。
+- `GIT` 参数照搬 Swift，加上 `CREATE_NO_WINDOW`。
+
+## 看改动（本仓库新增）
+
+左栏的“改动”列出别的程序改过、还没看的文件；改动条逐处看（F8 / Shift+F8，跨文件），“看过了”（Ctrl+D）可撤销。
+
+**什么算改动**（`src-tauri/src/seen.rs`，不用 Git）：
+- 每个工作文件夹有一份留底，记每个文件“上次看过”的样子。第一次打开时全部算看过；应用关着时发生的改动，下次打开能看到。
+- 应用自己存的不算改动。例外：文档里还有没看的外部改动时，存进去的字和它们一起标出，直到点“看过了”。判断依据是保存时带上的 `based`（文档读入或上次保存时的指纹）是否就是“上次看过”的那一版。
+- “看过了”只推进到屏幕上那一版。点的同时文件又变了，新改动会重新出现。
+- 只有换行符、编码或修改时间变了，不算改动；只有空白变了，列出但没有可跳转的位置。
+- 内容相同、只有一个对得上的新旧文件，算改名。切换分支不清空留底，清单上方会说明。
+- `.log`、点开头的文件夹、生成目录不看。
+
+**留底**：`<数据目录>/seen/<文件夹指纹>/`，`journal` 逐行记录，文本在 `pack-N` 或单独文件里，先写文本后写记录。末尾断行会丢弃；中间损坏则整个目录改名留存并提示。`.env*`、`*.pem`、`*.key`、`id_rsa*`、名字含 credential / secret 的只存指纹。单个文件超过 1 MB、每个文件夹超过 100 MB 时不存内容，只说变了。设置里可关闭（`trackChanges`）和清空；重新打开后从当时算起。
+
+**前端**：`changes.svelte.js`（清单、逐处走、看过了）、`lineChanges.svelte.js`（一个文档的改动）、`changesOnPage.js`（画在页面上）。改过的词用 CSS 高亮，不改动页面；插入的旧内容用 `.was`、`.gone`、`.row-was`、`.cell-was`，查找、复制和运行都要避开它们（`codeOf`）。
+
+- 一处 = 连续改动的几行，清单和改动条的数字同一来源（`compare.rs`）；表格里相邻几行算一处。
+- 命令：`unseen_files(folder, names)`、`compare_seen(folder, path, hash, text)`、`mark_seen(folder, files)`、`undo_seen(folder)`、`seen_size()`、`clear_seen()`。
 
 ## 第 3 期：上游其余功能
 
@@ -314,7 +333,7 @@ macOS 任务若显示 “not acquired by Runner”，是 GitHub 当时没有空�
 ### §2 读写（`disk.rs`、`watch.rs`）
 
 - `read_document(path, known)` 返回 `{ text, lineEnding, encoding, baseline, size, tail }`；`known` 是上次读写的 `{ hash, encoding }`。写入类命令都带 `encoding`。换行统一为 `\n`；非文本返回 `not-text`；超过 5 MB 返回 `too-large`；不是普通文件返回 `not-a-file`。`.log` 超过 2 MB 时只返回末尾，`tail` 为这一段的 `{ start, end }`（字节位置，其余情况为空），不受 5 MB 限制，基准的 hash 也只算这一段。
-- `write_document(path, text, lineEnding, expected)`：
+- `write_document(path, text, lineEnding, expected, based)`（`based` 见“看改动”）：
   - `expected` 是基准时，只按内容 hash 判断冲突，不看时间和大小。
   - `"absent"` 表示目标必须不存在。
   - `null` 只用于用户明确选择覆盖。
@@ -367,7 +386,7 @@ macOS 任务若显示 “not acquired by Runner”，是 GitHub 当时没有空�
 - 正文里的本地 Markdown 链接由前端解析（`src/lib/paths.js`）。
 - `open_external`、`reveal_in_folder`、`open_with_system`、`set_title`、`focus_window`（同时通过 `show-tab` 选中标签）、`app_version`。
 - `open_window(snapshot)`、`set_floating`、`close_window`（与标题栏的 × 相同）。
-- `scan_folder(path, filter, names)`、`git_status(path)`、`git_lines(path, text, tail)`；`find_folder(path)` 返回实际路径和已打开它的窗口；`add_recent_folder`、`remove_recent_folder`、`clear_recent_folders`。
+- `scan_folder(path, filter, names)`、`git_status(path)`；`find_folder(path)` 返回实际路径和已打开它的窗口；`add_recent_folder`、`remove_recent_folder`、`clear_recent_folders`。
 - 笔记（`notes.rs`）：`search_files(files, query)`、`find_mentions(path, files, beside)` 返回 `{ path, line, text }`，`line` 从 0 开始；`first_file(paths)`、`create_note(path, text)`（不覆盖）、`duplicate_file`、`copy_file`、`save_image(docPath, extension, data)`（base64）、`add_image(docPath, image)`。
 - 版本历史（`history.rs`）：`file_versions(path)`、`version_text(path, time)`、`keep_version(path, text)`。`write_document` 和 `save_as` 自动保留被替换的文字；保留失败只写日志，不影响保存。
 - `other_windows(windowLabel)` 返回其他窗口的布局；`close_tab_in(windowLabel, tabId)` 向那个窗口发 `close-tab`。`focus_window` 可带 `line`。
@@ -400,7 +419,7 @@ macOS 任务若显示 “not acquired by Runner”，是 GitHub 当时没有空�
 - 编辑模式的大纲：脚注里的标题，以及与 `<h1>` 标签隔了空行的标题，可能与阅读模式不一致。
 
 - 标题文字恰好是 DOM 属性名时（例如 `Links`、`Images`、`Part`），净化会去掉它的 id，指向它的页内链接不跳转。第 0 期就有。
-- 阅读模式下，原始 HTML 块没有行号，里面的改动不显示 Git 标记。
+- 阅读模式下，原始 HTML 块没有行号，里面的改动不显示标记，只留一行“页面上看不到的改动”。
 - 所有标签列表里，其他窗口的标签不显示未保存标记（布局快照里没有这个状态）。
 - 从浏览器直接拖网址进来不起作用：Tauri 的拖放只接受文件，网址在它那一层就被拒绝。用 Ctrl+L 或粘贴。
 - 大写锁定打开时，在编辑器里按 Ctrl+Shift+F 会打开查找，而不是专注模式。第 0 期就有。
