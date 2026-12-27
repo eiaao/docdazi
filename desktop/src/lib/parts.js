@@ -301,10 +301,11 @@ export class Page {
     }
   }
 
-  #fill(part) {
+  /** Draws parts, cleaned in one go: many small ones take longer. */
+  #fill(...parts) {
     this.#spans = null;
-    const fresh = part.blocks.filter((block) => !block.nodes);
-    if (part.asWhole) {
+    const fresh = parts.flatMap((part) => part.blocks.filter((block) => !block.nodes));
+    if (parts[0]?.asWhole) {
       fresh[0]?.fill(drawMarkdown(fresh[0].html, this.#options).fragment);
     } else if (fresh.length) {
       const { fragment } = drawMarkdown(fresh.map((block) => `<div>${block.html}</div>`).join(''), this.#options);
@@ -312,15 +313,17 @@ export class Page {
       fresh.forEach((block, i) => block.fill(boxes[i]));
     }
     for (const block of fresh) this.blocked += block.blocked;
-    part.element.replaceChildren();
-    for (const block of part.blocks) for (const node of block.nodes) part.element.append(node);
-    part.element.classList.remove('empty');
-    part.filled = true;
-    if (part.element.querySelector('[data-tex]')) this.#typeset(part);
-    this.#drawn(part.element);
+    for (const part of parts) {
+      part.element.replaceChildren();
+      for (const block of part.blocks) for (const node of block.nodes) part.element.append(node);
+      part.element.classList.remove('empty');
+      part.filled = true;
+      if (part.element.querySelector('[data-tex]')) this.#typeset(part);
+      this.#drawn(part.element);
+    }
   }
 
-  /** Formulas are typeset with their part, or once the library is here, those on screen first. */
+  /** Formulas are typeset with their part, or once the library is here: those on screen first, all of a short page. */
   #typeset(part) {
     const loading = mathLoading();
     part.waits = !!loading;
@@ -329,7 +332,7 @@ export class Page {
     this.#loading = true;
     loading.then(() => {
       this.#loading = false;
-      for (const near of this.#near()) if (near.waits) this.#typeset(near);
+      for (const part of this.long ? this.#near() : this.parts) if (part.waits) this.#typeset(part);
       this.resume();
     });
   }
@@ -360,7 +363,7 @@ export class Page {
     let drew = false;
     if (this.#reader.clientHeight) {
       // What is drawn may be shorter than was guessed, and bring up more.
-      for (let empty; (empty = this.#near().filter((part) => !part.filled)).length;) { empty.forEach((part) => this.#fill(part)); drew = true; }
+      for (let empty; (empty = this.#near().filter((part) => !part.filled)).length;) { this.#fill(...empty); drew = true; }
     }
     this.resume();
     if (drew) this.#learned();
@@ -369,7 +372,7 @@ export class Page {
 
   /** Draws all that is left: something needs the whole text. */
   finish() {
-    for (const part of this.parts) if (!part.filled) this.#fill(part);
+    this.#fill(...this.parts.filter((part) => !part.filled));
     this.#unread = [];
     this.#learned();
   }
