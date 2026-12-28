@@ -21,7 +21,17 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Held for the life of the process: `<appData>/lock`, exclusive.
-pub struct DataLock(#[allow(dead_code)] File);
+pub struct DataLock(File);
+
+impl Drop for DataLock {
+    /// Closing it alone would leave it held for a moment when a program is being started just then: until that
+    /// runs, it has every open file of this one.
+    fn drop(&mut self) {
+        if let Err(err) = self.0.unlock() {
+            eprintln!("DocDazi: lock: {err}");
+        }
+    }
+}
 
 pub fn lock_data_dir(dir: &Path) -> AppResult<DataLock> {
     fs::create_dir_all(dir).map_err(|e| AppError::io_at(e, dir.display()))?;
@@ -416,6 +426,24 @@ mod tests {
     /// What was kept of `path` before files with keys were left out.
     fn kept_before(services: &Services, path: &str) {
         services.history.keep(&pathkey::resolve(path).unwrap().key, "PASSWORD=hunter1\n", SystemTime::now()).unwrap();
+    }
+
+    /// A program that is being started has every open file of this one until it runs.
+    #[cfg(unix)]
+    #[test]
+    fn the_data_is_free_as_soon_as_it_is_let_go() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let done = AtomicBool::new(false);
+        let held = std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| while !done.load(Ordering::Relaxed) { std::process::Command::new("true").status().unwrap(); });
+            }
+            let held = (0..5000).filter(|_| lock_data_dir(dir.path()).is_err()).count();
+            done.store(true, Ordering::Relaxed);
+            held
+        });
+        assert_eq!(held, 0);
     }
 
     #[test]

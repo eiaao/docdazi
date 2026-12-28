@@ -330,7 +330,9 @@ mod tests {
         assert_eq!((value["permissions"]["allow"].as_array().unwrap().len(), &value["permissions"]["deny"][0]), (5, &json!("Read(.env)")));
         assert!(!written.contains("connect"));
         let script = fs::read_to_string(home.path().join(".local/bin/docdazi")).unwrap();
-        assert!(script.contains("\nexe='/mnt/") && !script.contains('\r'), "{}", &script[..400]);
+        let own = caller.shown(&std::env::current_exe().unwrap().to_string_lossy());
+        assert!(own.starts_with("/mnt/") || !cfg!(windows), "{own}");
+        assert!(script.contains(&format!("\nexe='{own}'")) && !script.contains('\r'), "{}", &script[..400]);
 
         assert!(run(&caller, Lang::En, true, true).unwrap().contains("already"));
         assert_eq!(fs::read_to_string(&settings).unwrap(), written);

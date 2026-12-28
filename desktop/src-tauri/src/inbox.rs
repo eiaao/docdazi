@@ -182,7 +182,9 @@ impl Session {
 
     /// A path as this AI writes it: from its own folder when it is in there.
     fn path(&self, file: &str) -> String {
-        let from = format!("{}{}", self.cwd.trim_end_matches(['\\', '/']), std::path::MAIN_SEPARATOR);
+        // One in WSL has its folder the Windows way.
+        let separator = if self.wsl.is_some() { '\\' } else { std::path::MAIN_SEPARATOR };
+        let from = format!("{}{separator}", self.cwd.trim_end_matches(['\\', '/']));
         if let Some(rest) = file.get(..from.len()).filter(|start| store::same_folder(start, &from)).map(|_| &file[from.len()..]) {
             return if self.wsl.is_some() { rest.replace('\\', "/") } else { rest.to_string() };
         }
@@ -1289,6 +1291,13 @@ mod tests {
         let wsl = Some(Wsl { distro: "Ubuntu".into(), mount: "/mnt/".into() });
         let one = Session { cwd: r"D:\w".into(), wsl, ..session(Path::new("x"), "one") };
         assert_eq!((one.path(r"D:\w\a\b.md").as_str(), one.path(r"D:\other\b.md").as_str(), one.path(r"D:\w2\b.md").as_str()), ("a/b.md", "/mnt/d/other/b.md", "/mnt/d/w2/b.md"));
+        #[cfg(windows)]
         assert_eq!(one.name(), "Claude Code · w");
+        #[cfg(unix)]
+        {
+            let one = Session { cwd: "/w x".into(), wsl: None, ..one };
+            assert_eq!((one.path("/w x/a/b.md").as_str(), one.path("/w x2/b.md").as_str()), ("a/b.md", "/w x2/b.md"));
+            assert_eq!(one.name(), "Claude Code · w x");
+        }
     }
 }
