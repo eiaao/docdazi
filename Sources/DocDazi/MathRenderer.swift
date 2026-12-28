@@ -21,8 +21,7 @@ final class MathRenderer: NSObject, WKNavigationDelegate {
     private var queue: [Job] = []
     private var pending = Set<String>()
     private var working = false
-    private var results: [String: MathImage?] = [:]
-    private var order: [String] = []
+    private let results = PictureCache<MathImage?>(limit: 400)
     private var updateScheduled = false
     /// Set when MathJax misbehaved once; formulas then stay as text until the app restarts.
     private var disabled = false
@@ -46,9 +45,10 @@ final class MathRenderer: NSObject, WKNavigationDelegate {
     /// or `.some(nil)` when MathJax could not read it.
     func result(for tex: String, display: Bool, dark: Bool, size: CGFloat) -> MathImage?? {
         let key = "\(display ? "D" : "I")\(dark ? "d" : "l")\(Int(size))|\(tex)"
-        if let result = results[key] { return .some(result) }
+        if let result = results[key] { return result }
         guard Self.isAvailable, !disabled else { return .some(nil) }
         if !pending.contains(key) {
+            if pending.isEmpty { results.trim() }
             pending.insert(key)
             queue.append(Job(key: key, tex: tex, display: display, dark: dark, size: size))
             start()
@@ -158,7 +158,7 @@ final class MathRenderer: NSObject, WKNavigationDelegate {
         working = false
         for job in queue { store(nil, for: job.key) }
         queue.removeAll()
-        for key in pending { results[key] = .some(nil) }
+        for key in pending { results.keepFailure(nil, for: key) }
         pending.removeAll()
         onUpdate?()
     }
@@ -175,10 +175,12 @@ final class MathRenderer: NSObject, WKNavigationDelegate {
     }
 
     private func store(_ result: MathImage?, for key: String) {
-        results[key] = .some(result)
+        if let result {
+            results.keep(result.image, for: key) { MathImage(image: $0, descent: result.descent) }
+        } else {
+            results.keepFailure(nil, for: key)
+        }
         pending.remove(key)
-        order.append(key)
-        if order.count > 400 { results[order.removeFirst()] = nil }
     }
 }
 
@@ -188,7 +190,7 @@ enum MathSyntax {
     struct Span { let range: Range<String.Index>; let tex: String }
 
     static func inlineSpans(in text: String) -> [Span] {
-        guard text.contains("$") else { return [] }
+        guard text.utf8.contains(UInt8(ascii: "$")) else { return [] }
         var spans: [Span] = []
         var index = text.startIndex
         while let open = text[index...].firstIndex(of: "$") {
@@ -220,7 +222,7 @@ enum MathSyntax {
     /// The TeX of a paragraph that is a single `$$…$$` block, if it is one.
     static func displayBlock(_ text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count > 4, trimmed.hasPrefix("$$"), trimmed.hasSuffix("$$") else { return nil }
+        guard trimmed.hasPrefix("$$"), trimmed.hasSuffix("$$"), trimmed.count > 4 else { return nil }
         let inner = trimmed.dropFirst(2).dropLast(2)
         guard !inner.contains("$$") else { return nil }
         return inner.trimmingCharacters(in: .whitespacesAndNewlines)

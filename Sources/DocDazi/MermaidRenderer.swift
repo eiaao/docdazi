@@ -18,8 +18,7 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
     private var queue: [(key: String, code: String, dark: Bool)] = []
     private var pending = Set<String>()
     private var working = false
-    private var results: [String: MermaidResult] = [:]
-    private var order: [String] = []
+    private let results = PictureCache<MermaidResult>(limit: 60)
 
     nonisolated static func key(_ code: String, dark: Bool) -> String { (dark ? "d:" : "l:") + code }
 
@@ -42,6 +41,7 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
         if let result = results[key] { return result }
         guard Self.isAvailable else { return .failure("Mermaid is not available in this build.") }
         if !pending.contains(key) {
+            if pending.isEmpty { results.trim() }
             pending.insert(key)
             queue.append((key, code, dark))
             start()
@@ -126,10 +126,8 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
     }
 
     private func store(_ result: MermaidResult, for key: String) {
-        results[key] = result
+        if case .image(let picture) = result { results.keep(picture, for: key) { .image($0) } } else { results.keepFailure(result, for: key) }
         pending.remove(key)
-        order.append(key)
-        if order.count > 60 { results[order.removeFirst()] = nil }
     }
 
     private func fail(all message: String) {
