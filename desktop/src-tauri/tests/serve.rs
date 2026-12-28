@@ -250,6 +250,18 @@ fn an_idle_ai_is_woken_and_answers() {
     let mut app = room.app();
     app.until("answered while it was closed", |book| book["notes"][1]["state"] == "replied");
 
+    // What the user does with an answer.
+    app.get("solve_note", json!({ "note": 1, "solved": true }));
+    app.get("solve_note", json!({ "note": 1, "solved": false }));
+    app.get("ask_again", json!({ "note": 2, "words": "in dollars" }));
+    app.get("edit_note", json!({ "note": 2, "words": "in pounds" }));
+    let book = app.overview();
+    assert_eq!((&book["notes"][0]["state"], &book["notes"][1]["state"], &book["notes"][1]["round"]), (&json!("replied"), &json!("draft"), &json!(2)));
+    assert_eq!(book["notes"][1]["messages"].as_array().unwrap().last().unwrap()["text"], "in pounds");
+    let note = app.get("remove_note", json!({ "note": 2 }));
+    app.get("restore_note", json!({ "note": note }));
+    assert_eq!(app.overview()["notes"], book["notes"]);
+
     // Done with its work it waits again; after /clear another one waits in its place.
     let first = room.hook("one", "");
     app.until("it waits again", |book| presence(book) == "waiting");
