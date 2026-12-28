@@ -7,12 +7,14 @@
 //! It says by itself `{"event":"notes-changed"}`, and `{"event":"open","name":"…","path":"…","folder":"…"}` when an AI
 //! wants a file shown in the window of that folder, which the app answers with `opened`.
 //!
-//! What notes something is done in the order it was asked for. The rest may take long and runs beside that.
+//! What notes something is done in the order it was asked for. The rest may take long and runs beside that; a list
+//! of files is there for every request after it.
 
 use crate::cli;
 use crate::connect;
 use crate::ear;
 use crate::error::{AppError, AppResult};
+use crate::filter::{FileFilter, Lists};
 use crate::folder::Names;
 use crate::inbox::{Event, Inbox, Lang, Note};
 use crate::pathkey;
@@ -75,6 +77,12 @@ enum Command {
     NotesAsText { ids: Vec<u32>, lang: Lang },
     NotesCopied { ids: Vec<u32> },
     HowToConnect,
+    /// The files the app would show without a filter, in its order, for the requests below (filter.rs).
+    ListFiles { list: String, version: u64, files: Vec<String> },
+    ForgetFiles { list: String },
+    FilterFiles { list: String, version: u64, filter: FileFilter },
+    FindFiles { list: String, version: u64, filter: FileFilter, query: String, regex: bool },
+    CountFiles { list: String, version: u64, filters: Vec<FileFilter> },
 }
 
 struct Served {
@@ -82,6 +90,7 @@ struct Served {
     seen: Seen,
     inbox: Inbox,
     folders: Mutex<Vec<String>>,
+    lists: Lists,
 }
 
 impl Served {
@@ -142,7 +151,13 @@ impl Command {
         !matches!(
             self,
             Command::UnseenFiles { .. } | Command::CompareSeen { .. } | Command::SeenSize | Command::Hash { .. } | Command::NotesOverview { .. } | Command::LocateNotes { .. } | Command::NotesAsText { .. } | Command::HowToConnect
+                | Command::FilterFiles { .. } | Command::FindFiles { .. } | Command::CountFiles { .. }
         )
+    }
+
+    /// Done before the next request is read: that may already ask about the list.
+    fn lists(&self) -> bool {
+        matches!(self, Command::ListFiles { .. } | Command::ForgetFiles { .. })
     }
 
     fn run(self, served: &Served) -> AppResult<Value> {
@@ -156,7 +171,7 @@ impl Command {
             of(found)
         }
         let read = |bytes: String| STANDARD.decode(bytes).map_err(|e| AppError::invalid(e.to_string()));
-        let Served { seen, inbox, .. } = served;
+        let Served { seen, inbox, lists, .. } = served;
         match self {
             Command::UnseenFiles { folder, names } => {
                 let found = seen.unlooked(&folder, &names)?;
@@ -198,6 +213,11 @@ impl Command {
             Command::NotesAsText { ids, lang } => of(inbox.clipboard(&ids, lang)?),
             Command::NotesCopied { ids } => changed(inbox.copied(&ids)),
             Command::HowToConnect => of(json!({ "command": format!("{} connect", connect::command(&cli::Caller::default())?), "stays": connect::stays()? })),
+            Command::ListFiles { list, version, files } => of(lists.set(list, version, files)),
+            Command::ForgetFiles { list } => of(lists.forget(&list)),
+            Command::FilterFiles { list, version, filter } => of(lists.get(&list, version)?.filter(&filter)),
+            Command::FindFiles { list, version, filter, query, regex } => of(lists.get(&list, version)?.find(&filter, &query, regex)),
+            Command::CountFiles { list, version, filters } => of(lists.get(&list, version)?.count(&filters)),
         }
     }
 }
@@ -240,7 +260,7 @@ fn serve(data: &Path, on: bool) -> AppResult<()> {
     let _lock = lock_data_dir(data)?;
     // Until the app says which are open, those it had last: it decides itself what it can show.
     let last: SessionData = store::load_json(&data.join("session.json"))?;
-    let served = Arc::new(Served { data: data.into(), seen: Seen::open(data, on), inbox: Inbox::open(data)?, folders: Mutex::new(cli::folders(&last)) });
+    let served = Arc::new(Served { data: data.into(), seen: Seen::open(data, on), inbox: Inbox::open(data)?, folders: Mutex::new(cli::folders(&last)), lists: Lists::default() });
     served.keep_switch(on)?;
     let app = app()?;
     served.inbox.know(|desk| desk.exe = app)?;
@@ -256,7 +276,9 @@ fn serve(data: &Path, on: bool) -> AppResult<()> {
     };
     for line in io::stdin().lock().lines() {
         let request: Request = serde_json::from_str(&line?).map_err(|e| AppError::invalid(e.to_string()))?;
-        if request.command.notes() {
+        if request.command.lists() {
+            answer(request.id, request.command.run(&served));
+        } else if request.command.notes() {
             notes.send(request).expect("the other end lives as long");
         } else {
             let served = served.clone();

@@ -775,6 +775,7 @@ dependencies = [
  "encoding_rs",
  "notify",
  "percent-encoding",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

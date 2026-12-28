@@ -5,6 +5,7 @@ use crate::app::{self, Adoption, AppState};
 use crate::disk::{self, Baseline, Expected, Format, Known, LineEnding, ReadResult};
 use crate::encoding::Encoding;
 use crate::error::{AppError, AppResult};
+use crate::filter::{Counts, FileFilter, Filtered, Found as FoundFiles};
 use crate::folder::{self, Filter, Names, Node};
 use crate::git;
 use crate::inbox::{Inbox, Lang, Note, Overview};
@@ -489,6 +490,37 @@ pub fn resolve_asset(app: AppHandle, doc_path: String, src: String) -> AppResult
 #[tauri::command]
 pub async fn scan_folder(state: State<'_, AppState>, path: String, filter: Filter, names: Names) -> AppResult<Vec<Node>> {
     blocking(&state.services, move |_| folder::scan(Path::new(&path), filter, &names)).await
+}
+
+/// The files the window would show without a filter, in the tree's order, for the three commands below
+/// (filter.rs). Once this has answered, they can be asked about it.
+#[tauri::command]
+pub async fn list_files(state: State<'_, AppState>, list: String, version: u64, files: Vec<String>) -> AppResult<()> {
+    let lists = state.lists.clone();
+    blocking(&state.services, move |_| Ok(lists.set(list, version, files))).await
+}
+
+#[tauri::command]
+pub fn forget_files(state: State<'_, AppState>, list: String) {
+    state.lists.forget(&list);
+}
+
+#[tauri::command]
+pub async fn filter_files(state: State<'_, AppState>, list: String, version: u64, filter: FileFilter) -> AppResult<Filtered> {
+    let list = state.lists.get(&list, version)?;
+    blocking(&state.services, move |_| Ok(list.filter(&filter))).await
+}
+
+#[tauri::command]
+pub async fn find_files(state: State<'_, AppState>, list: String, version: u64, filter: FileFilter, query: String, regex: bool) -> AppResult<FoundFiles> {
+    let list = state.lists.get(&list, version)?;
+    blocking(&state.services, move |_| Ok(list.find(&filter, &query, regex))).await
+}
+
+#[tauri::command]
+pub async fn count_files(state: State<'_, AppState>, list: String, version: u64, filters: Vec<FileFilter>) -> AppResult<Counts> {
+    let list = state.lists.get(&list, version)?;
+    blocking(&state.services, move |_| Ok(list.count(&filters))).await
 }
 
 #[tauri::command]

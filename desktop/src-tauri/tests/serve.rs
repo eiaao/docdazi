@@ -46,6 +46,10 @@ impl Served {
 
     fn ask(&mut self, request: Value) -> Value {
         self.write(request);
+        self.answer()
+    }
+
+    fn answer(&mut self) -> Value {
         loop {
             let line = self.read();
             if line["event"].is_null() {
@@ -344,4 +348,35 @@ fn an_ai_reaches_only_the_folder_that_is_open() {
     off.get("track_changes", json!({ "on": false }));
     drop(off);
     assert!(room.runs(&["changes"]).unwrap_err().contains("switched off"));
+}
+
+/// The macOS app asks without waiting for the answer about the list.
+#[test]
+fn the_files_an_app_lists_are_filtered_found_and_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = Served::start(&dir.path().join("data"));
+    app.read();
+    let all = json!({ "types": [], "extensions": [], "rule": "", "regex": false, "hidden": [] });
+    let with = |key: &str, value: Value| { let mut filter = all.clone(); filter[key] = value; filter };
+    let files: Vec<String> = (0..20_000).map(|i| format!("src/{i}.rs")).chain(["docs/计划 plan.md".into(), "plan.csv".into()]).collect();
+    app.write(json!({ "id": 7, "command": "list_files", "list": "w", "version": 3, "files": files }));
+    app.write(json!({ "id": 8, "command": "filter_files", "list": "w", "version": 3, "filter": with("types", json!(["documents", "tables"])) }));
+    assert_eq!([app.answer(), app.answer()], [json!({ "id": 7, "result": null }), json!({ "id": 8, "result": { "files": [20_000, 20_001] } })]);
+
+    let mut find = |filter: &Value, query: &str, regex: bool| app.get("find_files", json!({ "list": "w", "version": 3, "filter": filter, "query": query, "regex": regex }));
+    assert_eq!(find(&all, "plan", false), json!({ "hits": [[20_000, [3, 4], []], [20_001, [0, 4], []]] }));
+    assert_eq!(find(&with("rule", "!*.csv".into()), "^docs/计划", true), json!({ "hits": [[20_000, [0, 2], [0, 4]]] }));
+    assert_eq!(find(&all, "^docs/(", true), json!({ "wrong": "query" }));
+    let unfinished = json!({ "types": [], "extensions": [], "rule": "(", "regex": true, "hidden": [] });
+    assert_eq!(find(&unfinished, "plan", false), json!({ "wrong": "rule" }));
+    assert_eq!(app.get("filter_files", json!({ "list": "w", "version": 3, "filter": unfinished })), json!({ "wrong": "rule" }));
+    assert_eq!(app.get("count_files", json!({ "list": "w", "version": 3, "filters": [all, unfinished] })), json!({
+        "types": [["documents", 1], ["tables", 1], ["code", 20_000], ["pictures", 0], ["pdf", 0], ["media", 0]],
+        "extensions": [["rs", 20_000], ["csv", 1], ["md", 1]],
+        "filters": [20_002, null],
+    }));
+
+    app.get("forget_files", json!({ "list": "w" }));
+    let gone = app.ask(json!({ "id": 9, "command": "filter_files", "list": "w", "version": 3, "filter": all }));
+    assert_eq!(gone["error"]["code"], "unknown-list");
 }

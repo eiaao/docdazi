@@ -43,6 +43,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 notify = { version = "8", optional = true }
 percent-encoding = { version = "2", optional = true }
 unicode-normalization = "0.1"
+# Expressions the user writes: it cannot hang on one.
+regex = "1"
 base64 = "0.22"
 encoding_rs = "0.8"
 chardetng = "1"

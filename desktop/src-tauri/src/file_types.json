@@ -1,0 +1,35 @@
+{
+  "documents": {
+    "extensions": ["md", "markdown", "mdown", "mkd", "txt", "text", "log", "doc", "docx", "docm", "dotx", "rtf", "rtfd", "odt", "pages", "ppt", "pptx", "pptm", "odp", "key", "epub"],
+    "names": ["readme", "license", "licence", "copying", "notice", "authors", "contributors", "changelog", "todo"],
+    "prefixes": []
+  },
+  "tables": {
+    "extensions": ["csv", "tsv", "xls", "xlsx", "xlsm", "xltx", "ods", "numbers"],
+    "names": [],
+    "prefixes": []
+  },
+  "code": {
+    "extensions": [
+      "ipynb", "sql", "psql", "sh", "bash", "zsh", "fish", "command", "json", "jsonc", "geojson", "yaml", "yml", "toml", "ini", "conf", "cfg", "env", "properties",
+      "xml", "plist", "py", "rb", "pl", "r", "js", "mjs", "cjs", "jsx", "ts", "tsx", "svelte", "swift", "go", "rs", "java", "kt", "kts", "c", "h", "cpp", "cc", "hpp", "m", "cs",
+      "php", "dart", "scala", "lua", "ex", "exs", "css", "scss", "less", "html", "htm", "vue", "graphql", "gql", "diff", "patch", "ps1", "psm1", "bat", "cmd", "nix", "zig", "jl"
+    ],
+    "names": [
+      "dockerfile", "containerfile", "makefile", "gnumakefile", "gemfile", "rakefile", "podfile", "brewfile", "procfile",
+      ".gitignore", ".gitattributes", ".editorconfig", ".zshrc", ".bashrc", ".bash_profile", ".profile"
+    ],
+    "prefixes": [".env", "dockerfile"]
+  },
+  "pictures": {
+    "extensions": ["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "icns", "tif", "tiff", "heic", "heif", "svg", "psd"],
+    "names": [],
+    "prefixes": []
+  },
+  "pdf": { "extensions": ["pdf"], "names": [], "prefixes": [] },
+  "media": {
+    "extensions": ["mp3", "m4a", "aac", "wav", "flac", "ogg", "oga", "opus", "wma", "caf", "aiff", "aif", "mp4", "m4v", "mov", "webm", "avi", "mkv", "wmv"],
+    "names": [],
+    "prefixes": []
+  }
+}

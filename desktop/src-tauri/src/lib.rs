@@ -13,6 +13,8 @@ mod disk;
 mod ear;
 mod encoding;
 mod error;
+#[cfg(any(feature = "app", target_os = "macos"))]
+mod filter;
 mod folder;
 #[cfg(feature = "app")]
 mod folder_watch;
@@ -109,6 +111,11 @@ pub fn run() {
             commands::app_version,
             commands::resolve_asset,
             commands::scan_folder,
+            commands::list_files,
+            commands::forget_files,
+            commands::filter_files,
+            commands::find_files,
+            commands::count_files,
             commands::git_status,
             commands::unseen_files,
             commands::compare_seen,
