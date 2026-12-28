@@ -93,13 +93,16 @@ final class FilterMenuTests: XCTestCase {
         let files = bench.files, work = folder.work
         filters.save(FileFilter(types: [.pdf]), as: "mine", replacing: nil, in: work)
         files.isMenuOpen = true
-        files.draft = .init(filter: FileFilter(types: [.code]))
         try await show(FilterMenu(files: files, bench: bench, folder: work, store: bench.focusedStore), NSSize(width: 300, height: 580))
-        files.draft?.name = " mine "
+        files.draft = .init(filter: FileFilter(types: [.code]))
         try await waitUntil({ files.draftFits == .files(1) })
+        try await press("mine")
+        XCTAssertEqual(files.draft?.name, "mine")
         try await press("↩")
         XCTAssertNotNil(files.draft)
         XCTAssertEqual(filters.saved.map(\.filter.types), [[.pdf]])
+        try await press("2↩")
+        XCTAssertEqual(filters.saved.map(\.name), ["mine", "mine2"])
     }
 
     func testTypingInTheBoxAndReturnOpensTheFirst() async throws {
