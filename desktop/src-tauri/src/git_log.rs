@@ -16,11 +16,11 @@ use crate::error::{AppError, AppResult};
 use crate::git;
 use crate::pathkey;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 /// The largest text shown with its changes, as for what other programs changed (seen.rs).
@@ -89,9 +89,22 @@ impl Running {
     }
 
     /// Runs a command, whose output `read` takes. When that is satisfied early the program is ended.
-    fn read<T>(&self, command: &mut Command, input: Vec<u8>, read: impl FnOnce(&mut BufReader<std::process::ChildStdout>) -> io::Result<(T, bool)>) -> AppResult<T> {
-        command.stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let (child, mut output, mut errors) = {
+    fn read<T>(&self, command: &mut Command, input: Vec<u8>, read: impl FnOnce(&mut BufReader<ChildStdout>) -> io::Result<(T, bool)>) -> AppResult<T> {
+        self.talk(command, |mut stdin, output| {
+            if !input.is_empty() {
+                // Beside the reading. One that ended already says why itself.
+                std::thread::spawn(move || stdin.write_all(&input));
+            } else {
+                drop(stdin);
+            }
+            read(output)
+        })
+    }
+
+    /// Runs a command that `talk` asks and hears.
+    fn talk<T>(&self, command: &mut Command, talk: impl FnOnce(ChildStdin, &mut BufReader<ChildStdout>) -> io::Result<(T, bool)>) -> AppResult<T> {
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let (child, input, mut output, mut errors) = {
             // Held while it starts: one that takes the turn meanwhile finds it.
             let mut children = self.children.lock().expect("git programs");
             let Some(children) = children.as_mut() else { return Err(stale()) };
@@ -99,21 +112,17 @@ impl Running {
                 io::ErrorKind::NotFound => AppError::new("no-git", "git was not found"),
                 _ => AppError::io_at(e, "git"),
             })?;
-            let (output, errors) = (BufReader::new(child.stdout.take().expect("piped")), child.stderr.take().expect("piped"));
-            if let Some(mut stdin) = child.stdin.take() {
-                // Beside the reading as well. One that ended already says why itself.
-                std::thread::spawn(move || stdin.write_all(&input));
-            }
+            let (input, output, errors) = (child.stdin.take().expect("piped"), BufReader::new(child.stdout.take().expect("piped")), child.stderr.take().expect("piped"));
             let child = Arc::new(Mutex::new(child));
             children.push(child.clone());
-            (child, output, errors)
+            (child, input, output, errors)
         };
         // Read beside the output, so that neither waits for the other.
         let errors = std::thread::spawn(move || {
             let mut said = Vec::new();
             errors.read_to_end(&mut said).map(|_| said)
         });
-        let found = read(&mut output);
+        let found = talk(input, &mut output);
         let enough = !matches!(found, Ok((_, false)));
         drop(output);
         let status = {
@@ -245,19 +254,19 @@ fn lossy(bytes: &[u8]) -> String {
 /// `None` outside a repository.
 pub fn repository(turns: &Turns, turn: &Turn, folder: &Path) -> AppResult<Option<Repository>> {
     let git = turns.take(turn)?;
-    let (place, refs) = std::thread::scope(|threads| {
+    let (whole, refs) = std::thread::scope(|threads| {
+        let whole = threads.spawn(|| is_whole(&git, folder));
         // In English, to tell the one failure that is none.
-        let place = threads.spawn(|| git.output(command(folder).env("LC_ALL", "C").args(["rev-parse", "--show-prefix"])));
-        let refs = git.output(command(folder).args(["for-each-ref", "--format=%(HEAD)%00%(refname)%00%(objectname)%00%(symref)%00%(committerdate:unix)", "refs/heads/", "refs/remotes/"]));
-        (place.join().expect("a panic ends the program"), refs)
+        let refs = git.output(command(folder).env("LC_ALL", "C").args(["for-each-ref", "--format=%(HEAD)%00%(refname)%00%(objectname)%00%(symref)%00%(committerdate:unix)", "refs/heads/", "refs/remotes/"]));
+        (whole.join().expect("a panic ends the program"), refs)
     });
-    let prefix = match place {
+    let refs = match refs {
         Err(err) if err.code == "git" && err.message.contains("not a git repository") => return Ok(None),
-        place => lossy(&place?),
+        refs => lossy(&refs?),
     };
     let (mut branch, mut head) = (None, None);
     let mut branches = Vec::new();
-    for line in lossy(&refs?).lines() {
+    for line in refs.lines() {
         let mut fields = line.split('\0');
         let mut field = || fields.next().unwrap_or_default();
         let (current, name, id, link, time) = (field() == "*", field(), Id::read(field()), field(), field().parse());
@@ -278,10 +287,13 @@ pub fn repository(turns: &Turns, turn: &Turn, folder: &Path) -> AppResult<Option
             Err(err) if err.code == "git" => Ok(None),
             Err(err) => Err(err),
         };
-        head = ask(&["rev-parse", "--quiet", "--verify", "HEAD^{commit}"])?.and_then(|id| Id::read(&id));
-        branch = ask(&["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+        let (id, name) = std::thread::scope(|threads| {
+            let id = threads.spawn(|| ask(&["rev-parse", "--quiet", "--verify", "HEAD^{commit}"]));
+            (id.join().expect("a panic ends the program"), ask(&["symbolic-ref", "--quiet", "--short", "HEAD"]))
+        });
+        (head, branch) = (id?.and_then(|id| Id::read(&id)), name?);
     }
-    Ok(Some(Repository { branch, head, branches, whole: prefix.trim().is_empty() }))
+    Ok(Some(Repository { branch, head, branches, whole: whole? }))
 }
 
 // ---------------------------------------------------------------- commits
@@ -369,6 +381,11 @@ fn commits(output: &mut impl BufRead, mut take: impl FnMut(Commit, Vec<Entry>) -
 
 /// Whether a commit without parents had some that this repository does not have.
 fn is_cut(git: &Running, folder: &Path, id: &Id) -> AppResult<bool> {
+    // Mostly it need not be asked: here is the repository, and nothing in it says that it has only a part.
+    let own = folder.join(".git");
+    if own.join("HEAD").exists() && !own.join("shallow").exists() && !own.join("info/grafts").exists() {
+        return Ok(false);
+    }
     let commit = git.output(command(folder).args(["cat-file", "commit", &id.0]))?;
     Ok(commit.split(|&b| b == b'\n').take_while(|line| !line.is_empty()).any(|line| line.starts_with(b"parent ")))
 }
@@ -583,6 +600,14 @@ pub struct Entry {
     touched: bool,
 }
 
+fn kind(old_mode: &str, new_mode: &str) -> Kind {
+    match (old_mode, new_mode) {
+        ("160000", _) | (_, "160000") => Kind::Submodule,
+        (_, "120000") | ("120000", "000000") => Kind::Link,
+        _ => Kind::File,
+    }
+}
+
 /// `:100644 100644 <id> <id> M`, with the paths that follow it.
 fn entry(head: &str, mut path: impl FnMut() -> io::Result<Vec<u8>>) -> io::Result<Option<Entry>> {
     let fields: Vec<&str> = head.trim_start_matches(':').split(' ').collect();
@@ -596,11 +621,7 @@ fn entry(head: &str, mut path: impl FnMut() -> io::Result<Vec<u8>>) -> io::Resul
         b'U' => return Ok(None),
         _ => (State::Modified, first, None),
     };
-    let kind = match (old_mode, new_mode) {
-        ("160000", _) | (_, "160000") => Kind::Submodule,
-        (_, "120000") | ("120000", "000000") => Kind::Link,
-        _ => Kind::File,
-    };
+    let kind = kind(old_mode, new_mode);
     let (old, new) = (Id::read_some(old), Id::read_some(new));
     let touched = state == State::Modified && kind != Kind::Submodule && new.is_none() && old_mode == new_mode;
     Ok(Some(Entry { path, from, state, kind, old, new, touched }))
@@ -618,19 +639,19 @@ fn entries(git: &Running, command: &mut Command) -> AppResult<Vec<Entry>> {
 
 /// Against the first parent, or against nothing.
 fn files_of(git: &Running, folder: &Path, id: &Id) -> AppResult<Vec<Entry>> {
-    Ok(files_and_parents(git, folder, id)?.0)
+    Ok(commit_and_files(git, folder, &id.0)?.1)
 }
 
-fn files_and_parents(git: &Running, folder: &Path, id: &Id) -> AppResult<(Vec<Entry>, bool)> {
+fn commit_and_files(git: &Running, folder: &Path, name: &str) -> AppResult<(Commit, Vec<Entry>)> {
     let mut log = log(folder);
-    log.args(["--no-walk", "--diff-merges=first-parent"]).args(RAW).arg(&id.0);
+    log.args(["--no-walk", "--diff-merges=first-parent"]).args(RAW).arg(name);
     git.read(&mut log, Vec::new(), |output| {
-        let mut found = (Vec::new(), false);
+        let mut found = None;
         commits(output, |commit, files| {
-            found = (files, !commit.parents.is_empty());
+            found = Some((commit, files));
             true
         })?;
-        Ok((found, false))
+        Ok((found.ok_or(io::ErrorKind::UnexpectedEof)?, false))
     })
 }
 
@@ -639,16 +660,144 @@ pub struct Changed {
     pub files: Vec<Entry>,
     /// What came before is not in this repository, which has only a part of its history.
     pub cut: bool,
+    /// When a file was to be shown as well.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shown: Option<Shown>,
 }
 
-/// What a commit changed.
-pub fn commit(turns: &Turns, turn: &Turn, folder: &Path, id: &Id) -> AppResult<Changed> {
+/// One of the files with both versions, for whoever would ask for them next.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Shown {
+    /// Which commit this is about.
+    pub commit: Id,
+    pub path: Option<String>,
+    /// None where there are none, or where only `file` can tell why.
+    pub versions: Option<Versions>,
+}
+
+/// What a commit changed; without `id` the one that is checked out. `show`: with both versions of a file, which is
+/// `path`, or the first when that is not among them.
+pub fn commit(turns: &Turns, turn: &Turn, folder: &Path, id: Option<&Id>, show: bool, path: Option<&str>) -> AppResult<Changed> {
     let git = turns.take(turn)?;
-    let (files, has_parents) = files_and_parents(&git, folder, id)?;
-    if !has_parents && is_cut(&git, folder, id)? {
-        return Ok(Changed { files: Vec::new(), cut: true });
+    // One program tells all of it, as nothing is waited for longer than for a program to start.
+    let found = git.objects(folder, |objects| {
+        let id = match id {
+            Some(id) => id.clone(),
+            None => match objects.get("HEAD")? {
+                Some(head) => head.id,
+                None => return Ok(None),
+            },
+        };
+        let Some(files) = files_between(objects, &id)? else { return Ok(None) };
+        // A file that went and one that came may be the same: Git knows how alike they have to be.
+        let files = if [State::Added, State::Deleted].iter().all(|state| files.iter().any(|file| file.state == *state)) { files_of(&git, folder, &id) } else { Ok(files) };
+        let Ok(files) = files else { return Ok(None) };
+        let shown = if show { Some(show_one(objects, id, &files, path)?) } else { None };
+        Ok(Some(Changed { files, cut: false, shown }))
+    });
+    // What cannot be told that way is asked as before: the commit where a part of the history ends, a folder that was
+    // not there yet, what a partial clone left out, and what is wrong with a repository.
+    match found {
+        Ok(Some(changed)) => return Ok(changed),
+        Err(err) if ["stale", "no-git"].contains(&err.code) => return Err(err),
+        _ => {}
     }
-    Ok(Changed { files, cut: false })
+    let (commit, mut files) = commit_and_files(&git, folder, id.map_or("HEAD", |id| &id.0))?;
+    let cut = commit.parents.is_empty() && is_cut(&git, folder, &commit.id)?;
+    if cut {
+        files.clear();
+    }
+    Ok(Changed { files, cut, shown: show.then(|| Shown { commit: commit.id, path: None, versions: None }) })
+}
+
+/// The files that are others in a commit than in its first parent, by comparing the lists of the folders that are.
+/// None when something is not there.
+fn files_between(objects: &mut Objects, id: &Id) -> io::Result<Option<Vec<Entry>>> {
+    let (Some(commit), Some(tree)) = (objects.get(&id.0)?, objects.get(&format!("{id}:./"))?) else { return Ok(None) };
+    let has_parent = commit.bytes.split(|&b| b == b'\n').take_while(|line| !line.is_empty()).any(|line| line.starts_with(b"parent "));
+    let before = if has_parent { objects.get(&format!("{id}^1:./"))? } else { None };
+    if has_parent && before.is_none() {
+        return Ok(None);
+    }
+    let mut found = Vec::new();
+    let mut folders = vec![(Vec::new(), before.map(|tree| tree.id), Some(tree.id))];
+    while let Some((folder, old, new)) = folders.pop() {
+        if old == new {
+            continue;
+        }
+        let mut names: BTreeMap<Vec<u8>, [Option<(String, Id)>; 2]> = BTreeMap::new();
+        for (side, tree) in [old, new].into_iter().enumerate() {
+            let Some(id) = tree else { continue };
+            let Some(tree) = objects.get(&id.0)? else { return Ok(None) };
+            for (mode, name, id) in listed(&tree)? {
+                names.entry(name).or_default()[side] = Some((mode, id));
+            }
+        }
+        for (name, sides) in names {
+            let path = [&folder[..], &name].concat();
+            let [old_folder, new_folder] = sides.each_ref().map(|side| side.as_ref().filter(|(mode, _)| mode == FOLDER).map(|(_, id)| id.clone()));
+            if old_folder.is_some() || new_folder.is_some() {
+                folders.push(([&path[..], b"/"].concat(), old_folder, new_folder));
+            }
+            let [old, new] = sides.map(|side| side.filter(|(mode, _)| mode != FOLDER));
+            let state = match (&old, &new) {
+                (None, None) => continue,
+                (None, _) => State::Added,
+                (_, None) => State::Deleted,
+                (old, new) if old == new => continue,
+                _ => State::Modified,
+            };
+            let mode = |side: &Option<(String, Id)>| side.as_ref().map_or("000000".to_string(), |(mode, _)| mode.clone());
+            let kind = kind(&mode(&old), &mode(&new));
+            found.push((path, Entry { path: String::new(), from: None, state, kind, old: old.map(|(_, id)| id), new: new.map(|(_, id)| id), touched: false }));
+        }
+    }
+    found.sort_by(|(a, _), (b, _)| a.cmp(b));
+    Ok(Some(found.into_iter().map(|(path, entry)| Entry { path: lossy(&path), ..entry }).collect()))
+}
+
+/// The mode of a folder in the list of another.
+const FOLDER: &str = "40000";
+
+/// What stands in the list of a folder: mode, name and id.
+fn listed(tree: &Object) -> io::Result<Vec<(String, Vec<u8>, Id)>> {
+    let odd = || io::Error::new(io::ErrorKind::InvalidData, format!("{} is not the list of a folder", tree.id));
+    let length = tree.id.0.len() / 2;
+    let (mut rest, mut found) = (&tree.bytes[..], Vec::new());
+    while !rest.is_empty() {
+        let end = rest.iter().position(|&b| b == 0).ok_or_else(odd)?;
+        let space = rest[..end].iter().position(|&b| b == b' ').ok_or_else(odd)?;
+        let id = rest.get(end + 1..end + 1 + length).ok_or_else(odd)?;
+        // Of the rights of a file Git only knows whether it can be run; old repositories have others.
+        let mode = match &rest[..space] {
+            mode if mode.starts_with(b"100") => if mode[3] & 1 == 1 { "100755".into() } else { "100644".into() },
+            mode => lossy(mode),
+        };
+        found.push((mode, rest[space + 1..end].to_vec(), Id(id.iter().map(|b| format!("{b:02x}")).collect())));
+        rest = &rest[end + 1 + length..];
+    }
+    Ok(found)
+}
+
+fn show_one(objects: &mut Objects, commit: Id, files: &[Entry], path: Option<&str>) -> io::Result<Shown> {
+    let Some(file) = files.iter().find(|file| Some(file.path.as_str()) == path).or(files.first()) else { return Ok(Shown { commit, path: None, versions: None }) };
+    let versions = if file.kind == Kind::Submodule { None } else { versions(objects, file.old.as_ref(), file.new.as_ref())? };
+    Ok(Shown { commit, path: Some(file.path.clone()), versions })
+}
+
+/// None when one of them is not there.
+fn versions(objects: &mut Objects, old: Option<&Id>, new: Option<&Id>) -> io::Result<Option<Versions>> {
+    let mut sides = [Vec::new(), Vec::new()];
+    for (side, id) in sides.iter_mut().zip([old, new]) {
+        let Some(id) = id else { continue };
+        *side = match objects.up_to(&id.0, TEXT_LIMIT)? {
+            Held::All(object) => object.bytes,
+            Held::Large => return Ok(Some(Versions { why: Some(Why::Large), ..Versions::default() })),
+            Held::Missing => return Ok(None),
+        };
+    }
+    let [old, new] = sides;
+    Ok(Some(side_by_side(&old, &new)))
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -777,28 +926,79 @@ pub struct Versions {
     pub rewritten: bool,
 }
 
+/// What Git holds under an id.
+struct Object {
+    id: Id,
+    bytes: Vec<u8>,
+}
+
+enum Held {
+    All(Object),
+    /// More than was wanted. Nothing can be asked after this.
+    Large,
+    Missing,
+}
+
+/// A program that tells what objects hold, as often as it is asked. It ends with the request it was started for.
+struct Objects<'a> {
+    input: ChildStdin,
+    output: &'a mut BufReader<ChildStdout>,
+    is_over: bool,
+}
+
+impl Objects<'_> {
+    /// By id, or by an expression made of one.
+    fn up_to(&mut self, name: &str, limit: u64) -> io::Result<Held> {
+        if self.is_over {
+            return Ok(Held::Missing);
+        }
+        self.input.write_all(format!("{name}\n").as_bytes())?;
+        // `<id> blob <size>`, then the bytes and a line end; or `<name> missing`.
+        let mut head = String::new();
+        if self.output.read_line(&mut head)? == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let mut fields = head.trim_end().split(' ');
+        let (Some(id), Some(size)) = (fields.next().and_then(Id::read), fields.nth(1).and_then(|size| size.parse::<u64>().ok())) else { return Ok(Held::Missing) };
+        if size > limit {
+            self.is_over = true;
+            return Ok(Held::Large);
+        }
+        let mut bytes = vec![0; size as usize + 1];
+        self.output.read_exact(&mut bytes)?;
+        bytes.pop();
+        Ok(Held::All(Object { id, bytes }))
+    }
+
+    fn get(&mut self, name: &str) -> io::Result<Option<Object>> {
+        match self.up_to(name, u64::MAX - 1)? {
+            Held::All(object) => Ok(Some(object)),
+            _ => Ok(None),
+        }
+    }
+}
+
+impl Running {
+    fn objects<T>(&self, folder: &Path, ask: impl FnOnce(&mut Objects) -> io::Result<T>) -> AppResult<T> {
+        self.talk(command(folder).args(["cat-file", "--batch"]), |input, output| Ok((ask(&mut Objects { input, output, is_over: false })?, true)))
+    }
+}
+
 /// What contents have in them, as long as none is larger than `limit`: then nothing.
 fn contents(git: &Running, folder: &Path, ids: &[&Id], limit: u64) -> AppResult<Option<Vec<Vec<u8>>>> {
     if ids.is_empty() {
         return Ok(Some(Vec::new()));
     }
-    let asked: String = ids.iter().map(|id| format!("{}\n", id.0)).collect();
-    git.read(command(folder).args(["cat-file", "--batch"]), asked.into_bytes(), |output| {
+    git.objects(folder, |objects| {
         let mut found = Vec::new();
-        for _ in ids {
-            // `<id> blob <size>`, then the bytes and a line end; or `<id> missing`.
-            let mut head = String::new();
-            output.read_line(&mut head)?;
-            let size = head.trim_end().rsplit_once(' ').and_then(|(_, size)| size.parse::<u64>().ok()).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, head.trim().to_string()))?;
-            if size > limit {
-                return Ok((None, true));
+        for id in ids {
+            match objects.up_to(&id.0, limit)? {
+                Held::All(object) => found.push(object.bytes),
+                Held::Large => return Ok(None),
+                Held::Missing => return Err(io::Error::new(io::ErrorKind::NotFound, format!("{id} missing"))),
             }
-            let mut bytes = vec![0; size as usize + 1];
-            output.read_exact(&mut bytes)?;
-            bytes.pop();
-            found.push(bytes);
         }
-        Ok((Some(found), false))
+        Ok(Some(found))
     })
 }
 
@@ -829,10 +1029,14 @@ pub fn file(turns: &Turns, turn: &Turn, folder: &Path, path: &str, old: Option<&
     } else {
         found.next().unwrap_or_default()
     };
+    Ok(side_by_side(&before, &after))
+}
+
+fn side_by_side(before: &[u8], after: &[u8]) -> Versions {
     let read = |bytes: &[u8]| encoding::decode(bytes).map(|(text, _)| text.strip_prefix('\u{feff}').unwrap_or(&text).replace("\r\n", "\n"));
-    let (Some(old), Some(new)) = (read(&before), read(&after)) else { return Ok(Versions { why: Some(Why::Binary), ..Versions::default() }) };
+    let (Some(old), Some(new)) = (read(before), read(after)) else { return Versions { why: Some(Why::Binary), ..Versions::default() } };
     let found = compare::compare(&old, &new);
-    Ok(Versions { why: None, old, new, changes: found.changes, rewritten: found.rewritten })
+    Versions { why: None, old, new, changes: found.changes, rewritten: found.rewritten }
 }
 
 /// What a picture or a PDF held, up to 50 MB.

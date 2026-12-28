@@ -116,6 +116,25 @@ export class GitHistory {
   /** An answer on its way there is not waited for any more. */
   #drop(...places) { for (const what of places) this.#latest.delete(what); }
 
+  /** What the commit changed that is likely to be looked at next, asked for beside the line: `{ commit, answer }`, where null is what is checked out. */
+  #ahead = null;
+  #lookAhead(commit) {
+    // One that fails is asked about again when it is shown, and says so then.
+    this.#ahead = { commit, answer: this.#ask('git_commit', 'files', { commit, show: true, path: null }).catch(() => LATE) };
+  }
+
+  /** What a commit changed, with both versions of the file that is shown. */
+  async #changesOf(commit, path) {
+    const ahead = this.#ahead;
+    this.#ahead = null;
+    if (ahead && !path && (ahead.commit ?? commit) === commit) {
+      const answer = await ahead.answer;
+      if (answer !== LATE && answer.shown.commit === commit) return answer;
+      if (this.selected !== commit || this.comparison) return LATE;
+    }
+    return this.#ask('git_commit', 'files', { commit, show: true, path });
+  }
+
   // ------------------------------------------------------------ the repository
 
   /** The branch on screen: `{ name, remote, id }`; what is checked out when the chosen one was deleted. Without a name a commit is checked out; without an id there is none yet. */
@@ -155,6 +174,7 @@ export class GitHistory {
   async #look() {
     // The first time the line is asked for at once: mostly it is that of what is checked out.
     const early = this.repository === undefined ? this.#ask('git_line', 'line', { from: null, path: null, count: STRETCH }).catch(() => LATE) : null;
+    if (early) this.#lookAhead(null);
     let found;
     try {
       found = await this.#ask('git_repository', 'repository', {});
@@ -227,6 +247,7 @@ export class GitHistory {
     this.opened.clear();
     this.selected = null;
     this.work = null;
+    this.#lookAhead(this.tip.id);
     this.#wb.act(Promise.all([this.#loadLine(), this.#askWork()]).then(([, work]) => this.#takeWork(work)));
   }
 
@@ -441,17 +462,20 @@ export class GitHistory {
         answer = { files: this.work ?? [] };
         // It is still being looked for, and shows itself.
         if (!this.work) return;
-      } else answer = await this.#ask('git_commit', 'files', { commit: selected });
+      } else answer = await this.#changesOf(selected, this.#wanted);
     } catch (error) {
       answer = { files: [], problem: reason(error) };
     }
     if (answer === LATE) return;
     this.changed = { cut: false, apart: false, problem: null, ...answer, of };
     const { files } = this.changed;
-    const path = this.only?.commits?.find(({ id }) => id === selected)?.path ?? this.file;
+    const path = this.#wanted;
     this.file = (files.find((file) => file.path === path) ?? files[0])?.path ?? null;
     await this.#showFile(again);
   }
+
+  /** The file to show of what is looked at, when it is there. */
+  get #wanted() { return this.only?.commits?.find(({ id }) => id === this.selected)?.path ?? this.file; }
 
   /** The files on the disk are the new side. */
   #onDisk = () => (this.comparison ? !!this.comparison.to.work : this.selected === WORK);
@@ -483,7 +507,10 @@ export class GitHistory {
 
   async #versions(entry) {
     const disk = this.#onDisk() && entry.state !== 'deleted';
-    const versions = await this.#ask('git_file', 'file', { path: entry.path, old: entry.old, new: entry.new, disk });
+    const { shown } = this.changed;
+    // Those of the first file came with the list.
+    if (shown?.path === entry.path && shown.versions) this.#drop('file');
+    const versions = shown?.path === entry.path && shown.versions ? shown.versions : await this.#ask('git_file', 'file', { path: entry.path, old: entry.old, new: entry.new, disk });
     if (versions === LATE) return LATE;
     if (versions.why) return { entry, note: versions.why === 'large' ? t('Ocupa más de 1 MB. Solo se sabe que cambió.') : t('No es texto. Solo se sabe que cambió.') };
     if (!versions.rewritten && !versions.changes.length) {

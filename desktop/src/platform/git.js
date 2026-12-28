@@ -205,10 +205,13 @@ export class MemoryGit {
     return { commits, next: null };
   }
 
-  git_commit(folder, { commit: id }) {
-    const commit = this.#get(id);
-    if (this.shallow.has(id)) return { files: [], cut: true };
-    return { files: this.#filesOf(commit, this.#prefix(folder)), cut: false };
+  git_commit(folder, { commit: id, show = false, path = null }) {
+    const commit = this.#get(id ?? this.head ?? '');
+    const told = (shown) => show && { shown: { commit: commit.id, path: null, versions: null, ...shown } };
+    if (this.shallow.has(commit.id)) return { files: [], cut: true, ...told() };
+    const files = this.#filesOf(commit, this.#prefix(folder));
+    const file = files.find((one) => one.path === path) ?? files[0];
+    return { files, cut: false, ...told(file && { path: file.path, versions: this.git_file(folder, { ...file, disk: false }) }) };
   }
 
   git_compare(folder, { from, to, own }) {

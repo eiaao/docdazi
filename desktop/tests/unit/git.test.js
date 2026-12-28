@@ -75,6 +75,48 @@ describe('the tab with the history', () => {
     expect(without.workbench.tabs.some(({ history }) => history)).toBe(false);
   });
 
+  it('asks for the line and for what the first commit changed side by side, and for no more until the page is there', async () => {
+    const platform = createMemoryPlatform({ files: { '/r/a.md': 'three\n' } });
+    const git = platform.git('/r');
+    git.commit('one', { 'a.md': 'one\n' });
+    git.checkout('side', { from: 'main' });
+    git.commit('two', { 'a.md': 'two\n' });
+    git.checkout('main');
+    git.commit('three', { 'a.md': 'three\n' });
+    const workbench = new Workbench(platform);
+    await workbench.init();
+    await workbench.openFolder('/r');
+    await workbench.showGitHistory();
+    const { history } = workbench.tab;
+    const asked = () => platform.state.calls.map(({ cmd }) => cmd).filter((cmd) => /^git_(line|repository|commit|file)$/.test(cmd));
+    const held = ['git_line', 'git_repository', 'git_commit'];
+    platform.state.calls.length = 0;
+    held.forEach((cmd) => platform.hold(cmd));
+    history.shows(true);
+    await settle();
+    expect(asked().sort()).toEqual(['git_commit', 'git_line', 'git_repository']);
+    held.forEach((cmd) => platform.resume(cmd));
+    await settle(60);
+    expect([history.page.entry.path, history.page.versions.new]).toEqual(['a.md', 'three\n']);
+    expect(asked()).toHaveLength(3);
+
+    platform.state.calls.length = 0;
+    held.forEach((cmd) => platform.hold(cmd));
+    history.pick({ name: 'side', remote: false });
+    await settle();
+    expect(asked().sort()).toEqual(['git_commit', 'git_line']);
+    held.forEach((cmd) => platform.resume(cmd));
+    await settle(60);
+    expect(history.page.versions.new).toBe('two\n');
+    expect(asked()).toHaveLength(2);
+
+    platform.state.calls.length = 0;
+    history.select(history.commits[1].id);
+    await settle(60);
+    expect(history.page.versions.new).toBe('one\n');
+    expect(asked()).toEqual(['git_commit']);
+  });
+
   it('ends what it asked for when it closes', async () => {
     const { platform, workbench } = await start();
     await workbench.openFolder('/r');

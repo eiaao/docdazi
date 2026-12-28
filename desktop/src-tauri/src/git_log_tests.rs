@@ -82,7 +82,11 @@ impl Repo {
     }
 
     fn files(&self, id: &Id) -> Vec<(String, State)> {
-        commit(&self.turns, &self.turn(), self.path(), id).unwrap().files.into_iter().map(|file| (file.path, file.state)).collect()
+        commit(&self.turns, &self.turn(), self.path(), Some(id), false, None).unwrap().files.into_iter().map(|file| (file.path, file.state)).collect()
+    }
+
+    fn files_with_ids(&self, id: &Id) -> Vec<Entry> {
+        commit(&self.turns, &self.turn(), self.path(), Some(id), false, None).unwrap().files
     }
 
     fn work(&self, from: &Id) -> Vec<(String, State)> {
@@ -238,7 +242,7 @@ fn the_history_of_a_file_follows_its_names() {
         }
         assert_eq!(found, line.commits, "{count}");
     }
-    let file = commit(&repo.turns, &repo.turn(), repo.path(), &moved).unwrap().files.remove(0);
+    let file = commit(&repo.turns, &repo.turn(), repo.path(), Some(&moved), false, None).unwrap().files.remove(0);
     assert_eq!((file.path.as_str(), file.from.as_deref(), file.state), ("旧 的.md", Some("old.md"), State::Renamed));
     assert_eq!(file.old, file.new);
 
@@ -248,6 +252,101 @@ fn the_history_of_a_file_follows_its_names() {
     assert_eq!(repo.files(&gone), listed(&[("other.md", State::Deleted)]));
     repo.change("other.md", "again");
     assert_eq!(subjects(&repo.line_in("", None, Some("other.md"), 10).commits), ["other.md: again", "gone", "other.md: y", "other.md: x"]);
+}
+
+/// How many programs the latest request started.
+fn starts(repo: &Repo) -> usize {
+    let turns = repo.turns.0.lock().unwrap();
+    let children = turns["tab:x"].1.children.lock().unwrap();
+    children.as_ref().unwrap().len()
+}
+
+#[test]
+fn what_a_commit_changed_is_told_by_one_program_as_git_log_lists_it() {
+    let repo = Repo::new();
+    let mut commits = vec![repo.change("a.md", "one\n")];
+    repo.write("docs/deep/er/b.md", "b\n");
+    repo.write("docs-x.md", "x\n");
+    repo.write("docs.md", "x\n");
+    commits.push(repo.commit("folders"));
+    repo.write("docs/deep/er/b.md", "b2\n");
+    repo.write("docs/c.md", "");
+    repo.write("计划 四.md", "x\n");
+    commits.push(repo.commit("in several"));
+    repo.git(&["update-index", "--chmod=+x", "a.md"]);
+    repo.git(&["commit", "-qm", "may run"]);
+    commits.push(repo.id("HEAD"));
+    // A link and a repository, put in without the disk.
+    let blob = lossy(&git_with(repo.path(), &["hash-object", "-w", "--stdin"], b"docs.md")).trim().to_string();
+    for mode in [format!("120000,{blob},docs-x.md"), format!("160000,{},vendor", commits[0])] {
+        repo.git(&["update-index", "--add", "--cacheinfo", &mode]);
+        repo.git(&["commit", "-qm", "of another kind"]);
+        commits.push(repo.id("HEAD"));
+    }
+    repo.git(&["reset", "-q", "--hard"]);
+    repo.git(&["rm", "-rq", "--cached", "docs/deep"]);
+    repo.git(&["commit", "-qm", "gone"]);
+    commits.push(repo.id("HEAD"));
+    repo.git(&["reset", "-q", "--hard"]);
+    repo.git(&["checkout", "-qb", "side"]);
+    repo.change("side/s.md", "s\n");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.change("a.md", "two\n");
+    repo.git(&["merge", "-qm", "merged", "side"]);
+    commits.push(repo.id("HEAD"));
+    commits.push(repo.commit("nothing"));
+    let git = Running { children: Mutex::new(Some(Vec::new())) };
+    for id in &commits {
+        let found = commit(&repo.turns, &repo.turn(), repo.path(), Some(id), true, None).unwrap();
+        assert_eq!(starts(&repo), 1, "{found:?}");
+        assert_eq!(found.files, files_of(&git, repo.path(), id).unwrap());
+        // A folder: also in commits that do not have it yet, and where it is not touched.
+        let folder = repo.path().join("docs");
+        fs::create_dir_all(&folder).unwrap();
+        assert_eq!(commit(&repo.turns, &repo.turn(), &folder, Some(id), false, None).unwrap().files, files_of(&git, &folder, id).unwrap());
+    }
+    // What went and what came may be the same file: Git is asked, beside the program that reads the texts.
+    repo.git(&["mv", "docs.md", "moved.md"]);
+    let moved = repo.commit("moved");
+    let found = commit(&repo.turns, &repo.turn(), repo.path(), Some(&moved), true, None).unwrap();
+    assert_eq!((found.files[0].state, starts(&repo)), (State::Renamed, 2));
+    assert_eq!(found.shown.unwrap().versions.unwrap().new, "x\n");
+}
+
+#[test]
+fn a_commit_comes_with_the_file_that_is_shown_next() {
+    let repo = Repo::new();
+    repo.write("a.md", "one\n");
+    repo.write("b.md", "b\n");
+    repo.commit("first");
+    repo.write("a.md", "two\n");
+    repo.write("b.md", vec![b'x'; TEXT_LIMIT as usize + 1]);
+    let head = repo.commit("both");
+    let show = |id: Option<&Id>, path: Option<&str>| commit(&repo.turns, &repo.turn(), repo.path(), id, true, path).unwrap().shown.unwrap();
+    // Without an id: what is checked out.
+    let first = show(None, None);
+    assert_eq!((&first.commit, first.path.as_deref()), (&head, Some("a.md")));
+    let file = &repo.files_with_ids(&head)[0];
+    assert_eq!(first.versions, Some(repo.versions("a.md", file.old.as_ref(), file.new.as_ref(), false)));
+    assert_eq!(show(Some(&head), Some("b.md")).versions.unwrap().why, Some(Why::Large));
+    assert_eq!(show(Some(&head), Some("not in it")).path.as_deref(), Some("a.md"));
+    assert_eq!(commit(&repo.turns, &repo.turn(), repo.path(), None, false, None).unwrap().shown, None);
+    // Without a commit there is none to tell about.
+    let empty = Repo::new();
+    assert_eq!(commit(&empty.turns, &empty.turn(), empty.path(), None, true, None).unwrap_err().code, "git");
+}
+
+#[test]
+fn a_repository_that_is_here_is_told_by_one_program() {
+    let repo = Repo::new();
+    repo.change("a.md", "1");
+    repo.change("docs/b.md", "1");
+    assert!(repository(&repo.turns, &repo.turn(), repo.path()).unwrap().unwrap().whole);
+    assert_eq!(starts(&repo), 1);
+    // Also the end of the line, which is the beginning of the project.
+    assert!(!repo.line_in("", None, None, 9).cut);
+    assert_eq!(starts(&repo), 1);
+    assert!(!repository(&repo.turns, &repo.turn(), &repo.path().join("docs")).unwrap().unwrap().whole);
 }
 
 #[test]
@@ -278,7 +377,7 @@ fn messages_and_files_in_other_encodings() {
     assert_eq!(commits[2].subject, "没有说明编码的提交说明");
     assert_eq!((commits[3].subject.as_str(), commits[3].message.as_str()), ("更正华南的数字", "更正华南的数字\n\n说明"));
 
-    let before = commit(&repo.turns, &repo.turn(), repo.path(), &first).unwrap().files.remove(0).new;
+    let before = commit(&repo.turns, &repo.turn(), repo.path(), Some(&first), false, None).unwrap().files.remove(0).new;
     // Only the line endings and the encoding are others: nothing to see. And then a word.
     repo.write("表.csv", "地区,十月\n华东,331\n华南,287\n");
     let same = repo.versions("表.csv", before.as_ref(), None, true);
@@ -296,7 +395,7 @@ fn what_is_not_text_or_too_large_is_only_said() {
     repo.write("big.md", vec![b'x'; TEXT_LIMIT as usize + 1]);
     repo.write("edge.md", vec![b'x'; TEXT_LIMIT as usize]);
     let id = repo.commit("all");
-    let files: BTreeMap<_, _> = commit(&repo.turns, &repo.turn(), repo.path(), &id).unwrap().files.into_iter().map(|file| (file.path, file.new.unwrap())).collect();
+    let files: BTreeMap<_, _> = commit(&repo.turns, &repo.turn(), repo.path(), Some(&id), false, None).unwrap().files.into_iter().map(|file| (file.path, file.new.unwrap())).collect();
     let why = |name: &str| repo.versions(name, None, Some(&files[name]), false).why;
     assert_eq!((why("a.bin"), why("big.md"), why("edge.md")), (Some(Why::Binary), Some(Why::Large), None));
     assert_eq!(repo.versions("big.md", None, None, true).why, Some(Why::Large));
@@ -428,7 +527,7 @@ fn in_a_folder_of_a_larger_repository_only_that_counts() {
     assert_eq!(subjects(&merged(&repo.turns, &repo.turn(), &folder, &merge, 0, 9).unwrap().commits), ["文档/b.md: 1"]);
     assert_eq!(subjects(&search(&repo.turns, &repo.turn(), &folder, &merge, "md", 0, 9).unwrap().commits), ["文档/b.md: 1", "文档/a.md: 2", "文档/a.md: 1"]);
     let names = |files: Vec<Entry>| files.into_iter().map(|file| file.path).collect::<Vec<_>>();
-    assert_eq!(names(commit(&repo.turns, &repo.turn(), &folder, &both).unwrap().files), ["a.md"]);
+    assert_eq!(names(commit(&repo.turns, &repo.turn(), &folder, Some(&both), false, None).unwrap().files), ["a.md"]);
     assert_eq!(subjects(&repo.line_in("文档", None, Some("a.md"), 9).commits), ["文档/a.md: 2", "文档/a.md: 1"]);
     repo.write("top.md", "5");
     repo.write("文档/a.md", "5");
@@ -467,9 +566,9 @@ fn how_a_repository_is() {
     let line = clone.line_in("", None, None, 9);
     assert_eq!((line.commits.len(), line.cut), (2, true));
     assert!(!clone.line_in("", None, None, 1).cut);
-    let oldest = commit(&clone.turns, &clone.turn(), clone.path(), &line.commits[1].id).unwrap();
-    assert_eq!(oldest, Changed { files: Vec::new(), cut: true });
-    assert!(!commit(&clone.turns, &clone.turn(), clone.path(), &last).unwrap().cut);
+    let oldest = commit(&clone.turns, &clone.turn(), clone.path(), Some(&line.commits[1].id), false, None).unwrap();
+    assert_eq!(oldest, Changed { files: Vec::new(), cut: true, shown: None });
+    assert!(!commit(&clone.turns, &clone.turn(), clone.path(), Some(&last), false, None).unwrap().cut);
 }
 
 #[test]
@@ -498,7 +597,7 @@ fn a_submodule_is_only_said_to_be_another_commit() {
     let changed = [("inner".to_string(), State::Modified, Kind::Submodule)];
     assert_eq!(kinds(compare(&repo.turns, &repo.turn(), repo.path(), &head, None, false).unwrap().files), changed);
     let next = repo.commit("moved on");
-    assert_eq!(kinds(commit(&repo.turns, &repo.turn(), repo.path(), &next).unwrap().files), changed);
+    assert_eq!(kinds(commit(&repo.turns, &repo.turn(), repo.path(), Some(&next), false, None).unwrap().files), changed);
 }
 
 #[cfg(unix)]
@@ -507,7 +606,7 @@ fn a_link_holds_where_it_leads() {
     let repo = Repo::new();
     std::os::unix::fs::symlink("/etc/passwd", repo.path().join("a.md")).unwrap();
     let id = repo.commit("link");
-    let file = commit(&repo.turns, &repo.turn(), repo.path(), &id).unwrap().files.remove(0);
+    let file = commit(&repo.turns, &repo.turn(), repo.path(), Some(&id), false, None).unwrap().files.remove(0);
     assert_eq!(file.kind, Kind::Link);
     assert_eq!(repo.versions("a.md", None, file.new.as_ref(), false).new, "/etc/passwd");
     assert_eq!(repo.versions("a.md", None, None, true).new, "/etc/passwd");
@@ -548,7 +647,7 @@ fn use_all(repo: &Repo) {
                 }
             }
         }
-        for file in commit(&repo.turns, &repo.turn(), repo.path(), &one.id).unwrap().files {
+        for file in commit(&repo.turns, &repo.turn(), repo.path(), Some(&one.id), false, None).unwrap().files {
             repo.versions(&file.path, file.old.as_ref(), file.new.as_ref(), false);
             repo.line_in("", None, Some(&file.path), 9);
             if let Some(new) = &file.new {
@@ -599,7 +698,7 @@ fn nothing_a_repository_is_set_to_runs_or_changes_what_is_answered() {
     let repo = with_everything();
     let plain = |repo: &Repo| {
         let head = repo.id("HEAD");
-        (repo.line_in("", None, None, 9), commit(&repo.turns, &repo.turn(), repo.path(), &head).unwrap(), repo.work(&head), repo.line_in("", None, Some("a.md"), 9))
+        (repo.line_in("", None, None, 9), commit(&repo.turns, &repo.turn(), repo.path(), Some(&head), false, None).unwrap(), repo.work(&head), repo.line_in("", None, Some("a.md"), 9))
     };
     let before = plain(&repo);
     let marker = repo.path().join(".git/ran");
@@ -679,9 +778,9 @@ fn a_later_request_takes_the_turn_and_an_earlier_one_never_does() {
     let repo = Repo::new();
     let id = repo.change("a", "1");
     let turn = |no| Turn { of: "tab:commit".into(), no };
-    assert!(commit(&repo.turns, &turn(2), repo.path(), &id).is_ok());
-    assert_eq!(commit(&repo.turns, &turn(1), repo.path(), &id).unwrap_err().code, "stale");
-    assert!(commit(&repo.turns, &turn(3), repo.path(), &id).is_ok());
+    assert!(commit(&repo.turns, &turn(2), repo.path(), Some(&id), false, None).is_ok());
+    assert_eq!(commit(&repo.turns, &turn(1), repo.path(), Some(&id), false, None).unwrap_err().code, "stale");
+    assert!(commit(&repo.turns, &turn(3), repo.path(), Some(&id), false, None).is_ok());
 }
 
 #[cfg(unix)]
@@ -780,7 +879,7 @@ fn the_cases_the_browser_stand_in_is_held_to() {
                 "git_merges" => json(serde_json::to_value(merges(turns, turn, folder, &id("from").unwrap(), id("until").as_ref()).unwrap())),
                 "git_merged" => json(serde_json::to_value(merged(turns, turn, folder, &id("commit").unwrap(), count("skip"), count("count")).unwrap())),
                 "git_search" => json(serde_json::to_value(search(turns, turn, folder, &id("from").unwrap(), &text(&args["query"]), count("skip"), count("count")).unwrap())),
-                "git_commit" => json(serde_json::to_value(super::commit(turns, turn, folder, &id("commit").unwrap()).unwrap())),
+                "git_commit" => json(serde_json::to_value(super::commit(turns, turn, folder, id("commit").as_ref(), args["show"] == true, args["path"].as_str()).unwrap())),
                 "git_compare" => json(serde_json::to_value(compare(turns, turn, folder, &id("from").unwrap(), id("to").as_ref(), args["own"].as_bool().unwrap()).unwrap())),
                 "git_file" => json(serde_json::to_value(file(turns, turn, folder, &text(&args["path"]), id("old").as_ref(), id("new").as_ref(), args["disk"].as_bool().unwrap()).unwrap())),
                 other => panic!("{other}"),

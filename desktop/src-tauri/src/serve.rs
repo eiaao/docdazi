@@ -90,7 +90,8 @@ enum Command {
     GitMerges { turn: Turn, folder: String, from: Id, until: Option<Id> },
     GitMerged { turn: Turn, folder: String, commit: Id, skip: usize, count: usize },
     GitSearch { turn: Turn, folder: String, from: Id, query: String, skip: usize, count: usize },
-    GitCommit { turn: Turn, folder: String, commit: Id },
+    /// `show`: with both versions of the file `path`, or of the first.
+    GitCommit { turn: Turn, folder: String, commit: Option<Id>, #[serde(default)] show: bool, path: Option<String> },
     GitCompare { turn: Turn, folder: String, from: Id, to: Option<Id>, own: bool },
     GitFile { turn: Turn, folder: String, path: String, old: Option<Id>, new: Option<Id>, disk: bool },
     /// Answers in base64.
@@ -242,7 +243,7 @@ impl Command {
             Command::GitMerges { turn, folder, from, until } => of(git_log::merges(turns, &turn, &at(folder)?, &from, until.as_ref())?),
             Command::GitMerged { turn, folder, commit, skip, count } => of(git_log::merged(turns, &turn, &at(folder)?, &commit, skip, count)?),
             Command::GitSearch { turn, folder, from, query, skip, count } => of(git_log::search(turns, &turn, &at(folder)?, &from, &query, skip, count)?),
-            Command::GitCommit { turn, folder, commit } => of(git_log::commit(turns, &turn, &at(folder)?, &commit)?),
+            Command::GitCommit { turn, folder, commit, show, path } => of(git_log::commit(turns, &turn, &at(folder)?, commit.as_ref(), show, path.as_deref())?),
             Command::GitCompare { turn, folder, from, to, own } => of(git_log::compare(turns, &turn, &at(folder)?, &from, to.as_ref(), own)?),
             Command::GitFile { turn, folder, path, old, new, disk } => of(git_log::file(turns, &turn, &at(folder)?, &path, old.as_ref(), new.as_ref(), disk)?),
             Command::GitBytes { turn, folder, object } => of(STANDARD.encode(git_log::bytes(turns, &turn, &at(folder)?, &object)?)),

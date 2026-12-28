@@ -559,9 +559,10 @@ pub async fn git_search(state: State<'_, AppState>, turn: Turn, folder: String, 
     asking_git(&state, folder, move |turns, folder| git_log::search(turns, &turn, folder, &from, &query, skip, count)).await
 }
 
+/// Without `commit`: of the one that is checked out. `show`: with both versions of the file `path`, or of the first.
 #[tauri::command]
-pub async fn git_commit(state: State<'_, AppState>, turn: Turn, folder: String, commit: Id) -> AppResult<git_log::Changed> {
-    asking_git(&state, folder, move |turns, folder| git_log::commit(turns, &turn, folder, &commit)).await
+pub async fn git_commit(state: State<'_, AppState>, turn: Turn, folder: String, commit: Option<Id>, show: bool, path: Option<String>) -> AppResult<git_log::Changed> {
+    asking_git(&state, folder, move |turns, folder| git_log::commit(turns, &turn, folder, commit.as_ref(), show, path.as_deref())).await
 }
 
 /// Without `to`: against the files as they are now.
