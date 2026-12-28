@@ -305,7 +305,7 @@ struct ChangesSettings: View {
                 Button(t("Borrar las copias")) { asks = true }.disabled((kept ?? 0) == 0)
                 Spacer()
                 if let failure { Text(failure).foregroundStyle(.red) }
-                else if let kept { Text(ByteCountFormatter.string(fromByteCount: Int64(kept), countStyle: .file)).foregroundStyle(.secondary) }
+                else if let kept { Text(Int64(kept), format: .byteCount(style: .file, spellsOutZero: false).locale(Locale(identifier: prefs.resolvedLanguage))).foregroundStyle(.secondary) }
             }
             .font(.system(size: 11.5))
         } header: { Text(t("Ver los cambios")) }
