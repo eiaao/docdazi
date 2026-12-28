@@ -228,7 +228,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
             renderVersion = store.renderVersion
             let origin = readerScroll.contentView.bounds.origin
             let selection = reader.selectedRange()
-            reader.textStorage?.setAttributedString(store.rendered.text)
+            show(store.rendered.text)
             // Replacing the text leaves the selection at its end, and NSTextView scrolls the selection
             // back into view whenever it resizes, so put it back (or at the top for a new document).
             let length = reader.textStorage?.length ?? 0
@@ -253,6 +253,16 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
             findRequest = store.findRequest
             find(.showFindInterface)
         }
+    }
+
+    /// Puts a rendered page in the reading view. The old one is taken out first: replacing it puts each run in front
+    /// of all the old ones, which took seconds in a long document.
+    func show(_ page: NSAttributedString) {
+        guard let storage = reader.textStorage else { return }
+        storage.beginEditing()
+        storage.deleteCharacters(in: NSRange(location: 0, length: storage.length))
+        storage.append(page)
+        storage.endEditing()
     }
 
     private var visibleText: MDTextView { store.mode == .read ? reader : editor }
@@ -292,13 +302,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
 
     private func sourceOffsetAtReaderTop() -> Int {
         guard let storage = reader.textStorage, storage.length > 0 else { return 0 }
-        let index = reader.topVisibleCharacter()
-        if let value = storage.attribute(.mdSource, at: index, effectiveRange: nil) as? Int { return value }
-        var found = 0
-        storage.enumerateAttribute(.mdSource, in: NSRange(location: 0, length: index), options: .reverse) { value, _, stop in
-            if let value = value as? Int { found = value; stop.pointee = true }
-        }
-        return found
+        return store.rendered.sourceOffset(forRendered: reader.topVisibleCharacter())
     }
 
     private func performScroll(_ request: ScrollRequest) {

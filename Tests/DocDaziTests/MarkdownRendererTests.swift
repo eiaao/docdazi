@@ -109,7 +109,7 @@ extension MarkdownRendererTests {
         XCTAssertTrue(result.text.string.contains("Note\n"))
         XCTAssertTrue(result.text.string.contains("Internal packages are shared."))
         XCTAssertFalse(result.text.string.contains("[!NOTE]"))
-        let decorations = result.text.attribute(.mdBlocks, at: 0, effectiveRange: nil) as? [MDBlockDecoration]
+        let decorations = (result.text.attribute(.mdBlocks, at: 0, effectiveRange: nil) as? MDBlockStack)?.items
         XCTAssertEqual(decorations?.first?.kind, .alert)
     }
 
@@ -127,7 +127,7 @@ extension MarkdownRendererTests {
     func testCodeBlocksAreSingleBoxesWithCopyAndHighlighting() {
         let result = MarkdownRenderer().render("```swift\nlet value = \"hi\"\nreturn value\n```\n")
         let text = result.text.string as NSString
-        let decorations = result.text.attribute(.mdBlocks, at: 0, effectiveRange: nil) as? [MDBlockDecoration]
+        let decorations = (result.text.attribute(.mdBlocks, at: 0, effectiveRange: nil) as? MDBlockStack)?.items
         let box = decorations?.first
         XCTAssertEqual(box?.kind, .code)
         XCTAssertEqual(box?.code, "let value = \"hi\"\nreturn value")

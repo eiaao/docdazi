@@ -755,11 +755,23 @@ final class ReaderStore: ObservableObject {
         rendered = kind.isMarkdown ? renderer.render(source) : renderer.render(file: source, kind: kind)
         renderedTextVersion = textVersion
         renderVersion += 1
-        wordCount = resolvedLanguage == "zh-Hans" ? chineseReadingCount : source.split(whereSeparator: { $0.isWhitespace }).count
-        lineCount = source.isEmpty ? 0 : source.reduce(into: 1) { if $1 == "\n" { $0 += 1 } }
+        wordCount = resolvedLanguage == "zh-Hans" ? chineseReadingCount : spacedWordCount
+        lineCount = source.isEmpty ? 0 : source.utf8.reduce(into: 1) { if $1 == UInt8(ascii: "\n") { $0 += 1 } }
         let slides = kind.isMarkdown && source.contains("\n---") && Slides.split(source).count > 1
         if hasSlides != slides { hasSlides = slides }
         if remoteImagesAllowed { loadRemoteImages() }
+    }
+
+    /// Runs of anything but white space.
+    private var spacedWordCount: Int {
+        var count = 0
+        var inWord = false
+        for scalar in source.unicodeScalars {
+            let space = scalar.isASCII ? scalar == " " || (9...13).contains(scalar.value) : scalar.properties.isWhitespace
+            if !space && !inWord { count += 1 }
+            inWord = !space
+        }
+        return count
     }
 
     /// Count Han characters individually and each run of letters or digits as one word.
@@ -784,6 +796,9 @@ final class ReaderStore: ObservableObject {
     func rebuild() { renderNow() }
 
     func editorDidChange(_ text: String) {
+        // The editor's string is AppKit's own storage; walking it character by character is many times slower.
+        var text = text
+        text.makeContiguousUTF8()
         source = text
         if !isDirty { isDirty = true }
         renderPending = true

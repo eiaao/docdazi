@@ -26,11 +26,25 @@ struct RenderedDocument {
         for block in blocks { if block.source.location <= offset { best = block } else { break } }
         return best.rendered.location
     }
+
+    /// Where the text at a rendered offset comes from: the start of its block, or of the one before it.
+    func sourceOffset(forRendered offset: Int) -> Int {
+        guard offset < text.length else { return blocks.last?.source.location ?? 0 }
+        if let title = text.attribute(.mdSource, at: offset, effectiveRange: nil) as? Int { return title }
+        return blocks.last { $0.rendered.location <= offset }?.source.location ?? 0
+    }
 }
 
 struct RenderedBlock: Equatable {
     let source: NSRange
     let rendered: NSRange
+}
+
+private extension CodeBlock {
+    /// The code without the line break that ends its last line.
+    var shownCode: String { code.hasSuffix("\n") ? String(code.dropLast()) : code }
+    /// The first word after the fence.
+    var shownLanguage: String? { language?.split(whereSeparator: { $0 == " " || $0 == "{" || $0 == "," }).first.map(String.init) }
 }
 
 /// CommonMark + GitHub Flavored Markdown rendered to native attributed text. No browser runtime.
@@ -73,6 +87,47 @@ final class MarkdownRenderer {
         let alignment: NSTextAlignment
     }
 
+    /// The look every cell of a table shares.
+    private struct TableGrid {
+        let columns: Int
+        let headerFont: NSFont
+        let cellFont: NSFont
+        private let size: CGFloat
+        private let table = NSTextTable()
+        private let header = MDColors.dynamic(NSColor(white: 0, alpha: 0.04), NSColor(white: 1, alpha: 0.06))
+        private let stripe = MDColors.dynamic(NSColor(white: 0, alpha: 0.018), NSColor(white: 1, alpha: 0.025))
+
+        init(columns: Int, size: CGFloat, indent: CGFloat) {
+            self.columns = columns
+            self.size = size
+            headerFont = .systemFont(ofSize: size * 0.92, weight: .semibold)
+            cellFont = .systemFont(ofSize: size * 0.92)
+            table.numberOfColumns = columns
+            table.layoutAlgorithm = .automaticLayoutAlgorithm
+            table.collapsesBorders = true
+            table.hidesEmptyCells = false
+            table.setValue(100, type: .percentageValueType, for: .width)
+            if indent > 0 { table.setWidth(indent, type: .absoluteValueType, for: .margin, edge: .minX) }
+        }
+
+        func style(row: Int, column: Int, header isHeader: Bool, alignment: NSTextAlignment) -> NSParagraphStyle {
+            let block = NSTextTableBlock(table: table, startingRow: row, rowSpan: 1, startingColumn: column, columnSpan: 1)
+            block.setWidth(size * 0.45, type: .absoluteValueType, for: .padding, edge: .minY)
+            block.setWidth(size * 0.45, type: .absoluteValueType, for: .padding, edge: .maxY)
+            block.setWidth(size * 0.75, type: .absoluteValueType, for: .padding, edge: .minX)
+            block.setWidth(size * 0.75, type: .absoluteValueType, for: .padding, edge: .maxX)
+            block.setWidth(1, type: .absoluteValueType, for: .border)
+            block.setBorderColor(.separatorColor)
+            block.backgroundColor = isHeader ? header : (row.isMultiple(of: 2) ? stripe : .clear)
+            block.verticalAlignment = .middleAlignment
+            let style = NSMutableParagraphStyle()
+            style.textBlocks = [block]
+            style.lineSpacing = 2
+            style.alignment = alignment
+            return style
+        }
+    }
+
     private final class HTMLTable {
         var rows: [[TableCell]] = []
         var row: [TableCell]?
@@ -83,6 +138,8 @@ final class MarkdownRenderer {
     private var outline: [OutlineItem] = []
     private var blocks: [RenderedBlock] = []
     private var remote: [URL] = []
+    /// Picture files read for this render, which often shows the same one again.
+    private var files: [URL: NSImage] = [:]
     private var map = SourceMap("")
     private var source: NSString = ""
     private var decorations: [MDBlockDecoration] = []
@@ -98,6 +155,7 @@ final class MarkdownRenderer {
 
     init(size: CGFloat = 17, baseURL: URL? = nil, accent: NSColor = .controlAccentColor, language: String = "en") {
         self.size = size
+        bodyFont = .systemFont(ofSize: size)
         self.baseURL = baseURL
         self.accent = accent
         self.language = language
@@ -119,6 +177,7 @@ final class MarkdownRenderer {
             blocks.append(RenderedBlock(source: NSRange(location: 0, length: length), rendered: NSRange(location: 0, length: output.length)))
         }
         let document = Document(parsing: parseText, options: [.disableSmartOpts])
+        SyntaxHighlighter.prepare(document.children.compactMap { ($0 as? CodeBlock).map { (code: $0.shownCode, language: $0.shownLanguage) } })
         for child in document.children { block(child, Context()) }
         while !html.isEmpty { closeHTMLFrame(Context()) }
         return RenderedDocument(text: output.copy() as! NSAttributedString, outline: outline, source: text, blocks: blocks, remoteImages: remote)
@@ -168,7 +227,16 @@ final class MarkdownRenderer {
 
     // MARK: Output helpers
 
-    private var bodyFont: NSFont { .systemFont(ofSize: size) }
+    /// Asked for once: a long document uses it thousands of times.
+    private let bodyFont: NSFont
+    private var convertedFonts: [NSFont: [UInt: NSFont]] = [:]
+
+    private func converted(_ font: NSFont, _ trait: NSFontTraitMask) -> NSFont {
+        if let known = convertedFonts[font]?[trait.rawValue] { return known }
+        let result = NSFontManager.shared.convert(font, toHaveTrait: trait)
+        convertedFonts[font, default: [:]][trait.rawValue] = result
+        return result
+    }
 
     private func paragraphStyle(_ context: Context, spacing: CGFloat? = nil) -> NSMutableParagraphStyle {
         let style = NSMutableParagraphStyle()
@@ -187,14 +255,14 @@ final class MarkdownRenderer {
     private func append(_ string: String, _ attributes: Attributes) {
         guard !string.isEmpty else { return }
         var attributes = attributes
-        if !decorations.isEmpty { attributes[.mdBlocks] = decorations }
+        if !decorations.isEmpty { attributes[.mdBlocks] = MDBlockStack(decorations) }
         output.append(NSAttributedString(string: string, attributes: attributes))
     }
 
     private func append(_ text: NSAttributedString) {
         let start = output.length
         output.append(text)
-        if !decorations.isEmpty { output.addAttribute(.mdBlocks, value: decorations, range: NSRange(location: start, length: text.length)) }
+        if !decorations.isEmpty { output.addAttribute(.mdBlocks, value: MDBlockStack(decorations), range: NSRange(location: start, length: text.length)) }
     }
 
     private func appendAttachment(_ cell: NSTextAttachmentCell, _ attributes: Attributes) {
@@ -215,28 +283,14 @@ final class MarkdownRenderer {
     private func mark(_ node: Markup, from start: Int) {
         guard capturing == 0, output.length > start, let range = map.range(node.range) else { return }
         let rendered = NSRange(location: start, length: output.length - start)
-        output.addAttribute(.mdSource, value: range.location, range: rendered)
         blocks.append(RenderedBlock(source: range, rendered: rendered))
     }
 
     private func addDecoration(_ decoration: MDBlockDecoration, over range: NSRange) {
         decoration.range = range
         output.enumerateAttribute(.mdBlocks, in: range) { value, run, _ in
-            output.addAttribute(.mdBlocks, value: ((value as? [MDBlockDecoration]) ?? []) + [decoration], range: run)
+            output.addAttribute(.mdBlocks, value: MDBlockStack(((value as? MDBlockStack)?.items ?? []) + [decoration]), range: run)
         }
-    }
-
-    private func capture(_ body: () -> Void) -> NSMutableAttributedString {
-        let saved = output, savedDecorations = decorations
-        output = NSMutableAttributedString()
-        decorations = []
-        capturing += 1
-        body()
-        capturing -= 1
-        let result = output
-        output = saved
-        decorations = savedDecorations
-        return result
     }
 
     private func addOutline(title: String, level: Int, range: NSRange, source: Int) {
@@ -261,7 +315,7 @@ final class MarkdownRenderer {
             renderHeading(heading, context)
             mark(node, from: start)
         case let code as CodeBlock:
-            renderCode(code.code, info: code.language, context)
+            renderCode(code.shownCode, language: code.shownLanguage, context)
             mark(node, from: start)
         case let quote as BlockQuote:
             renderQuote(quote, context)
@@ -330,10 +384,7 @@ final class MarkdownRenderer {
         }
     }
 
-    private func renderCode(_ code: String, info: String?, _ context: Context) {
-        let language = info?.split(whereSeparator: { $0 == " " || $0 == "{" || $0 == "," }).first.map(String.init)
-        var text = code
-        if text.hasSuffix("\n") { text.removeLast() }
+    private func renderCode(_ text: String, language: String?, _ context: Context) {
         if language?.lowercased() == "math", math != nil {
             renderDisplayMath(text, context)
             return
@@ -365,10 +416,8 @@ final class MarkdownRenderer {
                 .font: NSFont.systemFont(ofSize: size * 0.72, weight: .medium), .foregroundColor: MDColors.caution]))
         }
         let characterWidth = (" " as NSString).size(withAttributes: [.font: font]).width
-        let lines = body.string as NSString
-        var location = 0
-        while location < lines.length {
-            let line = lines.lineRange(for: NSRange(location: location, length: 0))
+        let lines = body.mutableString
+        func style(first: Bool = false, last: Bool = false) -> NSParagraphStyle {
             let style = NSMutableParagraphStyle()
             style.headIndent = context.indent + 18
             style.firstLineHeadIndent = context.indent + 18
@@ -377,11 +426,17 @@ final class MarkdownRenderer {
             style.paragraphSpacing = 0
             style.defaultTabInterval = characterWidth * 4
             style.tabStops = []
-            if line.location == 0 { style.paragraphSpacingBefore = decoration.padTop + size * 0.35 }
-            if NSMaxRange(line) >= lines.length { style.paragraphSpacing = decoration.padBottom + size * 0.95 }
-            body.addAttribute(.paragraphStyle, value: style, range: line)
-            location = NSMaxRange(line)
+            if first { style.paragraphSpacingBefore = decoration.padTop + size * 0.35 }
+            if last { style.paragraphSpacing = decoration.padBottom + size * 0.95 }
+            return style
         }
+        // The first line has room above it and the last one below; those between share one style.
+        let firstLine = lines.lineRange(for: NSRange(location: 0, length: 0))
+        let lastLine = lines.lineRange(for: NSRange(location: lines.length - 1, length: 0))
+        let between = NSRange(location: NSMaxRange(firstLine), length: max(0, lastLine.location - NSMaxRange(firstLine)))
+        body.addAttribute(.paragraphStyle, value: style(first: true, last: firstLine == lastLine), range: firstLine)
+        if between.length > 0 { body.addAttribute(.paragraphStyle, value: style(), range: between) }
+        if firstLine != lastLine { body.addAttribute(.paragraphStyle, value: style(last: true), range: lastLine) }
         decorations.append(decoration)
         let start = output.length
         append(body)
@@ -599,64 +654,59 @@ final class MarkdownRenderer {
             }
         }
         let rows: [any Markup] = [table.head] + Array(table.body.children)
-        var cells: [[TableCell]] = []
-        for (rowIndex, row) in rows.enumerated() {
-            var line: [TableCell] = []
-            for (column, cell) in row.children.enumerated() {
-                let font = NSFont.systemFont(ofSize: size * 0.92, weight: rowIndex == 0 ? .semibold : .regular)
-                let text = capture {
+        let cells = rows.map { Array($0.children) }
+        let grid = TableGrid(columns: cells.map(\.count).max() ?? 0, size: size, indent: context.indent)
+        guard grid.columns > 0 else { return }
+        // Written straight into the page: a long document has tens of thousands of cells. What is in a cell is no
+        // block of its own.
+        capturing += 1
+        for (row, line) in cells.enumerated() {
+            for column in 0..<grid.columns {
+                let filled = column < line.count
+                let alignment = filled && column < alignments.count ? alignments[column] : .natural
+                let header = row == 0 && filled
+                let attributes: Attributes = [.font: header ? grid.headerFont : grid.cellFont, .foregroundColor: context.color,
+                                              .paragraphStyle: grid.style(row: row, column: column, header: header, alignment: alignment)]
+                let start = output.length
+                if filled {
                     let openFrames = html.count
-                    for child in cell.children { inline(child, attributes(context, font: font)) }
+                    for child in line[column].children { inline(child, attributes) }
                     closeInlineFrames(to: openFrames)
                 }
-                line.append(TableCell(text: text, header: rowIndex == 0, alignment: column < alignments.count ? alignments[column] : .natural))
+                endCell(from: start, attributes)
             }
-            cells.append(line)
         }
-        appendTable(cells, context)
+        capturing -= 1
+        endTable(context)
     }
 
+    /// The cells of an HTML table, whose size is known only once all of it was read.
     private func appendTable(_ rows: [[TableCell]], _ context: Context) {
-        let columns = rows.map(\.count).max() ?? 0
-        guard columns > 0 else { return }
-        let table = NSTextTable()
-        table.numberOfColumns = columns
-        table.layoutAlgorithm = .automaticLayoutAlgorithm
-        table.collapsesBorders = true
-        table.hidesEmptyCells = false
-        table.setValue(100, type: .percentageValueType, for: .width)
-        if context.indent > 0 { table.setWidth(context.indent, type: .absoluteValueType, for: .margin, edge: .minX) }
-        let header = MDColors.dynamic(NSColor(white: 0, alpha: 0.04), NSColor(white: 1, alpha: 0.06))
-        let stripe = MDColors.dynamic(NSColor(white: 0, alpha: 0.018), NSColor(white: 1, alpha: 0.025))
+        let grid = TableGrid(columns: rows.map(\.count).max() ?? 0, size: size, indent: context.indent)
+        guard grid.columns > 0 else { return }
         for (rowIndex, row) in rows.enumerated() {
-            for column in 0..<columns {
+            for column in 0..<grid.columns {
                 let cell = column < row.count ? row[column] : TableCell(text: NSAttributedString(), header: false, alignment: .natural)
-                let block = NSTextTableBlock(table: table, startingRow: rowIndex, rowSpan: 1, startingColumn: column, columnSpan: 1)
-                block.setWidth(size * 0.45, type: .absoluteValueType, for: .padding, edge: .minY)
-                block.setWidth(size * 0.45, type: .absoluteValueType, for: .padding, edge: .maxY)
-                block.setWidth(size * 0.75, type: .absoluteValueType, for: .padding, edge: .minX)
-                block.setWidth(size * 0.75, type: .absoluteValueType, for: .padding, edge: .maxX)
-                block.setWidth(1, type: .absoluteValueType, for: .border)
-                block.setBorderColor(.separatorColor)
-                block.backgroundColor = cell.header ? header : (rowIndex.isMultiple(of: 2) ? stripe : .clear)
-                block.verticalAlignment = .middleAlignment
-                let style = NSMutableParagraphStyle()
-                style.textBlocks = [block]
-                style.lineSpacing = 2
-                style.alignment = cell.alignment
-                let content = NSMutableAttributedString(attributedString: cell.text)
-                while let last = content.string.unicodeScalars.last, CharacterSet.whitespacesAndNewlines.contains(last) || last == "\u{2028}" {
-                    content.deleteCharacters(in: NSRange(location: content.length - 1, length: 1))
-                }
-                let font = NSFont.systemFont(ofSize: size * 0.92, weight: cell.header ? .semibold : .regular)
-                if content.length == 0 { content.append(NSAttributedString(string: " ", attributes: [.font: font])) }
-                content.append(NSAttributedString(string: "\n", attributes: [.font: font, .foregroundColor: context.color]))
-                content.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: content.length))
-                append(content)
+                let style = grid.style(row: rowIndex, column: column, header: cell.header, alignment: cell.alignment)
+                let start = output.length
+                append(cell.text)
+                output.addAttribute(.paragraphStyle, value: style, range: NSRange(location: start, length: output.length - start))
+                endCell(from: start, [.font: cell.header ? grid.headerFont : grid.cellFont, .foregroundColor: context.color, .paragraphStyle: style])
             }
         }
-        let spacer = paragraphStyle(context, spacing: 0)
-        append("\n", [.font: NSFont.systemFont(ofSize: size * 0.6), .paragraphStyle: spacer])
+        endTable(context)
+    }
+
+    /// White space at the end of a cell is dropped, and every cell is a paragraph.
+    private func endCell(from start: Int, _ attributes: Attributes) {
+        while output.length > start, let last = lastCharacter.flatMap(Unicode.Scalar.init), CharacterSet.whitespacesAndNewlines.contains(last) || last == "\u{2028}" {
+            output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
+        }
+        append(output.length == start ? " \n" : "\n", attributes)
+    }
+
+    private func endTable(_ context: Context) {
+        append("\n", [.font: NSFont.systemFont(ofSize: size * 0.6), .paragraphStyle: paragraphStyle(context, spacing: 0)])
     }
 
     // MARK: Inline content
@@ -682,10 +732,10 @@ final class MarkdownRenderer {
             }
             appendText(String(rest), styled)
         case is Strong:
-            a[.font] = NSFontManager.shared.convert(a[.font] as? NSFont ?? bodyFont, toHaveTrait: .boldFontMask)
+            a[.font] = converted(a[.font] as? NSFont ?? bodyFont, .boldFontMask)
             inlineChildren(node, a)
         case is Emphasis:
-            a[.font] = NSFontManager.shared.convert(a[.font] as? NSFont ?? bodyFont, toHaveTrait: .italicFontMask)
+            a[.font] = converted(a[.font] as? NSFont ?? bodyFont, .italicFontMask)
             inlineChildren(node, a)
         case is Strikethrough:
             a[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
@@ -777,8 +827,10 @@ final class MarkdownRenderer {
     private func loadImage(_ url: URL) -> NSImage? {
         switch url.scheme?.lowercased() {
         case "file"?:
+            if let known = files[url] { return known }
             guard let values = try? url.resourceValues(forKeys: [.fileSizeKey]), (values.fileSize ?? Int.max) <= 20_000_000 else { return nil }
-            return NSImage(contentsOf: url)
+            files[url] = NSImage(contentsOf: url)
+            return files[url]
         case "http"?, "https"?:
             if let image = remoteImage(url) { return image }
             if !remote.contains(url) { remote.append(url) }

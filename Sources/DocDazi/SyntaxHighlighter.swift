@@ -146,18 +146,52 @@ enum SyntaxHighlighter {
         return result
     }
 
-    /// Colored token ranges for the code found in `range` of `string`.
-    static func tokens(in string: String, range: NSRange, language: String?) -> [(NSRange, NSColor)] {
-        guard let language = canonical(language), let grammar = grammar(for: language), range.length > 0,
-              range.length < 300_000 else { return [] }
+    private final class Tokens {
+        let list: [(NSRange, NSColor)]
+        init(_ list: [(NSRange, NSColor)]) { self.list = list }
+    }
+
+    /// The tokens of code seen lately: a document is rendered again after every pause in typing, and its code
+    /// is mostly the same.
+    private static let known: NSCache<NSString, Tokens> = {
+        let cache = NSCache<NSString, Tokens>()
+        cache.totalCostLimit = 8_000_000
+        return cache
+    }()
+
+    private static func tokens(of code: String, language: String, _ grammar: Grammar) -> [(NSRange, NSColor)] {
+        let key = (language + "\n" + code) as NSString
+        if let tokens = known.object(forKey: key) { return tokens.list }
         var result: [(NSRange, NSColor)] = []
-        for match in grammar.regex.matches(in: string, range: range) {
+        let length = (code as NSString).length
+        for match in grammar.regex.matches(in: code, range: NSRange(location: 0, length: length)) {
             for group in 1...grammar.colors.count where match.range(at: group).location != NSNotFound {
                 result.append((match.range(at: group), grammar.colors[group - 1]))
                 break
             }
         }
+        known.setObject(Tokens(result), forKey: key, cost: length)
         return result
+    }
+
+    /// Works out the tokens of many pieces of code on all cores, for `tokens(in:range:language:)` to find.
+    static func prepare(_ codes: [(code: String, language: String?)]) {
+        // The grammars are made here, one after another; the threads only read them.
+        let jobs = codes.compactMap { item -> (String, String, Grammar)? in
+            guard !item.code.isEmpty, item.code.utf16.count < 300_000, let language = canonical(item.language),
+                  let grammar = grammar(for: language) else { return nil }
+            return (item.code, language, grammar)
+        }
+        DispatchQueue.concurrentPerform(iterations: jobs.count) { _ = tokens(of: jobs[$0].0, language: jobs[$0].1, jobs[$0].2) }
+    }
+
+    /// Colored token ranges for the code found in `range` of `string`.
+    static func tokens(in string: String, range: NSRange, language: String?) -> [(NSRange, NSColor)] {
+        guard let language = canonical(language), let grammar = grammar(for: language), range.length > 0,
+              range.length < 300_000 else { return [] }
+        return tokens(of: (string as NSString).substring(with: range), language: language, grammar).map {
+            (NSRange(location: range.location + $0.0.location, length: $0.0.length), $0.1)
+        }
     }
 
     /// Applies syntax colors to `range` of `text`, which must contain only the code.

@@ -143,9 +143,28 @@ enum GFM {
     private static let autolinkPattern = try! NSRegularExpression(
         pattern: #"(?:(?:https?|ftp)://|www\.)[^\s<]+|[A-Za-z0-9._+\-]+@[A-Za-z0-9\-_]+(?:\.[A-Za-z0-9\-_]+)+"#, options: [.caseInsensitive])
 
+    /// Whether the text has a `.` and one of `@`, `:/` or `w.`. Most text has not, and is spared the pattern,
+    /// which tries every word of it.
+    private static func mayHaveAutolink(_ text: String) -> Bool {
+        var dot = false, start = false, last: UInt8 = 0
+        for byte in text.utf8 {
+            switch byte {
+            case UInt8(ascii: "."):
+                dot = true
+                if last == UInt8(ascii: "w") || last == UInt8(ascii: "W") { start = true }
+            case UInt8(ascii: "@"): start = true
+            case UInt8(ascii: "/") where last == UInt8(ascii: ":"): start = true
+            default: break
+            }
+            if dot && start { return true }
+            last = byte
+        }
+        return false
+    }
+
     /// GFM extended autolinks (www., http(s)://, ftp:// and e-mail addresses) found in plain text.
     static func autolinks(in text: String) -> [(NSRange, URL)] {
-        guard text.contains(".") else { return [] }
+        guard mayHaveAutolink(text) else { return [] }
         let ns = text as NSString
         var links: [(NSRange, URL)] = []
         for match in autolinkPattern.matches(in: text, range: NSRange(location: 0, length: ns.length)) {

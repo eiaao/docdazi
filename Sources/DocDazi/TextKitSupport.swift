@@ -7,7 +7,7 @@ extension NSAttributedString.Key {
     static let mdConceal = NSAttributedString.Key("MDConceal")
     /// A one-character glyph drawn in place of the source character (list bullets).
     static let mdGlyph = NSAttributedString.Key("MDGlyph")
-    /// UTF-16 offset in the Markdown source where the rendered block starts.
+    /// Where the title of an alert starts in the source; the other text belongs to a `RenderedBlock`.
     static let mdSource = NSAttributedString.Key("MDSource")
     /// UTF-16 offset of a task list checkbox (`[`) in the Markdown source.
     static let mdTask = NSAttributedString.Key("MDTask")
@@ -67,6 +67,22 @@ final class MDBlockDecoration: NSObject {
     var runnable = false
     var runRect: NSRect?
     init(_ kind: Kind) { self.kind = kind }
+}
+
+/// The value of `.mdBlocks`: the blocks around a piece of text, from the outside in. Not a plain array, which
+/// hashes by its count alone: AppKit keeps every set of attributes in one hash table, and with an array for
+/// each code block they all met in one place. A document of 1 MB took minutes.
+final class MDBlockStack: NSObject {
+    let items: [MDBlockDecoration]
+
+    init(_ items: [MDBlockDecoration]) { self.items = items }
+
+    override func isEqual(_ object: Any?) -> Bool { (object as? MDBlockStack)?.items.elementsEqual(items, by: ===) == true }
+    override var hash: Int {
+        var hasher = Hasher()
+        for item in items { hasher.combine(ObjectIdentifier(item)) }
+        return hasher.finalize()
+    }
 }
 
 /// Image attachment that shrinks to the available line width.
@@ -159,10 +175,10 @@ final class MDLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         guard let storage = textStorage, let container = textContainers.first else { return 0 }
         let character = characterIndexForGlyph(at: glyphIndex)
         guard character < storage.length else { return 0 }
-        let line = (storage.string as NSString).lineRange(for: NSRange(location: character, length: 0))
+        let line = storage.mutableString.lineRange(for: NSRange(location: character, length: 0))
         var image: MDBlockDecoration?
         storage.enumerateAttribute(.mdBlocks, in: line) { value, _, stop in
-            if let found = (value as? [MDBlockDecoration])?.first(where: { $0.kind == .image }) { image = found; stop.pointee = true }
+            if let found = (value as? MDBlockStack)?.items.first(where: { $0.kind == .image }) { image = found; stop.pointee = true }
         }
         guard let image else {
             // As TextKit does on its own: no space above the first paragraph of the text.
@@ -183,9 +199,11 @@ final class MDLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         guard let storage = textStorage, glyphRange.length > 0 else { return 0 }
         let first = charIndexes[0], last = charIndexes[glyphRange.length - 1]
         guard first <= last, last < storage.length else { return 0 }
-        var special = false
-        storage.enumerateAttributes(in: NSRange(location: first, length: last - first + 1)) { attrs, _, stop in
-            if attrs[.mdConceal] != nil || attrs[.mdGlyph] != nil { special = true; stop.pointee = true }
+        // Asked for by name: handing over every attribute of every run took most of the time glyphs take.
+        let characters = NSRange(location: first, length: last - first + 1)
+        let special = [NSAttributedString.Key.mdConceal, .mdGlyph].contains { key in
+            var run = NSRange()
+            return storage.attribute(key, at: first, longestEffectiveRange: &run, in: characters) != nil || run.length < characters.length
         }
         guard special else { return 0 }
         var newProps = Array(UnsafeBufferPointer(start: props, count: glyphRange.length))
@@ -231,7 +249,7 @@ final class MDLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
         var seen = Set<ObjectIdentifier>()
         storage.enumerateAttribute(.mdBlocks, in: chars) { value, _, _ in
-            guard let list = value as? [MDBlockDecoration] else { return }
+            guard let list = (value as? MDBlockStack)?.items else { return }
             for decoration in list where seen.insert(ObjectIdentifier(decoration)).inserted {
                 draw(decoration, origin: origin, container: container)
             }
@@ -531,8 +549,8 @@ final class MDTextView: NSTextView {
         let local = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
         let glyph = layout.glyphIndex(for: local, in: container)
         let index = min(storage.length - 1, layout.characterIndexForGlyph(at: glyph))
-        let list = storage.attribute(.mdBlocks, at: index, effectiveRange: nil) as? [MDBlockDecoration]
-        return list?.last(where: { $0.kind == .code && $0.copyRect != nil })
+        let list = storage.attribute(.mdBlocks, at: index, effectiveRange: nil) as? MDBlockStack
+        return list?.items.last(where: { $0.kind == .code && $0.copyRect != nil })
     }
 
     func characterIndex(at point: NSPoint) -> Int? {

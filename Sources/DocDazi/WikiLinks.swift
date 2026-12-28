@@ -12,7 +12,7 @@ enum WikiLinks {
     static let scheme = "x-docdazi-wiki"
 
     static func spans(in text: String) -> [Span] {
-        guard text.contains("[[") else { return [] }
+        guard text.utf8.contains(UInt8(ascii: "[")), text.contains("[[") else { return [] }
         var spans: [Span] = []
         var index = text.startIndex
         while let open = text.range(of: "[[", range: index..<text.endIndex) {

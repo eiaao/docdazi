@@ -562,7 +562,7 @@ final class MarkdownStyler {
         for decoration in blocks.sorted(by: { $0.range.location == $1.range.location ? $0.range.length > $1.range.length : $0.range.location < $1.range.location }) {
             guard let clipped = clip(decoration.range) else { continue }
             storage.enumerateAttribute(.mdBlocks, in: clipped) { value, run, _ in
-                storage.addAttribute(.mdBlocks, value: ((value as? [MDBlockDecoration]) ?? []) + [decoration], range: run)
+                storage.addAttribute(.mdBlocks, value: MDBlockStack(((value as? MDBlockStack)?.items ?? []) + [decoration]), range: run)
             }
         }
         if live {
