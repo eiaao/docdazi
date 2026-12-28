@@ -105,9 +105,9 @@ struct PageChanges {
     }
 
     /// A table cell that says something else now.
-    struct Cell: Equatable { let range: NSRange, was: String, now: String, place: Int, key: Int }
-    /// Table rows that went, before what is at `location` now.
-    struct Cut: Equatable { let location: Int, rows: [[String]], place: Int, key: Int }
+    struct Cell: Equatable { let range: NSRange, was: String, now: String, place: Int, key: Int, columns: Int }
+    /// Table rows that went, before what is at `location` now: the row with these cells, or what comes after the table.
+    struct Cut: Equatable { let location: Int, cells: [NSRange], rows: [[String]], place: Int, key: Int }
 
     private(set) var groups: [Group] = []
     private(set) var newRows: [NSRange] = []
@@ -311,7 +311,7 @@ struct PageChanges {
             for (column, cell) in table[row].enumerated() {
                 let was = column < old[before].count ? old[before][column] : "", says = column < now[index].count ? now[index][column] : ""
                 guard was != says else { continue }
-                cells.append(Cell(range: cell, was: was, now: says, place: place, key: key))
+                cells.append(Cell(range: cell, was: was, now: says, place: place, key: key, columns: table[row].count))
                 target(cell)
             }
         }
@@ -325,7 +325,7 @@ struct PageChanges {
             // Rows above the first of the body are the head's.
             let row = max(1, rows.lowerBound + at)
             let location = row < table.count ? table[row][0].location : NSMaxRange(table[table.count - 1].last!)
-            cuts.append(Cut(location: location, rows: lost, place: place, key: key))
+            cuts.append(Cut(location: location, cells: row < table.count ? table[row] : [], rows: lost, place: place, key: key))
             target(NSRange(location: location, length: 0))
         }
     }

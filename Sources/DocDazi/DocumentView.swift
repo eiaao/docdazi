@@ -134,6 +134,9 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
     private var unreadWords: [PageChanges.Group] = []
     private var changeRequest = 0
     private var cellPopover: NSPopover?
+    /// What the earlier text on the page was made for.
+    private var earlierRequest = -1
+    private var earlierShown: (request: Int, all: Bool, open: Set<Int>)?
 
     init(store: ReaderStore) {
         self.store = store
@@ -157,6 +160,8 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
             text.onRunCode = { [weak self] code, language in self?.store.runCode(code, language: language) }
             text.onPasteImage = { [weak self] image in self?.store.saveImage(image) }
             text.onChangedCell = { [weak self] cell, rect in self?.show(cell, at: rect) }
+            text.onChangeBar = { [weak self] group in self?.toggle(group.key) }
+            text.onReturn = { [weak self] in self?.openChange() ?? false }
             text.localize = { [weak store] key in store?.t(key) ?? key }
             text.onFocus = { [weak self] in
                 guard let self else { return }
@@ -233,6 +238,8 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
             renderVersion = store.renderVersion
             let origin = readerScroll.contentView.bounds.origin
             let selection = reader.selectedRange()
+            // What was put on another document's page is nothing to this one.
+            if !sameDocument { reader.earlier = [] }
             show(store.rendered.text)
             // Replacing the text leaves the selection at its end, and NSTextView scrolls the selection
             // back into view whenever it resizes, so put it back (or at the top for a new document).
@@ -445,6 +452,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
             }
         }
         reader.here = store.changeAt.flatMap { reader.pageChanges.group(of: $0)?.range }
+        showEarlier()
         goToRequestedChange()
     }
 
@@ -459,7 +467,102 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
         reader.lineChanges = page.marks
         reader.here = store.changeAt.flatMap { page.group(of: $0)?.range }
         unreadWords = page.groups.filter(\.hasWords)
+        earlierShown = nil
+        showEarlier()
         paintWords()
+    }
+
+    /// Puts what stood on the page before where it was: a line for what was taken out, the text itself where that was asked for.
+    private func showEarlier() {
+        let page = reader.pageChanges
+        let wanted = (request: readerMarksRequest, all: store.showsOriginals, open: store.openChanges)
+        if let shown = earlierShown, shown == wanted { return markHere() }
+        earlierShown = wanted
+        guard !page.groups.isEmpty, let old = readerMarked?.result.old?.components(separatedBy: "\n") else {
+            if !reader.earlier.isEmpty { reader.keepingPlace { reader.earlier = [] } }
+            return
+        }
+        let known = Dictionary(grouping: reader.earlier, by: \.key)
+        var items: [EarlierText] = []
+        func add(_ item: EarlierText) {
+            // One that stays as it is keeps its view, and the words that were found in it.
+            if let same = known[item.key]?.first(where: { $0.place == item.place && $0.isOpen == item.isOpen && $0.title == item.title }), sameRequest { items.append(same); return }
+            item.onToggle = { [weak self] in self?.toggle(item.key) }
+            items.append(item)
+        }
+        let sameRequest = earlierRequest == readerMarksRequest
+        earlierRequest = readerMarksRequest
+        for group in page.groups {
+            let open = store.isOpen(group.key), lines = old[group.old]
+            switch group.kind {
+            case .added: break
+            case .deleted, .hidden:
+                let count = group.old.count
+                let says = !page.byLine ? store.t(group.kind == .hidden ? "Aquí cambió algo que no se ve en la página." : "Aquí se quitó un trozo.")
+                    : count == 1 ? store.t("Aquí se quitó una línea.") : String(format: store.t("Aquí se quitaron %d líneas."), count)
+                let hidden = group.kind == .hidden
+                add(EarlierText(key: group.key, places: group.places, place: .above(group.range.location), title: titled(says, open), isOpen: open,
+                                label: page.byLine ? nil : store.t(hidden ? "Antes" : "Quitado"), isPlain: page.byLine) { [unowned self] in
+                    Self.struck(hidden ? code(lines) : earlierText(lines))
+                })
+            case .modified where group.hasWords && open:
+                add(EarlierText(key: group.key, places: group.places, place: .above(group.range.location), isOpen: true,
+                                label: page.byLine ? nil : store.t("Antes"), isPlain: page.byLine) { [unowned self] in earlierText(lines) })
+            case .modified: break
+            }
+        }
+        for cut in page.cuts {
+            let open = store.isOpen(cut.key)
+            let says = cut.rows.count == 1 ? store.t("Aquí se quitó una fila.") : String(format: store.t("Aquí se quitaron %d filas."), cut.rows.count)
+            add(EarlierText(key: cut.key, places: [cut.place], place: cut.cells.isEmpty ? .above(cut.location) : .row(cut.cells), title: titled(says, open), isOpen: open) { [unowned self] in
+                earlierRenderer().earlier(rows: cut.rows)
+            })
+        }
+        for cell in page.cells where store.isOpen(cell.key) {
+            add(EarlierText(key: cell.key, places: [cell.place], place: .cell(cell.range, columns: cell.columns), isOpen: true) { [unowned self] in
+                NSAttributedString(string: "\(store.t("Antes")): \(cell.was.isEmpty ? store.t("vacío") : cell.was)",
+                                   attributes: [.font: NSFont.systemFont(ofSize: store.fontSize * 0.8), .foregroundColor: NSColor.secondaryLabelColor])
+            })
+        }
+        reader.keepingPlace { reader.earlier = items }
+        markHere()
+        // The words that went are to be marked in what was opened just now.
+        let opened = Set(items.filter { $0.title == nil && $0.isOpen && known[$0.key]?.contains(where: { $0.isOpen }) != true }.map(\.key))
+        unreadWords += page.groups.filter { group in group.hasWords && opened.contains(group.key) && !unreadWords.contains { $0.key == group.key } }
+        paintWords()
+    }
+
+    private func markHere() {
+        for item in reader.earlier where item.title != nil { item.view.isHere = store.changeAt.map(item.places.contains) ?? false }
+    }
+
+    private func titled(_ says: String, _ open: Bool) -> String { "\(says) \(store.t(open ? "Ocultar" : "Ver"))" }
+
+    private static func struck(_ text: NSAttributedString) -> NSAttributedString {
+        let struck = NSMutableAttributedString(attributedString: text)
+        EarlierText.strike(NSRange(location: 0, length: struck.length), in: struck)
+        return struck
+    }
+
+    /// Opens or closes the earlier text of a place, by a click on its bar or its line.
+    private func toggle(_ key: Int) {
+        store.toggleChange(key)
+        showEarlier()
+        // What came in above the first line on the screen is brought into view.
+        guard store.isOpen(key), let item = reader.earlier.first(where: { $0.key == key && $0.isOpen }), item.view.superview === reader else { return }
+        let top = reader.visibleRect.minY + store.topInset
+        if item.view.frame.minY < top {
+            let clip = readerScroll.contentView
+            clip.scroll(to: NSPoint(x: 0, y: max(-store.topInset, item.view.frame.minY - 40 - store.topInset)))
+            readerScroll.reflectScrolledClipView(clip)
+        }
+    }
+
+    /// Return, at the place gone to last.
+    private func openChange() -> Bool {
+        guard let place = store.changeAt, let group = reader.pageChanges.group(of: place), group.kind != .added else { return false }
+        if !store.isOpen(group.key), let cell = reader.pageChanges.cells.first(where: { $0.place == place }) { reader.show(cell) } else { toggle(group.key) }
+        return true
     }
 
     /// Colours the words that changed in what is on the screen or about to be.
@@ -471,13 +574,17 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
         unreadWords.removeAll { NSIntersectionRange($0.range, near).length > 0 }
         let request = readerMarksRequest
         for group in groups where group.range.length <= Self.mostCompared {
-            let before = earlierText(old[group.old]), now = storage.attributedSubstring(from: group.range)
+            let opened = reader.earlier.first { $0.key == group.key && $0.title == nil && $0.isOpen }
+            let before = opened?.text ?? earlierText(old[group.old]), now = storage.attributedSubstring(from: group.range)
             Task.detached(priority: .userInitiated) { [weak self] in
                 let words = WordDiff.words(in: now, NSRange(location: 0, length: now.length))
-                let found = WordDiff.compare(WordDiff.words(in: before, NSRange(location: 0, length: before.length)), words)
+                let earlier = WordDiff.words(in: before, NSRange(location: 0, length: before.length))
+                let found = WordDiff.compare(earlier, words)
                 let ranges = found.map { WordDiff.ranges($0.now, of: words) } ?? []
+                let gone = found.map { WordDiff.ranges($0.old, of: earlier) } ?? []
                 await MainActor.run { [weak self] in
                     guard let self, self.readerMarksRequest == request else { return }
+                    opened?.strike(gone)
                     for range in ranges {
                         self.reader.layoutManager?.addTemporaryAttribute(.backgroundColor, value: MDColors.new,
                                                                          forCharacterRange: NSRange(location: group.range.location + range.location, length: range.length))
@@ -492,11 +599,24 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
 
     /// Earlier lines as they read on this page.
     private func earlierText(_ lines: ArraySlice<String>) -> NSAttributedString {
-        if reader.pageChanges.byLine { return NSAttributedString(string: lines.joined(separator: "\n")) }
-        let indent = lines.filter { !$0.allSatisfy(\.isWhitespace) }.map { $0.prefix { $0 == " " || $0 == "\t" }.count }.min() ?? 0
-        let renderer = MarkdownRenderer(size: store.fontSize, accent: store.accentNSColor, language: store.resolvedLanguage)
+        reader.pageChanges.byLine ? code(lines) : earlierRenderer().earlier(lines)
+    }
+
+    private func earlierRenderer() -> MarkdownRenderer {
+        let renderer = MarkdownRenderer(size: store.fontSize * 0.94, accent: store.accentNSColor, language: store.resolvedLanguage)
         renderer.dark = store.isDark
-        return renderer.render(lines.map { String($0.dropFirst(indent)) }.joined(separator: "\n")).text
+        // Formulas and diagrams as they are written.
+        renderer.math = { _, _ in nil }
+        return renderer
+    }
+
+    /// Lines as they are written: in the font of the page where that shows the file line by line.
+    private func code(_ lines: ArraySlice<String>) -> NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = store.fontSize * (store.kind == .text ? 0.3 : 0.22)
+        if store.kind != .text, reader.pageChanges.byLine { style.headIndent = 18; style.firstLineHeadIndent = 18 }
+        let font = store.kind == .text ? NSFont.systemFont(ofSize: store.fontSize) : NSFont.monospacedSystemFont(ofSize: store.fontSize * 0.8, weight: .regular)
+        return NSAttributedString(string: lines.joined(separator: "\n"), attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: style])
     }
 
     /// Goes to the change that was asked for, once its marks are on the page and the page has its size.
@@ -527,7 +647,9 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
         if !fits {
             reader.scrollCharacterToTop(target.location, offset: 0)
             let height = target.length > 20_000 ? room : reader.area(of: target).height
-            reader.scrollCharacterToTop(target.location, offset: max(40, (room - height) / 3))
+            // With what is shown above it, as far as there is room for both.
+            let above = reader.mdLayoutManager?.room(above: target.location) ?? 0
+            reader.scrollCharacterToTop(target.location, offset: min(max(40, (room - height - above) / 3) + above, max(40, room - 60)))
         }
         if let cell = reader.pageChanges.cells.first(where: { $0.place == place }) { reader.show(cell) }
     }
@@ -589,6 +711,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
                 self?.syncReaderToEditor()
             }
         }
+        if (notification.object as? NSView) === readerScroll.contentView { reader.showEarlier() }
         // The outline highlight and the footer percentage redraw the window's SwiftUI layer, sidebar
         // included. Updating them on every frame made scrolling stutter, so do it at most 4 times a second.
         guard !spyScheduled else { return }

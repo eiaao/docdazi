@@ -62,6 +62,9 @@ final class ReaderStore: ObservableObject {
     @Published private(set) var changeAt: Int?
     /// A place to bring into view, once it is known where on the page it is.
     @Published private(set) var changeRequest = (id: 0, place: 0)
+    /// All of the earlier text is shown, or that of the places in `openChanges` (the line they were at).
+    @Published private(set) var showsOriginals = false
+    @Published private(set) var openChanges = Set<Int>()
     /// The page has no lines of the file to mark (`PageChanges.offPage`).
     @Published private(set) var changesOffPage = false
     /// The text of a file as it was, in a tab of its own; `gone`: the file was deleted.
@@ -1091,7 +1094,13 @@ final class ReaderStore: ObservableObject {
         guard found != lineChanges else { return }
         let before = changeAt.flatMap { lineChanges?.changes[$0] }
         lineChanges = found
-        guard let found else { changeAt = nil; changesOffPage = false; return }
+        guard let found else {
+            changeAt = nil
+            changesOffPage = false
+            showsOriginals = false
+            openChanges = []
+            return
+        }
         changesOffPage = PageChanges.isOffPage(kind, source)
         // The earlier text is the same until the file is seen: the place is known by where it was in that.
         changeAt = before.flatMap { before in
@@ -1111,6 +1120,20 @@ final class ReaderStore: ObservableObject {
         guard let count = lineChanges?.changes.count, place < count, !changesOffPage else { return }
         changeAt = place
         changeRequest = (changeRequest.id + 1, place)
+    }
+
+    func isOpen(_ key: Int) -> Bool { showsOriginals || openChanges.contains(key) }
+
+    /// Opens or closes the earlier text of a place.
+    func toggleChange(_ key: Int) {
+        // The others stay open, one by one.
+        if showsOriginals { openChanges = Set(lineChanges?.changes.map(\.old.lowerBound) ?? []); showsOriginals = false }
+        if openChanges.remove(key) == nil { openChanges.insert(key) }
+    }
+
+    func toggleOriginals() {
+        showsOriginals.toggle()
+        openChanges = []
     }
 
     /// In the source, where every change has a line.

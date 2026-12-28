@@ -26,6 +26,16 @@ enum ReaderLanguage {
     }
 
     static let english: [String: String] = [
+        "Muestra u oculta el texto anterior de todos los cambios": "Show or hide the earlier text of every change",
+        "Texto anterior": "Earlier text",
+        "Ver": "Show",
+        "Aquí cambió algo que no se ve en la página.": "Something changed here that the page does not show.",
+        "Aquí se quitó un trozo.": "Something was removed here.",
+        "Quitado": "Removed",
+        "Aquí se quitó una fila.": "A row was removed here.",
+        "Aquí se quitaron %d filas.": "%d rows were removed here.",
+        "Aquí se quitó una línea.": "A line was removed here.",
+        "Aquí se quitaron %d líneas.": "%d lines were removed here.",
         "Antes": "Before",
         "vacío": "empty",
         "Ahora": "Now",

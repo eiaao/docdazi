@@ -182,6 +182,11 @@ struct ChangeBar: View {
             Button(store.t("Ver el texto anterior")) { changes.showOld(of: store) }.fixedSize()
         } else if store.changesOffPage {
             Button(store.t("Ver el código fuente")) { store.showChangeInSource() }.fixedSize()
+        } else if count > 0 {
+            Button(store.t("Texto anterior")) { store.toggleOriginals() }.fixedSize()
+                .buttonStyle(ChangeButtonStyle(active: store.showsOriginals ? store.accentColor : nil))
+                .accessibilityAddTraits(store.showsOriginals ? .isSelected : [])
+                .tip(store.t("Muestra u oculta el texto anterior de todos los cambios"))
         }
         Spacer(minLength: 0)
         Button { Task { await changes.see(store) } } label: { Label(store.t("Visto"), systemImage: "checkmark").fixedSize() }
@@ -219,13 +224,15 @@ struct ChangeBar: View {
 
 private struct ChangeButtonStyle: ButtonStyle {
     var prominent = false
+    /// The colour of one that is on.
+    var active: Color?
     @Environment(\.isEnabled) private var enabled
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 11.5, weight: prominent ? .medium : .regular))
-            .foregroundStyle(prominent ? Color.white : Color.primary.opacity(0.85))
+            .foregroundStyle(prominent ? Color.white : active ?? Color.primary.opacity(0.85))
             .padding(.horizontal, 9).frame(height: 24)
             .background(prominent ? Color(red: 0.04, green: 0.44, blue: 0.85) : Color.primary.opacity(hovering && enabled ? 0.1 : 0.05), in: RoundedRectangle(cornerRadius: 7))
             .opacity(!enabled ? 0.4 : configuration.isPressed ? 0.7 : 1)

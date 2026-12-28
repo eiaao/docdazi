@@ -53,7 +53,7 @@ struct ShortcutsView: View {
             ]),
             (store.t("Navegación"), [
                 (store.t("Título anterior"), "⌥ ⌘ ↑"), (store.t("Título siguiente"), "⌥ ⌘ ↓"),
-                (store.t("Cambio anterior"), "⌃ ⌘ ↑"), (store.t("Cambio siguiente"), "⌃ ⌘ ↓"), (store.t("Visto"), "⌘ D"), (store.t("Atajos de teclado"), "⌘ /")
+                (store.t("Cambio anterior"), "⌃ ⌘ ↑"), (store.t("Cambio siguiente"), "⌃ ⌘ ↓"), (store.t("Ver el texto anterior"), "↩"), (store.t("Visto"), "⌘ D"), (store.t("Atajos de teclado"), "⌘ /")
             ])
         ]
     }

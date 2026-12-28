@@ -53,6 +53,8 @@ enum MDColors {
     static let newSoft = dynamic(hex(0x28A745).withAlphaComponent(0.09), hex(0x28A745).withAlphaComponent(0.15))
     static let gone = dynamic(hex(0xFF3B30).withAlphaComponent(0.2), hex(0xFF3B30).withAlphaComponent(0.36))
     static let goneSoft = dynamic(hex(0xFF3B30).withAlphaComponent(0.07), hex(0xFF3B30).withAlphaComponent(0.13))
+    /// The page itself, behind the text.
+    static let paper = dynamic(NSColor(red: 0.985, green: 0.981, blue: 0.967, alpha: 1), NSColor(red: 0.085, green: 0.095, blue: 0.11, alpha: 1))
     static let changedSoft = hex(0x0A84FF).withAlphaComponent(0.08)
     static let changedCell = hex(0x0A84FF).withAlphaComponent(0.13)
 }
@@ -189,14 +191,47 @@ final class MDLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         storage.enumerateAttribute(.mdBlocks, in: line) { value, _, stop in
             if let found = (value as? MDBlockStack)?.items.first(where: { $0.kind == .image }) { image = found; stop.pointee = true }
         }
+        let room = self.room(above: line.location)
         guard let image else {
             // As TextKit does on its own: no space above the first paragraph of the text.
-            guard character > 0 else { return 0 }
-            return (storage.attribute(.paragraphStyle, at: character, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacingBefore ?? 0
+            guard character > 0 else { return room }
+            return room + ((storage.attribute(.paragraphStyle, at: character, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacingBefore ?? 0)
         }
         let width = max(0, container.size.width - container.lineFragmentPadding * 2 - image.indent)
         let scale = min(1, width / max(1, image.imageSize.width))
         return image.imageSize.height * scale + 14
+    }
+
+    /// As the paragraph style says; room for what stood after the last paragraph comes on top.
+    func layoutManager(_ layoutManager: NSLayoutManager, paragraphSpacingAfterGlyphAt glyphIndex: Int,
+                       withProposedLineFragmentRect rect: NSRect) -> CGFloat {
+        guard let storage = textStorage else { return 0 }
+        let character = min(characterIndexForGlyph(at: glyphIndex), storage.length - 1)
+        let spacing = (storage.attribute(.paragraphStyle, at: character, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacing ?? 0
+        guard rooms[storage.length] != nil, NSMaxRange(storage.mutableString.paragraphRange(for: NSRange(location: character, length: 0))) == storage.length else { return spacing }
+        return spacing + room(above: storage.length)
+    }
+
+    /// What is shown above the paragraphs that begin at these characters, from top to bottom. Not part of the text.
+    private(set) var rooms: [Int: [EarlierText]] = [:]
+
+    func room(above character: Int) -> CGFloat {
+        guard !rooms.isEmpty, let list = rooms[character], let container = textContainers.first else { return 0 }
+        let width = container.size.width - container.lineFragmentPadding * 2
+        return MainActor.assumeIsolated { list.reduce(0) { $0 + $1.height(width) } }
+    }
+
+    func setRooms(_ new: [Int: [EarlierText]]) {
+        guard let storage = textStorage else { return }
+        let changed = Set(rooms.keys).union(new.keys).filter { character in
+            guard let a = rooms[character], let b = new[character] else { return true }
+            return !a.elementsEqual(b, by: ===)
+        }
+        rooms = new
+        for character in changed where storage.length > 0 {
+            let paragraph = storage.mutableString.paragraphRange(for: NSRange(location: min(character, storage.length - 1), length: 0))
+            invalidateLayout(forCharacterRange: paragraph, actualCharacterRange: nil)
+        }
     }
 
     // MARK: Glyph generation
@@ -403,6 +438,12 @@ final class MDTextView: NSTextView {
     var pageChanges = PageChanges() { didSet { needsDisplay = true } }
     /// The change gone to last.
     var here: NSRange? { didSet { if here != oldValue { needsDisplay = true } } }
+    /// What stood on the page before, and is shown there without being part of its text.
+    var earlier: [EarlierText] = [] { didSet { placeEarlier(old: oldValue) } }
+    /// A click on the bar beside a change.
+    var onChangeBar: ((PageChanges.Group) -> Void)?
+    /// Return, on the reading page; false when it means nothing there.
+    var onReturn: (() -> Bool)?
     /// A click on a table cell that says something else now, and where the cell is.
     var onChangedCell: ((PageChanges.Cell, NSRect) -> Void)?
     var onFocus: (() -> Void)?
@@ -507,7 +548,8 @@ final class MDTextView: NSTextView {
         }
         let x = origin.x - 6
         for change in lineChanges {
-            guard change.kind != .hidden, let area = lines(change.range) else { continue }
+            // On the reading page a line says that something was there.
+            guard change.kind != .hidden, change.kind != .deleted || isEditable, let area = lines(change.range) else { continue }
             if change.range.length > 0 {
                 (change.kind == .added ? NSColor.systemGreen : NSColor.systemBlue).withAlphaComponent(0.8).setFill()
                 NSRect(x: x, y: area.minY, width: 3, height: area.height).fill()
@@ -585,8 +627,100 @@ final class MDTextView: NSTextView {
         if textContainerInset != inset { textContainerInset = inset }
     }
 
+    // MARK: Earlier text
+
+    private func placeEarlier(old: [EarlierText]) {
+        var rooms: [Int: [EarlierText]] = [:]
+        for item in earlier {
+            switch item.place {
+            case .above(let character): rooms[character, default: []].append(item)
+            case .cell(let cell, _): rooms[cell.location, default: []].append(item)
+            case .row(let cells): for cell in cells { rooms[cell.location, default: []].append(item) }
+            }
+        }
+        mdLayoutManager?.setRooms(rooms)
+        for item in old where !earlier.contains(where: { $0 === item }) { item.view.removeFromSuperview() }
+        showEarlier()
+    }
+
+    /// Puts the views that are near the screen where there is room for them.
+    func showEarlier() {
+        guard !earlier.isEmpty, let layout = mdLayoutManager, let container = textContainer, let storage = textStorage, storage.length > 0 else { return }
+        let near = characters(in: visibleRect.insetBy(dx: 0, dy: -visibleRect.height))
+        let origin = textContainerOrigin, left = origin.x + container.lineFragmentPadding
+        let width = container.size.width - container.lineFragmentPadding * 2
+        for item in earlier {
+            let anchor: Int
+            switch item.place {
+            case .above(let character): anchor = character
+            case .cell(let cell, _): anchor = cell.location
+            case .row(let cells): anchor = cells[0].location
+            }
+            // The page can be another by now, until the changes on it are known.
+            guard anchor >= near.location, anchor <= NSMaxRange(near), anchor <= storage.length else { item.view.removeFromSuperview(); continue }
+            let height = item.height(width)
+            // Those below it in the same room.
+            let stack = layout.rooms[anchor] ?? []
+            let below = stack.drop { $0 !== item }.dropFirst().reduce(0) { $0 + $1.height(width) }, above = stack.prefix { $0 !== item }.reduce(0) { $0 + $1.height(width) }
+            var frame = NSRect(x: left, y: 0, width: width, height: height)
+            switch item.place {
+            case .row(let cells):
+                let row = cells.flatMap(rects(ofCellsIn:))
+                guard let first = row.first else { continue }
+                let area = row.reduce(first) { $0.union($1) }
+                frame = NSRect(x: area.minX, y: area.minY + above, width: area.width, height: height)
+            case .cell:
+                let line = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: anchor), effectiveRange: nil)
+                let used = layout.lineFragmentUsedRect(forGlyphAt: layout.glyphIndexForCharacter(at: anchor), effectiveRange: nil)
+                frame = NSRect(x: origin.x + line.minX + container.lineFragmentPadding, y: origin.y + used.minY - below - height,
+                               width: line.width - container.lineFragmentPadding * 2, height: height)
+            case .above where anchor == storage.length:
+                frame.origin.y = origin.y + layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: anchor - 1), effectiveRange: nil).maxY - below - height
+            case .above:
+                let used = layout.lineFragmentUsedRect(forGlyphAt: layout.glyphIndexForCharacter(at: anchor), effectiveRange: nil)
+                // A box of code has its header in the space above its first line: what stood before goes above the box.
+                let boxed = (storage.attribute(.mdBlocks, at: anchor, effectiveRange: nil) as? MDBlockStack)?.items.contains { [.code, .diagram].contains($0.kind) && $0.range.location == anchor } == true
+                let header = boxed ? (storage.attribute(.paragraphStyle, at: anchor, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacingBefore ?? 0 : 0
+                frame.origin.y = origin.y + used.minY - header - below - height
+            }
+            if item.view.frame != frame { item.view.frame = frame }
+            if item.view.superview !== self { addSubview(item.view) }
+        }
+    }
+
+    override func viewWillDraw() {
+        super.viewWillDraw()
+        showEarlier()
+    }
+
+    /// Does something that moves the text; what is being read stays where it is. At the very top what comes in above is to be seen.
+    func keepingPlace(_ change: () -> Void) {
+        guard let scroll = enclosingScrollView, scroll.contentView.bounds.minY > -coveredTop + 1, let length = textStorage?.length, length > 0 else { change(); return }
+        let place = NSRange(location: topVisibleCharacter(), length: 1)
+        let before = area(of: place).minY
+        change()
+        let moved = area(of: place).minY - before
+        guard abs(moved) > 0.5 else { return }
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.minY + moved))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if !isEditable, event.charactersIgnoringModifiers == "\r", event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty, onReturn?() == true { return }
+        super.keyDown(with: event)
+    }
+
+    private func changeBar(at point: NSPoint) -> PageChanges.Group? {
+        guard !isEditable, abs(point.x - (textContainerOrigin.x - 4.5)) <= 7 else { return nil }
+        return pageChanges.groups.first { group in
+            guard group.kind == .modified, NSIntersectionRange(group.range, characters(in: NSRect(x: 0, y: point.y, width: 1, height: 1))).length > 0 else { return false }
+            return true
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if let group = changeBar(at: point) { onChangeBar?(group); return }
         if let decoration = codeBlock(at: point), let rect = decoration.runRect, rect.contains(point), let code = decoration.code {
             onRunCode?(code, decoration.label)
             return

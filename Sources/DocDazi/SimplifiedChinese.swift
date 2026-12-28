@@ -1,5 +1,15 @@
 extension ReaderLanguage {
     static let simplifiedChinese: [String: String] = [
+        "Muestra u oculta el texto anterior de todos los cambios": "显示或收起所有改动的原文",
+        "Texto anterior": "显示原文",
+        "Ver": "查看",
+        "Aquí cambió algo que no se ve en la página.": "这里有一处页面上看不到的改动。",
+        "Aquí se quitó un trozo.": "这里删掉了一段。",
+        "Quitado": "删掉的内容",
+        "Aquí se quitó una fila.": "这里删掉了 1 行。",
+        "Aquí se quitaron %d filas.": "这里删掉了 %d 行。",
+        "Aquí se quitó una línea.": "这里删掉了 1 行。",
+        "Aquí se quitaron %d líneas.": "这里删掉了 %d 行。",
         "Antes": "原来",
         "vacío": "空",
         "Ahora": "现在",
