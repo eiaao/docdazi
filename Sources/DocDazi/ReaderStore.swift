@@ -39,7 +39,7 @@ final class ReaderStore: ObservableObject {
     let prefs: AppPreferences
 
     /// Markdown source of the open document. Not published: the editor owns typing.
-    private(set) var source = welcomeMarkdown { didSet { textVersion += 1; scheduleLineChanges() } }
+    private(set) var source = welcomeMarkdown { didSet { textVersion += 1; scheduleLineChanges(); workbench?.notes.textsChanged() } }
     /// Bumped whenever the text changes, by typing or by replacing it. A comparison or a render applies to the
     /// version it read; two texts that look the same compare equal as Strings even when their bytes differ.
     private(set) var textVersion = 0

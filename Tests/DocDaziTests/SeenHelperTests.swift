@@ -9,7 +9,8 @@ final class SeenHelperTests: XCTestCase {
 
     override func setUpWithError() throws {
         folder = try SeenFolder()
-        helper.tell = { [unowned self] in self.news.append("\($0)") }
+        // That there may be something new about remarks it says whenever it starts: these tests are about the program itself.
+        helper.tell = { [unowned self] in if case .notesChanged = $0 { return }; self.news.append("\($0)") }
     }
     override func tearDown() { folder?.remove() }
 

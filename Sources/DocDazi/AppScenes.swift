@@ -243,6 +243,9 @@ struct AppCommands: Commands {
             Button(t("Visto")) { if let target { Task { await target.changes.see(target.focusedStore) } } }.keyboardShortcut("d")
                 .disabled(store?.mode != .read || store?.lineChanges == nil)
             Divider()
+            Button(t("Escribir una nota…")) { if let target { Task { await target.notes.write() } } }.keyboardShortcut("m", modifiers: [.command, .control]).disabled(target == nil)
+            Button(t("Enviar las notas a la IA")) { if let target { Task { await target.notes.send() } } }.keyboardShortcut(.return, modifiers: [.command, .shift]).disabled(target == nil)
+            Divider()
             Button(t("Título anterior")) { store?.navigateRelative(-1) }.keyboardShortcut(.upArrow, modifiers: [.command, .option])
             Button(t("Título siguiente")) { store?.navigateRelative(1) }.keyboardShortcut(.downArrow, modifiers: [.command, .option])
             Divider()
@@ -282,12 +285,15 @@ struct AppCommands: Commands {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Started by `docdazi open`: whoever is working in another app stays there. Until the user comes here, or opens something.
+    private var startsBehind = CommandLine.arguments.contains("--background")
+
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        if !startsBehind { NSApp.activate(ignoringOtherApps: true) }
         SeenHelper.shared.tell = DocumentRouter.heard
         Task { @MainActor in
             AppPreferences.shared.applyWindowAppearance()
@@ -300,6 +306,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func application(_ application: NSApplication, open urls: [URL]) {
         Task { @MainActor in DocumentRouter.shared.enqueue(urls) }
+        // The file it was started with.
+        if startsBehind { startsBehind = false; return }
         application.activate(ignoringOtherApps: true)
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -314,6 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             Session.save()
             ReadingPositions.flush()
+            DocumentRouter.shared.workbenches.forEach { $0.notes.keep() }
             // Everything was saved by now: it is noted before the app is gone.
             SeenHelper.shared.finish()
             Updater.shared.installOnQuit()

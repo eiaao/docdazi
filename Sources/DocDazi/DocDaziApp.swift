@@ -5,6 +5,7 @@ import Combine
 /// One window: the sidebar and one or two panes of tabs.
 struct WorkbenchView: View {
     @ObservedObject var bench: Workbench
+    @ObservedObject private var notes: Notes
     @ObservedObject private var prefs = AppPreferences.shared
     @Environment(\.colorScheme) private var colorScheme
 
@@ -12,6 +13,11 @@ struct WorkbenchView: View {
     @AppStorage("sidebarWidth") private var preferredSidebarWidth = defaultSidebarWidth
     @GestureState private var sidebarDrag: CGFloat = 0
     @State private var hoveringDivider = false
+
+    init(bench: Workbench) {
+        self.bench = bench
+        notes = bench.notes
+    }
 
     private var focused: ReaderStore { bench.focusedStore }
     private var showSidebar: Bool { prefs.sidebarVisible && !bench.focusMode }
@@ -59,6 +65,9 @@ struct WorkbenchView: View {
         }
         .onChange(of: prefs.workspaceFilter) { bench.refreshWorkspace() }
         .onChange(of: prefs.hidesIgnored) { bench.showTree() }
+        // The AIs are written to in the language of the app.
+        .onChange(of: prefs.resolvedLanguage) { Task { await bench.notes.refresh() } }
+        .sheet(isPresented: $notes.isConnecting) { ConnectSheet(notes: notes, prefs: prefs) }
         .onChange(of: colorScheme) { _, scheme in bench.allStores.forEach { $0.setDarkAppearance(scheme == .dark) } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             prefs.refreshDefaultApp()
@@ -142,7 +151,7 @@ struct PaneColumn: View {
     let showsSidebarToggle: Bool
     let showSidebar: Bool
     var body: some View {
-        DocumentColumn(store: pane.selected, pane: pane, bench: bench, showsSidebarToggle: showsSidebarToggle, showSidebar: showSidebar)
+        DocumentColumn(store: pane.selected, pane: pane, bench: bench, notes: bench.notes, changes: bench.changes, showsSidebarToggle: showsSidebarToggle, showSidebar: showSidebar)
     }
 }
 
@@ -151,6 +160,9 @@ struct DocumentColumn: View {
     @ObservedObject var store: ReaderStore
     @ObservedObject var pane: Pane
     @ObservedObject var bench: Workbench
+    @ObservedObject var notes: Notes
+    /// Whether there are any decides what is offered.
+    @ObservedObject var changes: Changes
     let showsSidebarToggle: Bool
     let showSidebar: Bool
     @StateObject private var drop = DropTracker()
@@ -173,7 +185,12 @@ struct DocumentColumn: View {
     /// Markdown outline for rendered views (Reading, Editor, the right half of Split).
     private var offersOutline: Bool { !store.isBlank && store.kind.isMarkdown && store.mode != .source }
     /// Below 600 pt the text would be squeezed under about 340 pt, so the column steps aside without changing the switch.
-    private var showsOutlinePanel: Bool { outlinePanelVisible && offersOutline && !store.focusMode && columnWidth >= 600 }
+    private var showsOutlinePanel: Bool { !showsNotes && outlinePanelVisible && offersOutline && !store.focusMode && columnWidth >= 600 }
+
+    /// The remarks take the place of the outline, in the last pane.
+    private var showsNotes: Bool { notes.isOpen && isLastPane && !store.focusMode }
+    /// Below this the text would be squeezed, and the column lies over it.
+    private static let roomForNotes: CGFloat = 660
 
     var body: some View {
 
@@ -200,13 +217,22 @@ struct DocumentColumn: View {
                             .background(alignment: .leading) { Rectangle().fill(Color.primary.opacity(0.08)).frame(width: 1) }
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
+                    if showsNotes, geometry.size.width >= Self.roomForNotes {
+                        notesColumn.transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                .overlay(alignment: .trailing) {
+                    if showsNotes, geometry.size.width < Self.roomForNotes { notesColumn.background(paper).shadow(color: .black.opacity(0.16), radius: 14, x: -4) }
                 }
                 .frame(width: geometry.size.width, height: geometry.size.height)
                 .overlay { dropOverlay(in: geometry.size) }
                 .onDrop(of: [.docdaziTab, .fileURL, .url], delegate: PaneDropDelegate(pane: pane, bench: bench, tracker: drop,
                                                                               width: geometry.size.width, allowSides: bench.panes.count == 1))
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { columnWidth = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                columnWidth = width
+                if isLastPane { bench.columnFits = width >= Self.roomForNotes }
+            }
             // The bars float on Liquid Glass and the document scrolls underneath them.
             if !store.focusMode {
                 // Scroll edge effect: text fades as it slides under the bars, as in Safari and Notes.
@@ -251,6 +277,35 @@ struct DocumentColumn: View {
             Button(store.t("Entendido"), role: .cancel) { store.error = nil }
         } message: { Text(store.error ?? "") }
         .task(id: store.id) { store.setDarkAppearance(colorScheme == .dark) }
+    }
+
+    private var notesColumn: some View {
+        NotesColumn(notes: notes, prefs: store.prefs)
+            .padding(.top, store.topInset)
+            .frame(width: min(NotesColumn.width, max(0, columnWidth)))
+            .background(alignment: .leading) { Rectangle().fill(Color.primary.opacity(0.08)).frame(width: 1) }
+    }
+
+    private var notesButton: some View {
+        let label = store.t(notes.isOpen ? "Ocultar las notas" : "Mostrar las notas"), fresh = notes.answered
+        return Button { withAnimation(.snappy(duration: 0.2)) { notes.isOpen.toggle() } } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "text.bubble").font(.system(size: 13))
+                if notes.count > 0 {
+                    Text("\(notes.count)").font(.system(size: 11, weight: .medium)).monospacedDigit()
+                        .padding(.horizontal, fresh > 0 ? 5 : 0).frame(minWidth: fresh > 0 ? 17 : 0, minHeight: 17)
+                        .foregroundStyle(fresh > 0 ? Color.white : notes.isOpen ? store.accentColor : Color.primary.opacity(0.72))
+                        .background(fresh > 0 ? store.accentColor : .clear, in: Capsule())
+                }
+            }
+            .foregroundStyle(notes.isOpen ? store.accentColor : Color.primary.opacity(0.72))
+            .padding(.horizontal, 7).frame(height: 28)
+            .background(notes.isOpen ? store.accentColor.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .tip(fresh > 0 ? "\(label) · \(store.t("Por revisar")): \(fresh)" : label)
+        .accessibilityLabel(fresh > 0 ? "\(label), \(store.t("Por revisar")): \(fresh)" : label)
     }
 
     private var chrome: some View {
@@ -371,9 +426,11 @@ struct DocumentColumn: View {
                         toolButton("arrow.up.forward.app", label: store.t("Abrir con la aplicación predeterminada")) { NSWorkspace.shared.open(file) }
                     }
                     if offersOutline {
-                        toolButton("list.bullet.indent", label: outlinePanelVisible ? store.t("Ocultar el esquema") : store.t("Mostrar el esquema"),
-                                   active: outlinePanelVisible) {
-                            withAnimation(.snappy(duration: 0.2)) { outlinePanelVisible.toggle() }
+                        let shown = outlinePanelVisible && !showsNotes
+                        toolButton("list.bullet.indent", label: shown ? store.t("Ocultar el esquema") : store.t("Mostrar el esquema"), active: shown) {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                if showsNotes { notes.isOpen = false; outlinePanelVisible = true } else { outlinePanelVisible.toggle() }
+                            }
                         }
                     }
                 }
@@ -381,6 +438,7 @@ struct DocumentColumn: View {
                 .chromeGlass(cornerRadius: 16)
             }
             if store.kind.viewer?.zooms == true { ViewerZoomButtons(store: store).chromeGlass(cornerRadius: 16) }
+            if isLastPane, notes.any { notesButton.padding(2).chromeGlass(cornerRadius: 16) }
             if isLastPane { globalControls }
         }
     }

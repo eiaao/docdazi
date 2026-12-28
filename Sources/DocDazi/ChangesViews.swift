@@ -222,7 +222,7 @@ struct ChangeBar: View {
     }
 }
 
-private struct ChangeButtonStyle: ButtonStyle {
+struct ChangeButtonStyle: ButtonStyle {
     var prominent = false
     /// The colour of one that is on.
     var active: Color?
@@ -241,15 +241,25 @@ private struct ChangeButtonStyle: ButtonStyle {
     }
 }
 
-/// What a table cell was before, beside it.
+/// A table cell beside itself: what it was before when it changed, and the way to write about it.
 struct CellWas: View {
-    let cell: PageChanges.Cell
+    let was: String?
+    let now: String
     let prefs: AppPreferences
+    /// Nil for who does not work with an AI.
+    var write: (() -> Void)?
 
     var body: some View {
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 4) {
-            GridRow { label("Antes"); value(cell.was) }
-            GridRow { label("Ahora"); value(cell.now).fontWeight(.semibold) }
+        VStack(alignment: .leading, spacing: 10) {
+            if let was {
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 4) {
+                    GridRow { label("Antes"); value(was) }
+                    GridRow { label("Ahora"); value(now).fontWeight(.semibold) }
+                }
+            } else { value(now).fontWeight(.semibold) }
+            if let write {
+                Button(action: write) { Label(prefs.t("Escribir una nota"), systemImage: "text.bubble") }.buttonStyle(ChangeButtonStyle())
+            }
         }
         .font(.system(size: 13))
         .padding(12)

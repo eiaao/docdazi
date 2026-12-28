@@ -92,6 +92,7 @@ final class Changes: ObservableObject {
         // The same: nothing that lists them starts over.
         guard list != files else { return }
         files = list
+        bench.notes.showOnPages()
         compareShown()
     }
 
@@ -134,6 +135,7 @@ final class Changes: ObservableObject {
                 return
             }
             bench?.notify("\(t(Self.troubles["unwritten"]!)) (\(error.localizedDescription))")
+        case .notesChanged, .open: break
         }
     }
 

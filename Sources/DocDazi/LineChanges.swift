@@ -208,7 +208,7 @@ struct PageChanges {
     // MARK: Tables
 
     /// The cells of a table on the page, by row.
-    private static func cells(of page: NSAttributedString, in range: NSRange) -> [[NSRange]] {
+    static func cells(of page: NSAttributedString, in range: NSRange) -> [[NSRange]] {
         var rows: [[NSRange]] = []
         page.enumerateAttribute(.paragraphStyle, in: range) { value, cell, _ in
             guard let block = (value as? NSParagraphStyle)?.textBlocks.last as? NSTextTableBlock else { return }
@@ -251,14 +251,17 @@ struct PageChanges {
         return table.body.children.map { row in row.children.map { read($0).trimmingCharacters(in: .whitespaces) } }
     }
 
+    /// A table that begins at this line is written in Markdown, not in HTML.
+    static func isTable(_ source: NSString, _ text: TextLines, at line: Int) -> Bool {
+        let second = source.substring(with: text.characters(of: line + 1..<line + 2))
+        return second.contains("-") && second.allSatisfy { "|:- \t\r>".contains($0) }
+    }
+
     /// Rows of a table in Markdown. False when it is none, or its first two lines changed: then it is another table.
     private mutating func drawRows(_ changes: [LineChange], _ places: [Int], _ page: RenderedDocument, _ range: NSRange, _ text: TextLines,
                                    from start: Int, old: [String], key: Int) -> Bool {
-        guard places.allSatisfy({ changes[$0].lines.lowerBound >= start + 2 }) else { return false }
         let source = page.source as NSString
-        // Not one written in HTML.
-        let second = source.substring(with: text.characters(of: start + 1..<start + 2))
-        guard second.contains("-"), second.allSatisfy({ "|:- \t\r>".contains($0) }) else { return false }
+        guard places.allSatisfy({ changes[$0].lines.lowerBound >= start + 2 }), Self.isTable(source, text, at: start) else { return false }
         let table = Self.cells(of: page.text, in: range)
         guard let columns = table.first?.count else { return false }
         for place in places {
@@ -365,21 +368,28 @@ enum WordDiff {
 
     private static let pattern = try! NSRegularExpression(pattern: #"[\p{Script=Latin}\p{M}\p{N}_]+(?:\.\p{N}+)*|\s+|."#, options: [.dotMatchesLineSeparators])
 
+    /// The characters of a page without the marks in front of list items.
+    static func written(in page: NSAttributedString, _ range: NSRange) -> IndexSet {
+        let text = page.string as NSString
+        var written = IndexSet(integersIn: range.location..<NSMaxRange(range))
+        var line = range.location
+        while line < NSMaxRange(range) {
+            let paragraph = text.paragraphRange(for: NSRange(location: line, length: 0))
+            if text.character(at: paragraph.location) == 9, (page.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil) as? NSParagraphStyle)?.tabStops.count == 2 {
+                let end = text.range(of: "\t", range: NSRange(location: paragraph.location + 1, length: paragraph.length - 1))
+                written.remove(integersIn: paragraph.location...end.location)
+            }
+            line = NSMaxRange(paragraph)
+        }
+        return written
+    }
+
     /// The words of a page, spaces and Chinese characters one by one. A formula is one word; the marks in front of list
     /// items, and pictures, are none.
     static func words(in page: NSAttributedString, _ range: NSRange) -> [Word] {
         let text = page.string as NSString
         var words: [Word] = []
-        var written = IndexSet(integersIn: range.location..<NSMaxRange(range))
-        var line = range.location
-        while line < NSMaxRange(range) {
-            let paragraph = text.paragraphRange(for: NSRange(location: line, length: 0))
-            if text.character(at: line) == 9, (page.attribute(.paragraphStyle, at: line, effectiveRange: nil) as? NSParagraphStyle)?.tabStops.count == 2 {
-                let end = text.range(of: "\t", range: NSRange(location: line + 1, length: NSMaxRange(paragraph) - line - 1))
-                written.remove(integersIn: line...end.location)
-            }
-            line = NSMaxRange(paragraph)
-        }
+        let written = written(in: page, range)
         // Line breaks between blocks are written in one place and not in another.
         func add(_ word: String, _ range: NSRange) {
             if word != " " || words.last?.text != " " { words.append(Word(text: word, range: range)) }

@@ -1,8 +1,8 @@
 import Foundation
 
-/// The program that keeps what was seen last of the files in the working folders, and compares with it. It is the code
-/// of the Windows app (desktop/src-tauri: serve.rs, seen.rs), started once per app: a line of JSON for each request,
-/// one for each answer. It ends with the app, whatever way that ends, because its input does.
+/// The program that keeps what was seen last of the files in the working folders and compares with it, and the remarks
+/// for an AI (Notes.swift). It is the code of the Windows app (desktop/src-tauri: serve.rs, seen.rs, inbox.rs), started
+/// once per app: a line of JSON for each request, one for each answer. It ends with the app, whatever way that ends, because its input does.
 final class SeenHelper: @unchecked Sendable {
     /// What went wrong, in a word the app knows and in words for the user.
     struct Failure: LocalizedError, Decodable, Equatable {
@@ -17,9 +17,14 @@ final class SeenHelper: @unchecked Sendable {
         case stopped(again: Bool)
         /// What the user saved could not be noted as seen. Told once for each reason, until it works again.
         case unwritten(Error)
+        /// Something is new about the remarks or the AIs that take them.
+        case notesChanged
+        /// An AI wants a file shown in the window of a folder; `opened` answers it.
+        case open(name: String, path: String, folder: String)
     }
 
-    static let shared = SeenHelper(program: bundled, data: AppData.folder, isOn: { AppPreferences.tracksChangesNow })
+    /// Tests put one with data of its own here.
+    static var shared = SeenHelper(program: bundled, data: AppData.folder, isOn: { AppPreferences.tracksChangesNow })
 
     static let bundled: URL = {
         #if DEBUG
@@ -98,7 +103,7 @@ final class SeenHelper: @unchecked Sendable {
     struct Nothing: Codable {}
 
     /// Texts are put in JSON and read from it on the caller's thread, which is never the main one.
-    private nonisolated func ask<Value: Decodable>(_ command: String, _ fields: some Encodable = Nothing(), survives: Bool = false,
+    nonisolated func ask<Value: Decodable>(_ command: String, _ fields: some Encodable = Nothing(), survives: Bool = false,
                                                    as: Value.Type = Value.self) async throws -> Value {
         let id = queue.sync { number += 1; return number }
         var line = try JSONEncoder().encode(Asked(id: id, command: command, fields: fields))
@@ -163,13 +168,19 @@ final class SeenHelper: @unchecked Sendable {
         }
     }
 
-    private struct Head: Decodable { let id: Int?, error: Failure? }
+    private struct Head: Decodable { let id: Int?, error: Failure?, event: String?, name: String?, path: String?, folder: String? }
 
     /// An answer goes to whoever waits for it. Returns why the helper does not start, when that is what it says.
     private func heard(_ line: Data) -> Failure? {
         do {
             let head = try JSONDecoder().decode(Head.self, from: line)
-            guard let id = head.id else { return head.error }
+            guard let id = head.id else {
+                if head.event == "notes-changed" { DispatchQueue.main.async { self.tell(.notesChanged) } }
+                if head.event == "open", let name = head.name, let path = head.path, let folder = head.folder {
+                    DispatchQueue.main.async { self.tell(.open(name: name, path: path, folder: folder)) }
+                }
+                return head.error
+            }
             queue.async { self.waiting.removeValue(forKey: id)?.answered(.success(line)) }
         } catch {
             NSLog("DocDazi: the helper said something else: %@", String(decoding: line.prefix(200), as: UTF8.self))
@@ -259,9 +270,7 @@ final class SeenHelper: @unchecked Sendable {
     private func written<Value: Sendable>(_ url: URL, _ note: @escaping @Sendable (String) async throws -> Value) -> Task<Value, Error> {
         let path = url.standardizedFileURL.path
         lock.withLock { writes += 1; lastWrite[path] = writes }
-        noting.enter()
-        return Task.detached {
-            defer { self.noting.leave() }
+        return beforeClosing {
             do {
                 let noted = try await note(path)
                 self.lock.withLock { self.unwritten = nil }
@@ -271,6 +280,15 @@ final class SeenHelper: @unchecked Sendable {
                 if self.lock.withLock({ defer { self.unwritten = why }; return self.unwritten != why }) { DispatchQueue.main.async { self.tell(.unwritten(error)) } }
                 throw error
             }
+        }
+    }
+
+    /// Something the app does not close before.
+    func beforeClosing<Value: Sendable>(_ work: @escaping @Sendable () async throws -> Value) -> Task<Value, Error> {
+        noting.enter()
+        return Task.detached {
+            defer { self.noting.leave() }
+            return try await work()
         }
     }
 

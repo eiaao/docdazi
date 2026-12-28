@@ -134,6 +134,13 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
     private var unreadWords: [PageChanges.Group] = []
     private var changeRequest = 0
     private var cellPopover: NSPopover?
+    /// The button beside what was selected with the mouse.
+    private var offer: NSButton?
+    /// The remarks on the page, and the request to go to one.
+    private var notesRequest = 0
+    private var notesShown: ShownNotes?
+    private var noteShown = 0
+    private struct ShownNotes: Equatable { let notes: [Note], places: [Int: FoundNote], render: Int, current: Int?, request: Int }
     /// What the earlier text on the page was made for.
     private var earlierRequest = -1
     private var earlierShown: (request: Int, all: Bool, open: Set<Int>)?
@@ -161,6 +168,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
             text.onPasteImage = { [weak self] image in self?.store.saveImage(image) }
             text.onChangedCell = { [weak self] cell, rect in self?.show(cell, at: rect) }
             text.onChangeBar = { [weak self] group in self?.toggle(group.key) }
+            text.onSelected = { [weak self] point in self?.offerNote(at: point) }
             text.onReturn = { [weak self] in self?.openChange() ?? false }
             text.localize = { [weak store] key in store?.t(key) ?? key }
             text.onFocus = { [weak self] in
@@ -256,6 +264,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
         if mode != store.mode { switchMode(to: store.mode) }
         if store.changesStale { Task { await store.refreshLineChanges() } }
         updateLineMarks()
+        notesChanged()
         if scrollRequest != store.scrollRequest.id {
             scrollRequest = store.scrollRequest.id
             performScroll(store.scrollRequest)
@@ -282,6 +291,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
     private func switchMode(to new: DocumentMode) {
         let old = mode
         mode = new
+        offerNote(at: nil)
         var anchor: Int?
         if let old { anchor = old == .read ? sourceOffsetAtReaderTop() : editor.topVisibleCharacter() }
         container.mode = new
@@ -654,16 +664,127 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
         if let cell = reader.pageChanges.cells.first(where: { $0.place == place }) { reader.show(cell) }
     }
 
+    // MARK: Remarks
+
+    /// On a file whose lines are known. Not the end of a long log.
+    private var canNote: Bool { store.fileURL != nil && store.kind.viewer == nil && !store.showsOnlyLogEnd && store.earlier == nil }
+    private var isOnPage: Bool { store.mode == .read || store.mode == .split && container.window?.firstResponder === reader }
+
+    /// What a remark would be about: the selection, or the change the user went to. Nil when that is nothing.
+    var noteTarget: NoteTarget? {
+        guard canNote else { return nil }
+        let view = isOnPage ? reader : editor, selection = view.selectedRange()
+        guard isOnPage else {
+            guard selection.length > 0, let place = PageLines.place(of: selection, inSource: store.source, store.rendered.outline) else { return nil }
+            return NoteTarget(place: place, text: store.source, view: view, rect: view.shown(of: selection))
+        }
+        guard let lines = PageLines(store.rendered, store.kind) else { return nil }
+        if selection.length > 0 {
+            return lines.place(of: selection).map { NoteTarget(place: $0, text: store.rendered.source, view: view, rect: view.shown(of: selection)) }
+        }
+        guard store.mode == .read, let at = store.changeAt, let result = store.lineChanges, result.textVersion == store.renderedTextVersion,
+              let group = reader.pageChanges.group(of: at) else { return nil }
+        return NoteTarget(place: lines.place(of: result.changes[at]), text: store.rendered.source, view: view, rect: view.shown(of: group.range))
+    }
+
+    /// Something is selected on a page that does not show the lines of the file.
+    var hasUnknownSelection: Bool { isOnPage && reader.selectedRange().length > 0 }
+
+    /// The remarks are others, or somewhere else; or the page is another.
+    func notesChanged() {
+        let notes = store.workbench?.notes
+        // Who does not work with an AI sees nothing new.
+        reader.onCell = canNote && notes?.isEngaged == true ? { [weak self] index, rect in self?.show(cellAt: index, rect) } : nil
+        for view in [reader, editor] { view.onWriteNote = canNote ? { [weak self] in self?.writeNote() } : nil }
+        let own = canNote ? notes?.mine.filter { $0.state != .solved && $0.file == store.fileURL?.standardizedFileURL.path } ?? [] : []
+        guard let notes, !own.isEmpty else {
+            notesShown = nil
+            notesRequest += 1
+            if !reader.pageNotes.pins.isEmpty { mark(PageNotes()) }
+            return
+        }
+        guard let places = notes.places(of: store, in: store.rendered.source) else { return }
+        let wanted = ShownNotes(notes: own, places: places, render: store.renderVersion, current: notes.isOpen ? notes.current : nil, request: notes.request.id)
+        guard wanted != notesShown else { return }
+        notesShown = wanted
+        notesRequest += 1
+        let request = notesRequest, page = store.rendered, kind = store.kind
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let found = PageNotes(own, places, on: page, kind)
+            await MainActor.run { [weak self] in
+                guard let self, self.notesRequest == request else { return }
+                self.mark(found)
+            }
+        }
+    }
+
+    private func mark(_ notes: PageNotes) {
+        reader.pageNotes = notes
+        let bench = store.workbench
+        reader.showPins(current: bench?.notes.isOpen == true ? bench?.notes.current : nil, label: { "\(store.t("Nota")) \($0)" }) { bench?.notes.show($0) }
+        guard let request = bench?.notes.request, noteShown != request.id, let pin = notes.pins.first(where: { $0.id == request.note }), store.mode == .read, reader.visibleRect.height > 0 else { return }
+        noteShown = request.id
+        // After what the mode and the document just opened still have to scroll.
+        DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.async { self?.reader.scrollCharacterToTop(pin.range.location, offset: 60) }
+        }
+    }
+
+    /// The button beside what was selected, for one who works with an AI.
+    private func offerNote(at point: NSPoint?) {
+        offer?.removeFromSuperview()
+        offer = nil
+        guard let point, let notes = store.workbench?.notes, notes.isEngaged, notes.compose == nil, isOnPage, noteTarget != nil else { return }
+        let button = NSButton(title: store.t("Escribir una nota"), image: NSImage(systemSymbolName: "text.bubble", accessibilityDescription: nil)!, target: self, action: #selector(writeNote))
+        button.bezelStyle = .rounded
+        button.refusesFirstResponder = true
+        button.sizeToFit()
+        let shown = reader.visibleRect
+        button.frame.origin = NSPoint(x: max(shown.minX + 8, min(point.x, shown.maxX - button.frame.width - 8)), y: min(reader.shown(of: reader.selectedRange()).maxY + 6, shown.maxY - button.frame.height - 8))
+        reader.addSubview(button)
+        offer = button
+    }
+
+    @objc private func writeNote() {
+        offerNote(at: nil)
+        Task { await store.workbench?.notes.write(on: store) }
+    }
+
+    /// The way to write about a cell.
+    private func show(cellAt index: Int, _ rect: NSRect) {
+        let text = (store.rendered.text.string as NSString)
+        let own = text.substring(with: text.paragraphRange(for: NSRange(location: index, length: 0))).trimmingCharacters(in: .whitespacesAndNewlines)
+        show(CellWas(was: nil, now: own, prefs: store.prefs, write: writeAbout(cellAt: index, rect)), at: rect)
+    }
+
+    private func writeAbout(cellAt index: Int, _ rect: NSRect) -> (() -> Void)? {
+        guard canNote, let bench = store.workbench, bench.notes.isEngaged else { return nil }
+        return { [weak self] in
+            guard let self else { return }
+            cellPopover?.close()
+            guard let place = PageLines(store.rendered, store.kind)?.place(ofCellAt: index) else {
+                bench.notify(store.t("Aquí no se sabe de qué línea es. Selecciónalo en el código fuente."))
+                return
+            }
+            Task { await bench.notes.write(on: self.store, NoteTarget(place: place, text: self.store.rendered.source, view: self.reader, rect: rect)) }
+        }
+    }
+
     private func show(_ cell: PageChanges.Cell, at rect: NSRect) {
+        show(CellWas(was: cell.was, now: cell.now, prefs: store.prefs, write: writeAbout(cellAt: cell.range.location, rect)), at: rect)
+    }
+
+    private func show(_ cell: CellWas, at rect: NSRect) {
         cellPopover?.close()
         let popover = NSPopover()
         popover.behavior = .transient
-        popover.contentViewController = NSHostingController(rootView: CellWas(cell: cell, prefs: store.prefs))
+        popover.contentViewController = NSHostingController(rootView: cell)
         popover.show(relativeTo: rect, of: reader, preferredEdge: .maxY)
         cellPopover = popover
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
+        if offer != nil, reader.selectedRange().length == 0 { offerNote(at: nil) }
         guard !applying, notification.object as? NSTextView === editor, mode == .edit,
               let styler, let storage = editor.textStorage else { return }
         let new = currentActiveLines()
@@ -711,7 +832,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
                 self?.syncReaderToEditor()
             }
         }
-        if (notification.object as? NSView) === readerScroll.contentView { reader.showEarlier() }
+        if (notification.object as? NSView) === readerScroll.contentView { reader.showEarlier(); reader.placePins() }
         // The outline highlight and the footer percentage redraw the window's SwiftUI layer, sidebar
         // included. Updating them on every frame made scrolling stutter, so do it at most 4 times a second.
         guard !spyScheduled else { return }

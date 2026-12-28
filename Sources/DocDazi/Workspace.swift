@@ -217,6 +217,10 @@ final class Workbench: ObservableObject {
     private var gitPending = false
     /// What other programs changed in the folder since it was looked at.
     private(set) lazy var changes = Changes(self)
+    /// What was written about the documents, for an AI.
+    private(set) lazy var notes = Notes(self)
+    /// The last pane is wide enough for a column of remarks beside the text.
+    var columnFits = true
     @Published private(set) var notice: Notice?
     /// Focus mode belongs to the window: it hides the sidebar, the other pane and every bar.
     @Published var focusMode = false
@@ -271,6 +275,7 @@ final class Workbench: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.allStores.forEach { $0.preserveUnsavedWork() }
+                self.notes.keep()
                 self.watch?.stop()
                 self.watch = nil
                 Session.rememberFolders(of: [self])
@@ -344,10 +349,10 @@ final class Workbench: ObservableObject {
         return store
     }
 
-    /// Opens a file: in the focused tab when it is free, otherwise in a new tab of `pane`.
-    func open(_ url: URL, in pane: Pane? = nil, newTab forceNew: Bool = false) {
+    /// Opens a file: in the focused tab when it is free, otherwise in a new tab of `pane`. `behind`: the shown tab stays in front.
+    func open(_ url: URL, in pane: Pane? = nil, newTab forceNew: Bool = false, behind: Bool = false) {
         let target = pane ?? focusedPane
-        if !forceNew, target.selected.canReuseForNewDocument {
+        if !forceNew, !behind, target.selected.canReuseForNewDocument {
             target.selected.open(url)
             focus(target.selected)
             return
@@ -360,7 +365,7 @@ final class Workbench: ObservableObject {
         }
         let index = target.tabs.firstIndex { $0.id == target.selectedID }.map { $0 + 1 } ?? target.tabs.count
         target.tabs.insert(store, at: index)
-        focus(store)
+        if !behind { focus(store) }
     }
 
     /// Opens `url` (or moves `store`) into the pane on `side`, creating that pane when needed.
@@ -493,6 +498,8 @@ final class Workbench: ObservableObject {
             AppPreferences.shared.addRecentFolder(url)
         }
         refreshWorkspace()
+        DocumentRouter.shared.tellFolders()
+        Task { await notes.refresh() }
     }
 
     /// Another program changed something here. Reading a large folder and asking Git can take seconds:
@@ -506,7 +513,7 @@ final class Workbench: ObservableObject {
             while let change = unread {
                 unread = nil
                 let start = ContinuousClock.now
-                if change.files { refreshWorkspace(); await scanTask?.value; await changes.refresh() } else { refreshGitStatus() }
+                if change.files { refreshWorkspace(); await scanTask?.value; await changes.refresh(); await notes.locate() } else { refreshGitStatus() }
                 while let gitTask { await gitTask.value }
                 try? await Task.sleep(for: ContinuousClock.now - start)
             }
@@ -635,17 +642,79 @@ final class DocumentRouter {
         openingWindow = false
         hadWindow = true
         sessionWatchers.append(bench.objectWillChange.sink { _ in Task { @MainActor in Session.scheduleSave() } })
+        tellFolders()
+        Task { await bench.notes.refresh() }
         flush()
     }
 
-    /// What the helper that follows changes says by itself is shown in every window. Called on the main thread.
+    /// What the helper says by itself. Called on the main thread.
     nonisolated static func heard(_ news: SeenHelper.News) {
-        MainActor.assumeIsolated { shared.workbenches.forEach { $0.changes.heard(news) } }
+        MainActor.assumeIsolated {
+            switch news {
+            case .notesChanged: shared.workbenches.forEach { bench in Task { await bench.notes.refresh() } }
+            case .open(let name, let path, let folder): Task { await shared.openForAI(name, URL(fileURLWithPath: path), in: folder) }
+            case .stopped(again: true):
+                shared.told = nil
+                shared.tellFolders()
+                fallthrough
+            default: shared.workbenches.forEach { $0.changes.heard(news) }
+            }
+        }
+    }
+
+    /// The folders the helper was told of last: what an AI may reach.
+    private var told: [String]?
+
+    /// Without a window it keeps those of the last ones: the Dock brings them back.
+    func tellFolders() {
+        guard !workbenches.isEmpty else { return }
+        let folders = Set(workbenches.compactMap { $0.workspace?.standardizedFileURL.path }).sorted()
+        guard folders != told else { return }
+        told = folders
+        Task {
+            do { try await SeenHelper.shared.open(folders) } catch {
+                NSLog("DocDazi: folders: %@", error.localizedDescription)
+                if told == folders { told = nil }
+            }
+        }
+    }
+
+    /// `docdazi open`, answered with whether the file is there. Nothing comes to the front; the Dock icon says that something is to be seen.
+    private func openForAI(_ name: String, _ url: URL, in folder: String) async {
+        do {
+            let opened = show(try Self.named(url, in: folder), in: folder)
+            if opened { NSApp.requestUserAttention(.informationalRequest) }
+            try await SeenHelper.shared.opened(name, opened)
+        } catch { NSLog("DocDazi: open: %@", error.localizedDescription) }
+    }
+
+    /// The file as the window names it: an AI may have come by a link, or written another case.
+    private static func named(_ url: URL, in folder: String) throws -> URL {
+        func real(_ url: URL) throws -> String { try url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath! }
+        let root = URL(fileURLWithPath: folder, isDirectory: true)
+        return root.appendingPathComponent(String(try real(url).dropFirst(try real(root).count)))
+    }
+
+    /// False when it cannot be shown.
+    private func show(_ url: URL, in folder: String) -> Bool {
+        // Open in another window it stays there.
+        let shown = all.first { $0.fileURL?.standardizedFileURL == url.standardizedFileURL }?.workbench
+        if let bench = shown ?? workbenches.first(where: { $0.workspace?.standardizedFileURL.path == folder }) {
+            bench.notes.openForAI(url, inFront: NSApp.isActive && bench.window?.isKeyWindow == true)
+            return bench.allStores.contains { $0.fileURL?.standardizedFileURL == url.standardizedFileURL }
+        }
+        guard workbenches.isEmpty else { return false }
+        pending.append(url)
+        openOnlyWindow(DocumentTarget(workspace: URL(fileURLWithPath: folder, isDirectory: true)))
+        return true
     }
 
     private var sessionWatchers: [AnyCancellable] = []
 
-    func unregister(_ bench: Workbench) { benches.remove(bench) }
+    func unregister(_ bench: Workbench) {
+        benches.remove(bench)
+        tellFolders()
+    }
 
     /// The Dock icon was clicked and no window shows. SwiftUI opens none by itself once the last one
     /// is closed, so a blank page opens here. False when macOS has a minimized window to bring back.

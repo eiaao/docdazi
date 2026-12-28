@@ -53,6 +53,9 @@ enum MDColors {
     static let newSoft = dynamic(hex(0x28A745).withAlphaComponent(0.09), hex(0x28A745).withAlphaComponent(0.15))
     static let gone = dynamic(hex(0xFF3B30).withAlphaComponent(0.2), hex(0xFF3B30).withAlphaComponent(0.36))
     static let goneSoft = dynamic(hex(0xFF3B30).withAlphaComponent(0.07), hex(0xFF3B30).withAlphaComponent(0.13))
+    /// Words with a remark, and the number beside them.
+    static let noted = dynamic(hex(0xFFD60A).withAlphaComponent(0.38), hex(0xFFD60A).withAlphaComponent(0.24))
+    static let pin = hex(0xE8B400)
     /// The page itself, behind the text.
     static let paper = dynamic(NSColor(red: 0.985, green: 0.981, blue: 0.967, alpha: 1), NSColor(red: 0.085, green: 0.095, blue: 0.11, alpha: 1))
     static let changedSoft = hex(0x0A84FF).withAlphaComponent(0.08)
@@ -446,6 +449,15 @@ final class MDTextView: NSTextView {
     var onReturn: (() -> Bool)?
     /// A click on a table cell that says something else now, and where the cell is.
     var onChangedCell: ((PageChanges.Cell, NSRect) -> Void)?
+    /// Where remarks are on the page: words in yellow, a corner on cells, and a number beside each.
+    var pageNotes = PageNotes() { didSet { if pageNotes != oldValue { needsDisplay = true } } }
+    private var pins: [NotePin] = []
+    /// A click on a table cell, by a character in it, and where the cell is. Nil while cells mean nothing.
+    var onCell: ((Int, NSRect) -> Void)?
+    /// Something was selected with the mouse, let go of here; nil when it no longer is.
+    var onSelected: ((NSPoint?) -> Void)?
+    /// Writes a remark about what is selected; nil where that is not possible.
+    var onWriteNote: (() -> Void)?
     var onFocus: (() -> Void)?
 
     override func becomeFirstResponder() -> Bool {
@@ -511,6 +523,7 @@ final class MDTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
+        drawNotes(in: rect)
         guard !lineChanges.isEmpty || here != nil, let layout = layoutManager, let container = textContainer, let storage = textStorage else { return }
         let origin = textContainerOrigin
         let visible = characters(in: rect)
@@ -567,6 +580,75 @@ final class MDTextView: NSTextView {
         }
     }
 
+    // MARK: Remarks
+
+    private func drawNotes(in rect: NSRect) {
+        guard !pageNotes.words.isEmpty || !pageNotes.cells.isEmpty, let layout = layoutManager, let container = textContainer else { return }
+        let visible = characters(in: rect), origin = textContainerOrigin
+        MDColors.noted.setFill()
+        for words in pageNotes.words {
+            let shown = NSIntersectionRange(words, visible)
+            guard shown.length > 0 else { continue }
+            let glyphs = layout.glyphRange(forCharacterRange: shown, actualCharacterRange: nil)
+            layout.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container) { line, _ in
+                line.offsetBy(dx: origin.x, dy: origin.y).fill()
+            }
+        }
+        MDColors.pin.setFill()
+        for cell in pageNotes.cells where NSIntersectionRange(cell, visible).length > 0 {
+            for area in rects(ofCellsIn: cell) {
+                let corner = NSBezierPath()
+                corner.move(to: NSPoint(x: area.maxX - 9, y: area.minY))
+                corner.line(to: NSPoint(x: area.maxX, y: area.minY))
+                corner.line(to: NSPoint(x: area.maxX, y: area.minY + 9))
+                corner.close()
+                corner.fill()
+            }
+        }
+    }
+
+    /// Puts the numbers that are near the screen beside their lines; those that would meet go below one another.
+    func showPins(current: Int?, label: (Int) -> String, show: @escaping (Int) -> Void) {
+        pins.forEach { $0.removeFromSuperview() }
+        pins = pageNotes.pins.map { pin in
+            let view = NotePin(pin.id, label: label(pin.id))
+            view.isCurrent = pin.id == current
+            view.onShow = { show(pin.id) }
+            return view
+        }
+        placePins()
+    }
+
+    func placePins() {
+        guard !pins.isEmpty, let container = textContainer, let length = textStorage?.length else { return }
+        let near = characters(in: visibleRect.insetBy(dx: 0, dy: -visibleRect.height))
+        let right = min(textContainerOrigin.x + container.size.width + 4, bounds.width - 20)
+        var taken: [NSRect] = []
+        for (view, pin) in zip(pins, pageNotes.pins) {
+            guard NSMaxRange(pin.range) <= length, NSIntersectionRange(pin.range, near).length > 0 else { view.removeFromSuperview(); continue }
+            let cell = cell(at: pin.range.location)
+            let line = cell ?? area(of: NSRange(location: pin.range.location, length: 1))
+            var frame = NSRect(origin: NSPoint(x: right, y: cell == nil ? line.minY : line.midY - 9), size: view.frame.size)
+            while let other = taken.first(where: { $0.intersects(frame) }) { frame.origin.y = other.maxY + 2 }
+            taken.append(frame)
+            if view.frame != frame { view.frame = frame }
+            if view.superview !== self { addSubview(view) }
+        }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event)
+        guard let menu, onWriteNote != nil, selectedRange().length > 0 else { return menu }
+        let item = NSMenuItem(title: localize("Escribir una nota…"), action: #selector(writeNote), keyEquivalent: "m")
+        item.keyEquivalentModifierMask = [.control, .command]
+        item.target = self
+        menu.insertItem(item, at: 0)
+        menu.insertItem(.separator(), at: 1)
+        return menu
+    }
+
+    @objc private func writeNote() { onWriteNote?() }
+
     /// The characters laid out at the height of `rect`, which may be only the margin, outside every line.
     func characters(in rect: NSRect) -> NSRange {
         guard let layout = layoutManager, let container = textContainer else { return NSRange(location: 0, length: 0) }
@@ -586,19 +668,37 @@ final class MDTextView: NSTextView {
         return rects
     }
 
+    /// Where the table cell with this character is. Every cell is a paragraph.
+    private func cell(at character: Int) -> NSRect? {
+        textStorage.flatMap { rects(ofCellsIn: $0.mutableString.paragraphRange(for: NSRange(location: character, length: 0))).first }
+    }
+
     /// Where a range is, as whole lines.
     func area(of range: NSRange) -> NSRect {
         guard let layout = layoutManager, let container = textContainer, let storage = textStorage else { return .zero }
         return lineRect(for: range, layout: layout, container: container, length: storage.length).offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
     }
 
+    /// Where the part of a range that is on the screen is.
+    func shown(of range: NSRange) -> NSRect {
+        guard let layout = layoutManager, let container = textContainer else { return .zero }
+        let onScreen = NSIntersectionRange(range, characters(in: visibleRect))
+        let glyphs = layout.glyphRange(forCharacterRange: onScreen.length > 0 ? onScreen : NSRange(location: range.location, length: min(1, range.length)), actualCharacterRange: nil)
+        let own = layout.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y).intersection(visibleRect)
+        return own.isEmpty ? NSRect(x: visibleRect.midX, y: visibleRect.midY, width: 1, height: 1) : own
+    }
+
     private func changedCell(at point: NSPoint) -> (cell: PageChanges.Cell, rect: NSRect)? {
-        guard !pageChanges.cells.isEmpty, let layout = layoutManager, let container = textContainer else { return nil }
-        let local = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
-        let index = layout.characterIndexForGlyph(at: layout.glyphIndex(for: local, in: container))
-        guard let cell = pageChanges.cells.first(where: { NSLocationInRange(index, $0.range) }),
+        guard !pageChanges.cells.isEmpty, let index = characterIndex(near: point), let cell = pageChanges.cells.first(where: { NSLocationInRange(index, $0.range) }),
               let rect = rects(ofCellsIn: cell.range).first, rect.contains(point) else { return nil }
         return (cell, rect)
+    }
+
+    /// The character drawn nearest to a point.
+    private func characterIndex(near point: NSPoint) -> Int? {
+        guard let layout = layoutManager, let container = textContainer, let length = textStorage?.length, length > 0 else { return nil }
+        let local = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        return min(length - 1, layout.characterIndexForGlyph(at: layout.glyphIndex(for: local, in: container)))
     }
 
     /// Shows what a changed cell was before.
@@ -691,6 +791,7 @@ final class MDTextView: NSTextView {
     override func viewWillDraw() {
         super.viewWillDraw()
         showEarlier()
+        placePins()
     }
 
     /// Does something that moves the text; what is being read stays where it is. At the very top what comes in above is to be seen.
@@ -720,6 +821,7 @@ final class MDTextView: NSTextView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        onSelected?(nil)
         if let group = changeBar(at: point) { onChangeBar?(group); return }
         if let decoration = codeBlock(at: point), let rect = decoration.runRect, rect.contains(point), let code = decoration.code {
             onRunCode?(code, decoration.label)
@@ -748,7 +850,11 @@ final class MDTextView: NSTextView {
         }
         // Comes back when the button is up: text dragged over is selected.
         super.mouseDown(with: event)
-        if event.clickCount == 1, selectedRange().length == 0, let (cell, rect) = changedCell(at: point) { onChangedCell?(cell, rect) }
+        if selectedRange().length > 0 { onSelected?(window.map { convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? point); return }
+        guard event.clickCount == 1 else { return }
+        if let (cell, rect) = changedCell(at: point) { onChangedCell?(cell, rect) }
+        else if let onCell, let index = characterIndex(near: point), textStorage?.attribute(.link, at: index, effectiveRange: nil) == nil,
+                let rect = cell(at: index), rect.contains(point) { onCell(index, rect) }
     }
 
     private func codeBlock(at point: NSPoint) -> MDBlockDecoration? {
