@@ -421,7 +421,6 @@ private struct ChoiceList<Item: Hashable>: View {
     let isSearched: Bool
     @Binding var query: String
     let name: (Item) -> String
-    var detail: (Item) -> String = { _ in "" }
     let isCurrent: (Item) -> Bool
     let choose: (Item) -> Void
     @State private var at: Item?
@@ -446,8 +445,6 @@ private struct ChoiceList<Item: Hashable>: View {
                                 HStack(spacing: 8) {
                                     Text(name(item)).lineLimit(1).truncationMode(.middle)
                                     Spacer(minLength: 0)
-                                    let detail = detail(item)
-                                    if !detail.isEmpty { Text(detail).font(.system(size: 11)).foregroundStyle(palette.label).lineLimit(1).layoutPriority(-1) }
                                     if isCurrent(item) { Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(palette.label) }
                                 }
                                 .padding(.horizontal, 10).frame(height: 28).contentShape(Rectangle())
@@ -484,7 +481,7 @@ private struct ChoiceList<Item: Hashable>: View {
     }
 }
 
-private struct BranchChoice: View {
+struct BranchChoice: View {
     @ObservedObject var history: GitHistory
     let title: String?
     let current: String
@@ -513,7 +510,7 @@ struct CommitChoice: View {
     var body: some View {
         let names = Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         ChoiceList(title: history.t("¿Con qué commit?"), prompt: history.t("Buscar en mensajes o autores"), items: found.map(\.id).filter { $0 != commit.id }, isSearched: true,
-                   query: $query, name: { names[$0].map { $0.subject.isEmpty ? $0.short : $0.subject } ?? "" }, detail: { names[$0]?.short ?? "" }, isCurrent: { _ in false }) { choose(names[$0]) }
+                   query: $query, name: { names[$0].map { $0.subject.isEmpty ? $0.short : $0.subject } ?? "" }, isCurrent: { _ in false }) { choose(names[$0]) }
             .task(id: query) {
                 do { if let list = try await history.commits(like: query) { found = Array(list.prefix(1000)) } } catch { history.bench?.notify(error.localizedDescription); choose(nil) }
             }

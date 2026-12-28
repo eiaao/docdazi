@@ -86,7 +86,25 @@ final class GitHistoryPicturesTests: XCTestCase {
         try await take("8-compare")
         try await show(1180, dark: true)
         try await take("9-compare-dark")
+        // Files of the same name.
+        try await show(1180)
+        for path in ["docs/README.md", "src/README.md"] { try Data("# Here\n".utf8).write(to: URL(fileURLWithPath: repository).appendingPathComponent(path)) }
+        history.compare(.init(from: .branch("main"), to: .present))
+        try await waitUntil { history.rows.contains { $0.folder != nil } }
+        try await take("15-same-names")
+        for path in ["docs/README.md", "src/README.md"] { try FileManager.default.removeItem(at: URL(fileURLWithPath: repository).appendingPathComponent(path)) }
+        for (name, view) in [("16-branches", AnyView(BranchChoice(history: history, title: nil, current: "main", first: []) { _ in })), ("17-other-commit", AnyView(CommitChoice(history: history, commit: try XCTUnwrap(history.chosen.flatMap { if case .commit(let commit) = $0 { return commit } else { return nil } })) { _ in }))] {
+            let host = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
+            let small = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: .borderless, backing: .buffered, defer: false)
+            small.isReleasedWhenClosed = false
+            small.appearance = NSAppearance(named: .aqua)
+            small.contentView = host
+            try await Task.sleep(for: .milliseconds(400))
+            small.setContentSize(host.fittingSize)
+            try await take(name, of: host)
+        }
         history.back()
+        try await show(1180, dark: true)
         try await waitUntil { history.shown?.file.path == "src/export.js" }
         try await take("10-dark")
         try await show(1180)
