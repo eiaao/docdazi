@@ -412,6 +412,11 @@ enum WordDiff {
 
     /// Stretches of words each side has alone; nil when that is too much to be worked out.
     static func compare(_ old: [Word], _ now: [Word]) -> (old: [Range<Int>], now: [Range<Int>])? {
+        places(old, now).map { places in (places.map(\.old).filter { !$0.isEmpty }, places.map(\.now).filter { !$0.isEmpty }) }
+    }
+
+    /// Where words differ: those that stood there, and those that stand there now. One side may be empty.
+    static func places(_ old: [Word], _ now: [Word]) -> [(old: Range<Int>, now: Range<Int>)]? {
         var start = 0, oldEnd = old.count, nowEnd = now.count
         while start < oldEnd, start < nowEnd, old[start] == now[start] { start += 1 }
         while oldEnd > start, nowEnd > start, old[oldEnd - 1] == now[nowEnd - 1] { oldEnd -= 1; nowEnd -= 1 }
@@ -428,30 +433,29 @@ enum WordDiff {
             case .insert(let offset, _, _): inserted.insert(start + offset)
             }
         }
-        guard !difference.isEmpty else { return ([], []) }
-        var stretches: (old: [Range<Int>], now: [Range<Int>]) = ([], [])
-        func add(_ list: inout [Range<Int>], _ from: Int, _ to: Int) {
-            if let last = list.last, last.upperBound == from { list[list.count - 1] = last.lowerBound..<to } else if to > from { list.append(from..<to) }
+        guard !difference.isEmpty else { return [] }
+        var places: [(old: Range<Int>, now: Range<Int>)] = []
+        func add(_ old: Range<Int>, _ now: Range<Int>) {
+            guard !old.isEmpty || !now.isEmpty else { return }
+            if let last = places.last, last.old.upperBound == old.lowerBound, last.now.upperBound == now.lowerBound {
+                places[places.count - 1] = (last.old.lowerBound..<old.upperBound, last.now.lowerBound..<now.upperBound)
+            } else { places.append((old, now)) }
         }
         var a = start, b = start, changed = false
         while a < oldEnd || b < nowEnd {
             var (nextA, nextB) = (a, b)
             while removed.contains(nextA) { nextA += 1 }
             while inserted.contains(nextB) { nextB += 1 }
-            add(&stretches.old, a, nextA)
-            add(&stretches.now, b, nextB)
+            add(a..<nextA, b..<nextB)
             if nextA > a || nextB > b { changed = true }
             (a, b) = (nextA, nextB)
             var same = 0
             while a + same < oldEnd, b + same < nowEnd, !removed.contains(a + same), !inserted.contains(b + same) { same += 1 }
             // One or two words that stayed between two changes read better as part of them.
-            if changed, same <= 2, a + same < oldEnd || b + same < nowEnd {
-                add(&stretches.old, a, a + same)
-                add(&stretches.now, b, b + same)
-            }
+            if changed, same <= 2, a + same < oldEnd || b + same < nowEnd { add(a..<a + same, b..<b + same) }
             (a, b) = (a + same, b + same)
         }
-        return stretches
+        return places
     }
 
     /// The characters of stretches of words, without the spaces at their ends and what no word is about.

@@ -439,6 +439,8 @@ final class MDTextView: NSTextView {
     var lineChanges: [LineMark] = [] { didSet { if lineChanges != oldValue { needsDisplay = true } } }
     /// The same on the reading page, with what is coloured there: lines of code, table rows and cells.
     var pageChanges = PageChanges() { didSet { needsDisplay = true } }
+    /// On a page that shows two versions in one: what went, what is new, what says something else (ComparedPage.swift).
+    var bands: [ComparedPage.Band] = [] { didSet { needsDisplay = true } }
     /// The change gone to last.
     var here: NSRange? { didSet { if here != oldValue { needsDisplay = true } } }
     /// What stood on the page before, and is shown there without being part of its text.
@@ -524,7 +526,7 @@ final class MDTextView: NSTextView {
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         drawNotes(in: rect)
-        guard !lineChanges.isEmpty || here != nil, let layout = layoutManager, let container = textContainer, let storage = textStorage else { return }
+        guard !lineChanges.isEmpty || here != nil || !bands.isEmpty, let layout = layoutManager, let container = textContainer, let storage = textStorage else { return }
         let origin = textContainerOrigin
         let visible = characters(in: rect)
         /// The part of a range that is drawn, as whole lines; nil when it is elsewhere. Only that is laid out.
@@ -546,6 +548,19 @@ final class MDTextView: NSTextView {
                 (change.kind == .added ? MDColors.newSoft : MDColors.changedSoft).setFill()
                 NSRect(x: left - 6, y: area.minY, width: width + 12, height: area.height).fill()
             }
+        }
+        for band in bands where NSIntersectionRange(band.range, visible).length > 0 {
+            band.kind.color.setFill()
+            let cells = rects(ofCellsIn: band.range)
+            guard cells.isEmpty else { cells.forEach { $0.fill() }; continue }
+            guard let area = lines(band.range) else { continue }
+            let box = NSRect(x: left - 12, y: area.minY, width: width + 24, height: area.height)
+            if band.sign.isEmpty { NSBezierPath(roundedRect: box.insetBy(dx: 0, dy: -2), xRadius: 6, yRadius: 6).fill(); continue }
+            box.fill()
+            // Beside the first line of a long one.
+            guard band.range.location >= visible.location, let font = storage.attribute(.font, at: band.range.location, effectiveRange: nil) as? NSFont else { continue }
+            let used = lineRect(for: NSRange(location: band.range.location, length: 1), layout: layout, container: container, length: storage.length)
+            (band.sign as NSString).draw(at: NSPoint(x: left - 5, y: origin.y + used.minY), withAttributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
         }
         for row in pageChanges.newRows where NSIntersectionRange(row, visible).length > 0 {
             MDColors.newSoft.setFill()

@@ -1,0 +1,118 @@
+import AppKit
+import XCTest
+@testable import DocDazi
+
+/// Two versions of a file in one page (ComparedPage.swift).
+@MainActor
+final class ComparedPageTests: XCTestCase {
+    private let renderer = MarkdownRenderer(size: 16, accent: .controlAccentColor, language: "en")
+
+    private func page(_ old: String?, _ new: String?, _ name: String = "note.md", bySource: Bool = false, changes: [LineChange]? = nil) -> ComparedPage {
+        ComparedPage(old: old, new: new, changes: changes, kind: FileTypes.kind(of: URL(fileURLWithPath: "/" + name))!, bySource: bySource, renderer: renderer)
+    }
+
+    /// The page with what went as [-…-], what is new as [+…+] and what is marked otherwise as [~…~].
+    private func marked(_ page: ComparedPage) -> String {
+        let all = NSRange(location: 0, length: page.text.length), text = page.text.string as NSString
+        var out = "", last = "", marks = Array(repeating: "", count: page.text.length)
+        page.text.enumerateAttribute(.backgroundColor, in: all) { color, range, _ in
+            let mark = color as? NSColor == MDColors.new ? "+" : color as? NSColor == MDColors.gone ? "-" : ""
+            for index in range.location..<NSMaxRange(range) { marks[index] = mark }
+        }
+        for band in page.bands { for index in band.range.location..<NSMaxRange(band.range) { marks[index] = band.kind == .new ? "+" : band.kind == .gone ? "-" : "~" } }
+        for (index, mark) in marks.enumerated() {
+            // Line breaks stand outside.
+            let character = text.substring(with: NSRange(location: index, length: 1)), mark = character == "\n" ? "" : mark
+            if mark != last { out += (last.isEmpty ? "" : last + "]") + (mark.isEmpty ? "" : "[" + mark); last = mark }
+            out += character
+        }
+        return (out + (last.isEmpty ? "" : last + "]")).replacingOccurrences(of: "\u{2028}", with: "/").trimmingCharacters(in: .newlines)
+    }
+
+    private func places(_ page: ComparedPage) -> [String] { page.places.map { (page.text.string as NSString).substring(with: $0).trimmingCharacters(in: .whitespacesAndNewlines) } }
+
+    func testWordsInAParagraph() {
+        let page = page("# Plan\n\nDone in the middle of June, shown before July.\n\nSame.\n", "# Plan\n\nDone on the third of June, shown before August.\n\nSame.\n")
+        let text = marked(page)
+        XCTAssertTrue(text.hasPrefix("Plan\n"), text)
+        XCTAssertTrue(text.contains("[-July-][+August+]."), text)
+        XCTAssertTrue(text.hasSuffix("Same."), text)
+        XCTAssertEqual(page.places.count, 1, "a paragraph is one place")
+        // What went is struck through, what came is not.
+        let whole = page.text.string as NSString
+        XCTAssertNotNil(page.text.attribute(.strikethroughStyle, at: whole.range(of: "July").location, effectiveRange: nil))
+        XCTAssertNil(page.text.attribute(.strikethroughStyle, at: whole.range(of: "August").location, effectiveRange: nil))
+    }
+
+    func testALineThatOnlyGrewKeepsItsWords() {
+        XCTAssertTrue(marked(page("- 重写\n- 导出支持表格\n- 更快\n", "- 重写\n- 导出支持表格，先做合并单元格，不做公式\n- 更快\n")).contains("导出支持表格[+，先做合并单元格，不做公式+]\n"))
+    }
+
+    func testBlocksThatWentAndCame() {
+        let page = page("# A\n\n- one\n- open big files faster\n- three\n", "# A\n\n- one\n- anything under 5 MB in a second\n- three\n")
+        let text = marked(page)
+        XCTAssertTrue(text.contains("open big files faster-]"), text)
+        XCTAssertTrue(text.contains("anything under 5 MB in a second+]"), text)
+        XCTAssertLessThan(text.range(of: "faster")!.lowerBound, text.range(of: "anything")!.lowerBound, "the old one stands first")
+        XCTAssertEqual(page.places.count, 1, "one that stands for the other is one place")
+    }
+
+    func testASideThatIsNotThere() {
+        XCTAssertEqual(marked(page(nil, "# New\n\ntext\n")), "[+New+]\n[+text+]")
+        XCTAssertEqual(marked(page("# Old\n\ntext\n", nil)), "[-Old-]\n[-text-]")
+        XCTAssertEqual(page(nil, "# New\n\ntext\n").places.count, 1)
+        XCTAssertEqual(page("same\n", "same\n").places, [])
+    }
+
+    func testCodeInABoxGoesByLines() {
+        let page = page("```js\nlet a = 1\nlet b = 2\n```\n", "```js\nlet a = 1\nlet b = 3\n```\n")
+        XCTAssertEqual(marked(page), "let a = 1\n[-let b = 2-]\n[+let b = 3+]")
+        XCTAssertEqual(page.bands.map(\.sign), ["−", "+"])
+    }
+
+    func testCellsOfATable() {
+        let old = "area,oct,goal\neast,331,400\nsouth,287,350\nwest,1,2\n", new = "area,oct,nov,goal\neast,331,378,400\nsouth,278,322,350\nnorth,5,96,120\n"
+        let page = page(old, new, "sales.csv")
+        XCTAssertEqual(marked(page).split(separator: "\n").map(String.init), ["area", "oct", "[+nov+]", "goal", "east", "331", "[+378+]", "400", "south", "[~287/278~]", "[+322+]", "350",
+                                                                            "[-west-]", "[-1-]", "[- -]", "[-2-]", "[+north+]", "[+5+]", "[+96+]", "[+120+]"])
+        XCTAssertEqual(places(page).count, 3, "the column, the cell, the rows: \(places(page))")
+        // The cells lie in one table with all columns.
+        let style = page.text.attribute(.paragraphStyle, at: page.text.length - 2, effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertEqual((style?.textBlocks.last as? NSTextTableBlock)?.table.numberOfColumns, 4)
+    }
+
+    func testATableInMarkdown() {
+        let text = marked(page("| a | b |\n|---|---|\n| 1 | 2 |\n", "| a | b |\n|---|---|\n| 1 | 3 |\n"))
+        XCTAssertTrue(text.contains("[~2/3~]"), text)
+    }
+
+    func testLines() {
+        let page = page("a\nb\nc\n", "a\nB\nc\nd\n", "x.js", changes: [LineChange(lines: 1..<2, old: 1..<2), LineChange(lines: 3..<4, old: 3..<3)])
+        XCTAssertEqual(marked(page), "a\n[-b-]\n[+B+]\nc\n[+d+]")
+        XCTAssertEqual(page.bands.map(\.sign), ["−", "+", "+"])
+        XCTAssertEqual(places(page), ["b\nB", "d"])
+        // The source of a page is shown the same way.
+        XCTAssertEqual(marked(self.page("# a\n", "# b\n", bySource: true, changes: [LineChange(lines: 0..<1, old: 0..<1)])), "[-# a-]\n[+# b+]")
+        XCTAssertFalse(ComparedPage.isLaidOut(.code(language: nil)))
+        XCTAssertTrue(ComparedPage.isLaidOut(.markdown))
+    }
+
+    /// Links lead to files as they are now, and a box would write to one.
+    func testNothingInItActs() {
+        let page = page("[a](b.md)\n\n- [ ] task\n", "[a](c.md)\n\n- [x] task\n"), all = NSRange(location: 0, length: page.text.length)
+        for key in [NSAttributedString.Key.link, .mdTask] {
+            page.text.enumerateAttribute(key, in: all) { value, _, _ in XCTAssertNil(value) }
+        }
+        XCTAssertEqual(page.places.count, 2, "another address, and a box that was ticked")
+    }
+
+    func testALongPageIsQuick() {
+        let lines = (0..<4000).map { "Paragraph number \($0) says something of its own." }
+        var other = lines
+        for index in stride(from: 5, to: 4000, by: 400) { other[index] = "Paragraph number \(index) says something else now." }
+        let (old, new) = (lines.joined(separator: "\n\n"), other.joined(separator: "\n\n"))
+        let drawing = quickest(of: 3) { _ = renderer.render(new) }
+        let took = quickest(of: 3) { XCTAssertEqual(page(old, new).places.count, 10) }
+        XCTAssertLessThan(took, drawing * 8 + 0.2, "drawing one takes \(drawing) s")
+    }
+}
