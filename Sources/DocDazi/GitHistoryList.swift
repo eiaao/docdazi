@@ -424,7 +424,12 @@ final class GitHistoryRow: NSView {
                 text(mark, font, color, x: to - width, y: middle - 7, to: to)
                 to -= width + 7
             }
-            text(file.name, .systemFont(ofSize: 13, weight: row.isChosen ? .semibold : .regular), row.isChosen ? look.accent : NSColor(palette.text), x: table?.history.comparison == nil ? 40 : 18, y: middle - 9, to: to)
+            let font = NSFont.systemFont(ofSize: 13, weight: row.isChosen ? .semibold : .regular), x: CGFloat = history.comparison == nil ? 40 : 18
+            text(file.name, font, row.isChosen ? look.accent : NSColor(palette.text), x: x, y: middle - 9, to: to)
+            if let folder = row.folder {
+                let after = x + ceil((file.name as NSString).size(withAttributes: [.font: font]).width) + 8
+                if after < to - 12 { text(folder, .systemFont(ofSize: 11), NSColor(palette.label), x: after, y: middle - 7, to: to) }
+            }
         case .end:
             text(history.t("Este repositorio solo tiene la parte más reciente de su historial."), .systemFont(ofSize: 11), NSColor(palette.label), x: wire == nil ? 18 : 40, y: 12, to: end)
         }

@@ -171,6 +171,19 @@ final class GitHistoryListTests: GitHistoryCase {
         XCTAssertEqual(list(history)[0...1], ["work *", "# today"], "one file: no names")
     }
 
+    func testFilesOfTheSameNameSayWhereTheyAre() async throws {
+        XCTAssertEqual(GitHistory.folders(of: ["README.md", "docs/README.md", "src/README.md", "docs/plan.md"]), ["docs/README.md": "docs", "src/README.md": "src"])
+        XCTAssertEqual(GitHistory.folders(of: ["a/docs/x.md", "b/docs/x.md", "docs/x.md", "b/c/x.md"]), ["a/docs/x.md": "a/docs", "b/docs/x.md": "b/docs", "docs/x.md": "docs", "b/c/x.md": "c"])
+        try git("init", "-q", "-b", "main")
+        try commit("one", ["README.md": "a\n", "docs/README.md": "b\n", "docs/plan.md": "c\n"])
+        let history = try await open()
+        XCTAssertEqual(history.rows.filter { if case .file = $0.what { return true } else { return false } }.map(\.folder), [nil, "docs", nil])
+        history.compare(.init(from: .commit(try found("one", history)), to: .present))
+        try folder.write("x\n", to: "docs/README.md"); try folder.write("x\n", to: "README.md")
+        history.compare(.init(from: .commit(history.chosen.flatMap { if case .commit(let commit) = $0 { return commit } else { return nil } }!), to: .present))
+        try await waitUntil { history.rows.map(\.folder) == [nil, "docs"] }
+    }
+
     func testAMergeOpensAndCloses() async throws {
         try makeSmall()
         let history = try await open(), merge = try found("merge the fix", history)

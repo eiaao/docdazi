@@ -58,6 +58,8 @@ final class GitHistory: ObservableObject {
         var count: Int?
         /// The day of the commit is another than the heading says.
         var showsDate = true
+        /// For a file with the name of another in the list: as much of its folder as tells them apart.
+        var folder: String?
 
         /// What it is, wherever it is listed.
         var key: String {
@@ -117,7 +119,8 @@ final class GitHistory: ObservableObject {
     @Published private(set) var rows: [Row] = []
     @Published private(set) var chosen: Chosen?
     /// None while it is asked for.
-    @Published private(set) var files: [GitLog.Entry]?
+    @Published private(set) var files: [GitLog.Entry]? { didSet { folders = Self.folders(of: files?.map(\.path) ?? []) } }
+    private var folders: [String: String] = [:]
     @Published private(set) var file: GitLog.Entry?
     @Published private(set) var shown: Shown? { didSet { version += 1 } }
     /// Counts what was shown.
@@ -135,8 +138,8 @@ final class GitHistory: ObservableObject {
     private var opened: [String: GitLog.Part] = [:]
     /// What the search found; none while the list is that of a branch.
     private var found: GitLog.Part?
-    /// What was not committed yet.
-    private var work: [GitLog.Entry] = []
+    /// Something was not committed yet.
+    private var hasWork = false
     /// A stretch that is asked for already.
     private var asked = Set<String>()
 
@@ -144,8 +147,6 @@ final class GitHistory: ObservableObject {
     private(set) var isOnScreen = false
     private var isStale = true
     private var number = 0
-    /// Counts the lines gone to.
-    private var visits = 0
     private var lanes: [String: Int] = [:]
     private(set) lazy var page = HistoryPage(self)
 
@@ -253,41 +254,49 @@ final class GitHistory: ObservableObject {
                 (commits, rows, files, file, shown, chosen) = ([], [], nil, nil, nil, nil)
                 return
             }
-            // Beside each other, so that the list is put on the screen once.
+            // In a large folder Git takes long to tell that: the first time what the file tree knows will do until then.
             async let work = lookAtWork()
+            if isFirst, let status = bench?.gitStatus { hasWork = status.containsChanges(folder) }
             if isFirst || tip != before { try await readLine(tip, keepsPlace: !isFirst) }
-            let isOther = try await work
             isLoaded = true
-            if isFirst || !isStillListed {
-                // The first time a commit is looked at rather than what is not one yet.
-                if comparison == nil { choose(commits.first.map(Chosen.commit) ?? (self.work.isEmpty ? nil : .work)) }
-            } else if comparison != nil || chosen == .work && isOther {
+            if isFirst || !isStillListed { chooseFirst() } else {
                 list()
-                await show(keepsFile: true)
-            } else { list() }
+                if comparison != nil { await show(keepsFile: true) }
+            }
+            guard let found = try await work else { return }
+            hasWork = found
+            if !isStillListed { chooseFirst() } else {
+                list()
+                // A file may have been written again.
+                if comparison == nil, chosen == .work { await show(keepsFile: true) }
+            }
         } catch {
             isLoaded = true
             tell(error)
         }
     }
 
+    /// A commit rather than what is not one yet.
+    private func chooseFirst() {
+        if comparison == nil { choose(commits.first.map(Chosen.commit) ?? (hasWork ? .work : nil)) }
+    }
+
     /// Whether what is chosen can still be found.
     private var isStillListed: Bool {
         switch chosen {
-        case nil: return comparison != nil
-        case .work?: return isCheckedOut && !work.isEmpty
+        case nil: return comparison != nil || commits.isEmpty && !hasWork
+        case .work?: return isCheckedOut && hasWork
         case .commit(let commit)?:
             return comparison != nil || commits.contains { $0.id == commit.id } || opened.contains { id, part in commits.contains { $0.id == id } && part.commits.contains { $0.id == commit.id } }
                 || found?.commits.contains { $0.id == commit.id } == true
         }
     }
 
-    /// What is not committed. Whether it is something else than before, or may be: a file may have been written again.
-    private func lookAtWork() async throws -> Bool {
-        guard isCheckedOut, let head = repository?.head else { work = []; return false }
-        guard let found: GitLog.Compared = try await ask("work", "git_compare", { $0.from = head; $0.own = false }) else { return false }
-        work = found.files
-        return true
+    /// Whether something is not committed. Nil when it was asked for again meanwhile.
+    private func lookAtWork() async throws -> Bool? {
+        guard let head = repository?.head else { return false }
+        let found: GitLog.Compared? = try await ask("work", "git_compare") { $0.from = head; $0.own = false }
+        return found.map { !$0.files.isEmpty }
     }
 
     /// The commits of the line, again as many as there were. False when another line was asked for meanwhile.
@@ -345,14 +354,14 @@ final class GitHistory: ObservableObject {
         /// The names below what is chosen; with one there is nothing to choose.
         func under(_ wire: Row.Wire?) {
             guard only == nil, let files, files.count > 1 else { return }
-            rows += files.map { Row(what: .file($0), wire: wire, isChosen: $0 == file) }
+            rows += files.map { Row(what: .file($0), wire: wire, isChosen: $0 == file, folder: folders[$0.path]) }
         }
         if comparison != nil {
-            self.rows = (files ?? []).map { Row(what: .file($0), isChosen: $0 == file) }
+            self.rows = (files ?? []).map { Row(what: .file($0), isChosen: $0 == file, folder: folders[$0.path]) }
             return
         }
         let isFlat = only != nil || found != nil, listed = found?.commits ?? commits
-        let hasWork = !isFlat && isCheckedOut && !work.isEmpty
+        let hasWork = hasWork && !isFlat && isCheckedOut
         if hasWork {
             rows.append(Row(what: .work, wire: .init(above: false), isChosen: chosen == .work))
             if chosen == .work { under(.init()) }
@@ -386,6 +395,21 @@ final class GitHistory: ObservableObject {
         }
         if found == nil, isEnd { rows.append(Row(what: .end)) }
         if rows != self.rows { self.rows = rows }
+    }
+
+    /// For files that share their name, the end of the folder that no other of them has. One that is in no folder has none.
+    static func folders(of paths: [String]) -> [String: String] {
+        var found: [String: String] = [:]
+        for same in Dictionary(grouping: paths, by: { ($0 as NSString).lastPathComponent }).values where same.count > 1 {
+            var left = same.map { (path: $0, folders: $0.split(separator: "/").dropLast()) }, length = 1
+            while !left.isEmpty {
+                let ends = left.map { $0.folders.suffix(length).joined(separator: "/") }, times = Dictionary(ends.map { ($0, 1) }, uniquingKeysWith: +)
+                for (file, end) in zip(left, ends) where times[end] == 1 || file.folders.count <= length { found[file.path] = end.isEmpty ? nil : end }
+                left = zip(left, ends).filter { times[$1]! > 1 && $0.folders.count > length }.map(\.0)
+                length += 1
+            }
+        }
+        return found
     }
 
     /// Nothing is listed, and nothing is on its way.
@@ -429,7 +453,7 @@ final class GitHistory: ObservableObject {
         }
         if only != nil {
             only = nil
-            Task { await again() }
+            again()
         }
         isSearching = true
         search(from: 0)
@@ -464,7 +488,7 @@ final class GitHistory: ObservableObject {
         query = nil
         only = nil
         comparison = nil
-        Task { await again() }
+        again()
     }
 
     func showHistory(of path: String?) {
@@ -472,21 +496,19 @@ final class GitHistory: ObservableObject {
         query = nil
         only = path
         comparison = nil
-        Task { await again() }
+        again()
     }
 
     /// The line from its beginning.
-    private func again() async {
+    private func again() {
+        // What is still on its way is not of this one.
+        drop("line")
         guard let tip else { return }
-        visits += 1
-        let own = visits
-        do {
-            async let work = lookAtWork()
-            let isWanted = try await readLine(tip, keepsPlace: false)
-            _ = try await work
-            guard isWanted, own == visits else { return }
-            choose(commits.first.map(Chosen.commit))
-        } catch { tell(error) }
+        Task {
+            do {
+                if try await readLine(tip, keepsPlace: false) { chooseFirst() }
+            } catch { tell(error) }
+        }
     }
 
     /// One step back; false when there is none.
