@@ -124,6 +124,8 @@
     {:else}
       {@render item(t('Usar como carpeta de trabajo'), () => wb.openFolder(path))}
       {@render item(t('Abrir en una ventana nueva'), () => wb.openFolder(path, { newWindow: true }))}
+      <hr>
+      {@render item(t('No mostrar esta carpeta'), () => wb.folder.hide(path))}
     {/if}
     <hr>
     {@render place(path)}

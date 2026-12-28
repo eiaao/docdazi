@@ -1,13 +1,15 @@
 // Preferences and recent files are kept by the native side and shared by every window.
 // Each copy carries a revision; a copy older than the one already shown is ignored.
 
+import { isFolderFilters, isSavedFilters } from './filters.js';
+
 export const accents = { system: '#0a84ff', blue: '#0a84ff', teal: '#2a9fa8', purple: '#8e5cd9', pink: '#e0457b', orange: '#e8830c', green: '#2f9e44' };
 export const widths = { narrow: '620px', normal: '780px', wide: '980px', full: '100%' };
 
 export const SIDEBAR_WIDTH = 262;
 
 export const defaults = { theme: 'system', width: 'normal', language: 'system', accent: 'blue', fontSize: 17, remote: false, updates: false, sidebar: true, sidebarWidth: SIDEBAR_WIDTH, recentOpen: false, changesOpen: true, mentionsOpen: false, outline: true,
-  allFiles: false, showHidden: false, hideIgnored: false, lineChanges: true, trackChanges: true, split: 0.5, paneRatio: 0.5, terminal: '', lastUpdateCheck: 0 };
+  allFiles: false, showHidden: false, hideIgnored: false, savedFilters: [], folderFilters: {}, lineChanges: true, trackChanges: true, split: 0.5, paneRatio: 0.5, terminal: '', lastUpdateCheck: 0 };
 
 const boolean = (v) => typeof v === 'boolean';
 
@@ -28,6 +30,8 @@ const valid = {
   allFiles: boolean,
   showHidden: boolean,
   hideIgnored: boolean,
+  savedFilters: isSavedFilters,
+  folderFilters: isFolderFilters,
   lineChanges: boolean,
   trackChanges: boolean,
   split: (v) => typeof v === 'number' && v >= 0.25 && v <= 0.75,
@@ -58,7 +62,8 @@ export class Prefs {
   }
 
   /** Shows the change right away, then takes the native side's merged copy. */
-  async update(patch) {
+  async update(change) {
+    const patch = $state.snapshot(change);
     this.values = { ...this.values, ...patch };
     this.apply(await this.#platform.invoke('update_prefs', { patch }));
   }

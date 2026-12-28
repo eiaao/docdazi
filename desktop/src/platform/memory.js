@@ -5,6 +5,7 @@
 import { diffArrays } from 'diff';
 import { kindOfName, viewerOf } from '../lib/fileTypes.js';
 import { fold } from '../lib/folder.svelte.js';
+import { countsOf, findIn, listOf, shownOf } from './filter.js';
 
 const MAX_SIZE = 5_000_000;
 
@@ -64,7 +65,7 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
   // What the native side shares between windows; `peer` is the platform of another window.
   const core = peer?.core ?? { clock: 1, ids: 1, disk: new Map(), registry: new Map(), records: new Map(), windows: new Map(), moves: new Map(), openWindow: null,
     recent: { rev: 1, files: [...recent], folders: [...recentFolders], favorites: [] }, folderTabs: new Map(), versions: new Map(), seen: new Map(),
-    notes: { rev: 0, last: 0, connected: false, notes: [], draft: null, targets: {} }, noteTexts: new Map(), sessions: new Map(), untaken: new Set() };
+    notes: { rev: 0, last: 0, connected: false, notes: [], draft: null, targets: {} }, noteTexts: new Map(), sessions: new Map(), untaken: new Set(), lists: new Map() };
   const { disk, registry, records } = core;
   for (const record of recovery) records.set(record.docId, record);
   const watchers = new Map();
@@ -191,6 +192,12 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
       .sort((a, b) => (!a.children === !b.children ? a.name.localeCompare(b.name, 'en', { numeric: true }) : a.children ? -1 : 1))
       .map((item) => (item.children ? { ...item, children: list(item) } : item));
     return list(root);
+  }
+
+  function listed(list, version) {
+    const held = core.lists.get(list);
+    if (held?.version !== version) throw fail('unknown-list');
+    return held.files;
   }
 
   // ------------------------------------------------ what was seen last, as seen.rs
@@ -514,6 +521,13 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
       if (!commands.is_dir({ path })) throw fail('not-a-folder', { message: path });
       return tree(normalize(path), filter);
     },
+    list_files({ list, version, files: paths }) { core.lists.set(list, { version, files: listOf(paths) }); },
+    filter_files({ list, version, filter }) {
+      const shown = shownOf(listed(list, version), filter);
+      return shown ? { files: shown } : { wrong: 'rule' };
+    },
+    find_files({ list, version, filter, query, regex }) { return findIn(listed(list, version), filter, query, regex); },
+    count_files({ list, version, filters }) { return countsOf(listed(list, version), filters); },
     async fetch_page({ url }) {
       if (!state.pages.has(url)) throw fail('http-status', { message: '404' });
       return { text: state.pages.get(url), source: url };

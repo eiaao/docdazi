@@ -15,11 +15,11 @@
   const refresh = merged(async () => {
     const wanted = path;
     if (!wanted) return;
-    const files = (wb.folder?.files ?? []).filter((file) => kindOfName(file) === 'markdown');
+    const files = (wb.folder?.linked ?? []).filter((file) => kindOfName(file) === 'markdown');
     found = { path: wanted, hits: await wb.invoke('find_mentions', { path: wanted, files, beside: !wb.folder?.contains(wanted) }) };
   });
   // Other files are what changes the answer: the tree is read again whenever the window comes back.
-  $effect(() => { void wb.folder?.files; void wb.returns; if (path) untrack(() => wb.act(refresh())); });
+  $effect(() => { void wb.folder?.whole; void wb.returns; if (path) untrack(() => wb.act(refresh())); });
 </script>
 
 {#if hits.length}

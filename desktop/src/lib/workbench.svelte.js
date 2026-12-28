@@ -766,7 +766,7 @@ export class Workbench {
     if (!from) throw new Error(t('Guarda el documento o abre una carpeta para seguir sus enlaces.'));
     const pane = this.paneOf(tab);
     const names = noteNames(note);
-    const found = await this.invoke('first_file', { paths: names.map((name) => linkedPath(from, name)) }) ?? findNote(note, this.folder?.texts ?? []);
+    const found = await this.invoke('first_file', { paths: names.map((name) => linkedPath(from, name)) }) ?? findNote(note, this.folder?.linked ?? []);
     if (found) { await this.openPath(found, { pane }); return; }
     const path = linkedPath(from, names[0]);
     const question = `${t('“%s” todavía no existe', noteTitle(note))}\n\n${t('¿Crear %s en %s?', names[0], folderName(linkedPath(from, '.')))}`;
@@ -1020,6 +1020,7 @@ export class Workbench {
       if (this.folder && !(await this.#leaveFolder())) return;
       const saved = path && !keepsDocuments ? await this.#folderTabs(path) : null;
       if (path) await this.invoke('add_recent_folder', { path });
+      this.folder?.close();
       this.folder = path ? new Folder(path, this) : null;
       this.changes.reset();
       this.#watchFolder();
@@ -1069,7 +1070,7 @@ export class Workbench {
     try {
       return await folder.refresh();
     } catch (error) {
-      if (this.folder === folder) { this.folder = null; this.changes.reset(); this.#watchFolder(); this.reportLayout(); }
+      if (this.folder === folder) { folder.close(); this.folder = null; this.changes.reset(); this.#watchFolder(); this.reportLayout(); }
       throw error;
     }
   }

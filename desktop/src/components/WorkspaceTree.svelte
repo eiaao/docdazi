@@ -1,23 +1,28 @@
 <script>
-  import { getContext } from 'svelte';
+  import { getContext, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
-  import { t } from '../i18n.svelte.js';
+  import { t, currentLanguage } from '../i18n.svelte.js';
+  import FilterMenu from './FilterMenu.svelte';
   import Icon from './Icon.svelte';
   import PopMenu from './PopMenu.svelte';
   import VirtualList from './VirtualList.svelte';
   import { startDrag } from '../lib/drag.js';
   import { openMenu } from '../lib/contextMenu.svelte.js';
-  import { folderName, generatedFolders, gitLabels, searchFiles } from '../lib/folder.svelte.js';
+  import { folderName, generatedFolders, gitLabels } from '../lib/folder.svelte.js';
   import { iconOf, kindOfName } from '../lib/fileTypes.js';
+  import { typeNames } from '../lib/filters.js';
+  import { merged } from '../lib/merged.js';
   let { openFolder } = $props();
   const wb = getContext('wb');
   // Keyed by folder in Sidebar.svelte.
   const { folder } = wb;
   const prefs = $derived(wb.prefs.values);
-  const filtered = $derived(prefs.allFiles || prefs.showHidden || (prefs.hideIgnored && !!folder?.git?.canHideIgnored));
+  const active = $derived(prefs.allFiles || prefs.showHidden || (prefs.hideIgnored && !!folder?.git?.canHideIgnored) || !!folder?.filtered);
   /** Folders the user opened (true) or closed (false). */
   const chosen = new SvelteMap();
   let query = $state('');
+  let regex = $state(false);
+  let choosing = $state(false);
   let width = $state(0);
 
   const rows = $derived.by(() => {
@@ -36,8 +41,44 @@
   });
   // Every open level shares a quarter of the row, so names deep down stay readable.
   const indent = $derived(Math.min(14, width / (4 * Math.max(1, rows.reduce((most, row) => Math.max(most, row.depth), 0)))));
-  const searching = $derived(query.trim() !== '');
-  const matches = $derived(searching ? searchFiles(query, folder.tree) : []);
+
+  /** What is looked for, in which files. */
+  const wanted = $derived(folder && query.trim() ? { query, regex, all: folder.all, filter: folder.filter } : null);
+  /** The last answer: `{ wanted, files, hits, wrong }`, the hits as filter.rs gives them. It stays until the next is there. */
+  let found = $state.raw(null);
+  const searching = $derived(!!wanted && !!found);
+  const search = merged(async () => {
+    const asked = wanted;
+    if (!asked) return;
+    const { files, answer } = await folder.ask('find_files', { filter: asked.filter, query: asked.query, regex: asked.regex });
+    if (wanted) found = { wanted: asked, files, hits: answer.hits ?? [], wrong: answer.wrong };
+  });
+  $effect(() => { if (wanted) untrack(() => wb.act(search())); else found = null; });
+
+  const number = (value) => value.toLocaleString(currentLanguage());
+  const note = $derived.by(() => {
+    if (!searching || !found.hits.length) return '';
+    const many = found.hits.length === 1 ? t('1 archivo encontrado') : t('%s archivos encontrados', number(found.hits.length));
+    return folder.filtered ? `${many} · ${t('solo entre los filtrados')}` : many;
+  });
+  const chosenNow = $derived.by(() => {
+    if (!folder?.filtered) return '';
+    const { types, extensions, rule, hidden } = folder.filter;
+    const kinds = [...types.map((type) => t(typeNames[type])), ...extensions.map((extension) => `.${extension}`)].join(', ');
+    return folder.saved ?? [kinds, rule.trim(), hidden.length ? `${t('sin')} ${hidden.join(', ')}` : ''].filter(Boolean).join(' · ');
+  });
+
+  /** A text in pieces, `{ text, hit }`; `parts`: start, length, start, length… */
+  function pieces(text, parts) {
+    const result = [];
+    let at = 0;
+    for (let i = 0; i < parts.length; i += 2) {
+      const end = parts[i] + parts[i + 1];
+      result.push({ text: text.slice(at, parts[i]) }, { text: text.slice(parts[i], end), hit: true });
+      at = end;
+    }
+    return [...result, { text: text.slice(at) }];
+  }
 
   function open(node, event) {
     if (node.open === 'reader') wb.act(wb.openPath(node.path, { newTab: event.ctrlKey || event.metaKey }));
@@ -51,8 +92,14 @@
   }
 
   function searchKey(event) {
-    if (event.key === 'Enter' && !event.isComposing && matches.length) open(matches[0].node, event);
+    if (event.key === 'Enter' && !event.isComposing && wanted) wb.act(openFirst(event));
     else if (event.key === 'Escape') query = '';
+  }
+
+  /** Of what is typed now, which may not have been answered yet. */
+  async function openFirst(event) {
+    if (found?.wanted !== wanted) await search();
+    if (found?.hits.length) open(found.files[found.hits[0][0]].node, event);
   }
 
   // The answer to a filter the user just changed, in every window.
@@ -66,7 +113,11 @@
   });
 </script>
 
-{#snippet file({ node, folder: inside, depth = 0 })}
+{#snippet marked(text, parts)}{#each pieces(text, parts) as { text, hit }}{#if hit}<mark>{text}</mark>{:else}{text}{/if}{/each}{/snippet}
+
+{#snippet match([at, inName, inFolder])}{@render file({ ...found.files[at], inName, inFolder })}{/snippet}
+
+{#snippet file({ node, folder: inside, depth = 0, inName, inFolder })}
   {const kind = $derived(kindOfName(node.path))}
   {const git = $derived(folder.git?.stateOf(folder.relative(node.path)))}
   <button class="tree-row file" class:active={wb.doc?.path === node.path} data-git={git} style:--inset="{depth * indent}px" title={hint(node, git)}
@@ -78,7 +129,7 @@
     {#if inside === undefined}
       <span class="name">{kind === 'markdown' ? node.name.replace(/\.[^.]+$/, '') : node.name}</span>
     {:else}
-      <span class="found"><span class="name">{node.name}</span>{#if inside}<span class="folder">{inside}</span>{/if}</span>
+      <span class="found"><span class="name">{@render marked(node.name, inName)}</span>{#if inside}<span class="folder">{@render marked(inside, inFolder)}</span>{/if}</span>
     {/if}
     {#if wb.recent.favorites.includes(node.path)}<span class="star"><Icon name="starFilled" size={10} /></span>{/if}
     {#if git && gitLabels[git][0]}<span class="git-letter" aria-label={t(gitLabels[git][1])}>{gitLabels[git][0]}</span>{/if}
@@ -105,14 +156,17 @@
       <Icon name="folder" /><span class="name">{t('Abrir carpeta de trabajo')}</span><kbd>Ctrl+Shift+O</kbd>
     </button>
   {:else}
-    <div class="search-box">
+    <div class="search-box" class:bad={searching && found.wrong === 'query'}>
       <Icon name="search" size={12} />
-      <input id="file-search" type="text" spellcheck="false" placeholder={t('Buscar archivos o rutas…')} aria-label={t('Buscar archivos o rutas…')} bind:value={query} onkeydown={searchKey}>
+      <input id="file-search" type="text" spellcheck="false" placeholder={regex ? '^docs/.*\\.md$' : t('Buscar archivos o rutas…')} aria-label={t('Buscar archivos o rutas…')} bind:value={query} onkeydown={searchKey}>
       {#if query}<button id="file-search-clear" class="icon-button tiny" title={t('Limpiar búsqueda')} aria-label={t('Limpiar búsqueda')} onclick={() => { query = ''; }}><Icon name="close" size={11} /></button>{/if}
+      <button id="file-search-regex" class="regex" aria-pressed={regex} title="" data-tip={t('Usar una expresión regular')} aria-label={t('Usar una expresión regular')} onclick={() => { regex = !regex; }}>.*</button>
     </div>
+    <p id="search-note" role="status" class:bad={searching && !!found.wrong} hidden={!note && !(searching && found.wrong)}>{searching && found.wrong === 'query' ? t('La expresión no está terminada o no es válida.') : searching && found.wrong ? t('No se entiende la regla del filtro.') : note}</p>
     <div id="workspace-head" role="presentation" title={folder.path} oncontextmenu={(event) => openMenu(event, { folder: folder.path, root: true })}>
       <span class="section-label with-icon"><Icon name="folder" /><span id="workspace-name">{folderName(folder.path)}</span></span>
-      <PopMenu id="workspace-filter" icon="filter" label={t('Filtrar archivos')} active={filtered}>
+      <PopMenu id="workspace-filter" icon="filter" label={t('Filtrar archivos')} {active} bind:open={choosing}>
+        {#if choosing}<FilterMenu {folder} /><hr>{/if}
         <button role="menuitemradio" aria-checked={!prefs.allFiles} onclick={() => filter({ allFiles: false })}><span>{t('Archivos compatibles')}</span></button>
         <button role="menuitemradio" aria-checked={prefs.allFiles} onclick={() => filter({ allFiles: true })}><span>{t('Todos los archivos')}</span></button>
         <hr>
@@ -122,15 +176,21 @@
       <button class="icon-button tiny" id="workspace-refresh" title="" data-tip={t('Actualizar carpeta')} aria-label={t('Actualizar carpeta')} onclick={() => wb.act(wb.refreshWorkspace())}><Icon name="refresh" size={13} /></button>
       <button class="icon-button tiny" id="workspace-close" title="" data-tip={t('Cerrar carpeta')} aria-label={t('Cerrar carpeta')} onclick={() => wb.act(wb.closeFolder())}><Icon name="close" size={13} /></button>
     </div>
+    {#if folder.filtered}
+      <div id="filter-bar">
+        <span title={chosenNow}>{t('Viendo:')} <b>{chosenNow}</b> · <span class="count">{number(folder.count)} / {number(folder.all.length)}</span></span>
+        <button class="icon-button tiny" id="filter-end" title="" data-tip={t('Quitar el filtro')} aria-label={t('Quitar el filtro')} onclick={() => wb.act(folder.use(null))}><Icon name="close" size={12} /></button>
+      </div>
+    {/if}
     <!-- Kept while searching: it comes back with its open folders and place. -->
     <div class="tree-area">
       <VirtualList id="workspace-tree" inert={searching} items={rows} height={28} key={(row) => row.node.path} row={item}>
-        {#snippet empty()}{#if !folder.scanning}<p class="empty">{t('No hay archivos visibles.')}</p>{/if}{/snippet}
+        {#snippet empty()}{#if !folder.scanning && !folder.filtering}<p class="empty">{t(folder.wrong ? 'No se entiende la regla del filtro.' : folder.filtered ? 'Ningún archivo pasa este filtro.' : 'No hay archivos visibles.')}</p>{/if}{/snippet}
       </VirtualList>
       {#if searching}
-        {#key query}
-          <VirtualList id="file-matches" items={matches} height={40} key={(match) => match.node.path} row={file}>
-            {#snippet empty()}{#if !folder.scanning}<p class="empty">{t('Nada coincide.')}</p>{/if}{/snippet}
+        {#key `${found.wanted.regex} ${found.wanted.query}`}
+          <VirtualList id="file-matches" items={found.hits} height={40} key={([at]) => found.files[at].node.path} row={match}>
+            {#snippet empty()}{#if !folder.scanning && !found.wrong}<p class="empty">{t(folder.filtered ? 'Nada coincide entre los archivos filtrados.' : 'Nada coincide.')}</p>{/if}{/snippet}
           </VirtualList>
         {/key}
       {/if}

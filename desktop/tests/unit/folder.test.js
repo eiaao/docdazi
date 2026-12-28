@@ -1,8 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createMemoryPlatform } from '../../src/platform/memory.js';
 import { Workbench } from '../../src/lib/workbench.svelte.js';
-import { GitStatus, folderTitle, searchFiles, withoutIgnored } from '../../src/lib/folder.svelte.js';
+import { GitStatus, folderTitle, withoutIgnored } from '../../src/lib/folder.svelte.js';
 import { merged } from '../../src/lib/merged.js';
+import { withSaved, withoutSaved } from '../../src/lib/filters.js';
+import { normalizePrefs } from '../../src/lib/prefs.svelte.js';
 import { calls, openFile, settle, setup, until } from './helpers.js';
 
 const names = (workbench) => workbench.tabs.map((tab) => tab.doc.path?.split('/').slice(-2).join('/') ?? tab.doc.origin);
@@ -27,21 +29,23 @@ async function secondWindow(platform, options = {}) {
   return { platform: other, workbench };
 }
 
-describe('2.3 file search', () => {
-  const file = (name) => ({ name, path: name, open: 'reader' });
-  const tree = [
-    { name: '设计', path: '', children: [{ name: '草稿', path: '', children: [file('README.md')] }, file('使用说明.txt')] },
-    file('README.md'), file('设计方案.md'), file('Résumé.md'),
-  ];
-  const hits = (query) => searchFiles(query, tree).map(({ node, folder }) => (folder ? `${folder}/${node.name}` : node.name));
+/** What the search box finds, as paths inside the folder. */
+async function found(workbench, query) {
+  const { files, answer } = await workbench.folder.ask('find_files', { filter: workbench.folder.filter, query, regex: false });
+  return answer.hits.map(([at]) => (files[at].folder ? `${files[at].folder}/${files[at].node.name}` : files[at].node.name));
+}
 
-  it('finds names first, then paths inside the folder, in the order of the tree', () => {
-    expect(hits('草稿/read')).toEqual(['设计/草稿/README.md']);
-    expect(hits('草稿\\read')).toEqual(['设计/草稿/README.md']);
-    expect(hits('  readME.MD ')).toEqual(['设计/草稿/README.md', 'README.md']);
-    expect(hits('设')).toEqual(['设计方案.md', '设计/草稿/README.md', '设计/使用说明.txt']);
-    expect(hits('resume')).toEqual(['Résumé.md']);
-    expect(hits(' \n ')).toEqual([]);
+describe('2.3 file search', () => {
+  it('finds names first, then paths inside the folder, in the order of the tree', async () => {
+    const { workbench } = await setup({ files: Object.fromEntries(['设计/草稿/README.md', '设计/使用说明.txt', 'README.md', '设计方案.md', 'Résumé.md'].map((path) => [`/s/${path}`, 'x'])) });
+    await workbench.openFolder('/s');
+    await until(() => workbench.folder.tree.length, 'the tree');
+    const hits = (query) => found(workbench, query);
+    expect(await hits('草稿/read')).toEqual(['设计/草稿/README.md']);
+    expect(await hits('草稿\\read')).toEqual(['设计/草稿/README.md']);
+    expect(await hits('  readME.MD ')).toEqual(['设计/草稿/README.md', 'README.md']);
+    expect(await hits('设')).toEqual(['设计方案.md', '设计/草稿/README.md', '设计/使用说明.txt']);
+    expect(await hits('resume')).toEqual(['Résumé.md']);
   });
 });
 
@@ -110,7 +114,7 @@ describe('hiding what Git ignores', () => {
     await workbench.prefs.update({ hideIgnored: true });
     expect(listed(workbench)).toEqual(shown);
     expect(workbench.folder.texts).toHaveLength(shown.length);
-    expect(searchFiles('more', workbench.folder.tree)).toEqual([]);
+    expect(await found(workbench, 'more')).toEqual([]);
     expect(calls(platform, 'scan_folder')).toHaveLength(1);
     await workbench.prefs.update({ hideIgnored: false });
     expect(listed(workbench)).toHaveLength(11);
@@ -412,5 +416,136 @@ describe('the working folder follows other programs', () => {
     platform.emit('folder-changed', { path: '/p/alpha', files: true, git: true });
     await settle();
     expect(calls(platform, 'scan_folder')).toHaveLength(scans);
+  });
+});
+
+describe('the filter of the tree', () => {
+  const project = Object.fromEntries(['docs/plan.md', 'docs/old/plan.md', 'docs/table.csv', 'src/app.js', 'src/app.test.js', 'readme.md'].map((name) => [`/f/${name}`, `see [[plan]] ${name}`]));
+  const listed = (workbench) => workbench.folder.files.map((path) => path.slice('/f/'.length));
+  const settled = (workbench) => until(() => workbench.folder.whole.length && !workbench.folder.filtering && !workbench.folder.scanning, 'the filtered tree');
+  const own = (patch) => ({ types: [], extensions: [], rule: '', regex: false, hidden: [], ...patch });
+
+  async function open(prefs = {}) {
+    const { platform, workbench } = await setup({ files: { ...project, '/g/other.md': 'x', '/g/other.js': 'x' }, prefs });
+    await workbench.openFolder('/f');
+    await settled(workbench);
+    return { platform, workbench };
+  }
+
+  async function change(workbench, patch) {
+    await workbench.folder.change(patch);
+    await settled(workbench);
+  }
+
+  it('types and extensions add up, the rule and hidden folders narrow them, and the disk is not read again', async () => {
+    const { platform, workbench } = await open();
+    const { folder } = workbench;
+    expect([folder.filtered, folder.count, folder.all.length]).toEqual([false, 6, 6]);
+    await change(workbench, { types: ['documents'] });
+    expect(listed(workbench)).toEqual(['docs/old/plan.md', 'docs/plan.md', 'readme.md']);
+    await change(workbench, { extensions: ['js'] });
+    expect(listed(workbench)).toEqual(['docs/old/plan.md', 'docs/plan.md', 'src/app.js', 'src/app.test.js', 'readme.md']);
+    await change(workbench, { rule: '!*.test.*' });
+    await folder.hide('/f/docs/old');
+    await settled(workbench);
+    expect(listed(workbench)).toEqual(['docs/plan.md', 'src/app.js', 'readme.md']);
+    expect(folder.tree.map(({ name }) => name)).toEqual(['docs', 'src', 'readme.md']);
+    expect([folder.count, folder.all.length]).toEqual([3, 6]);
+    await change(workbench, { types: ['pdf'], extensions: [] });
+    expect([folder.tree, folder.count]).toEqual([[], 0]);
+    await folder.use(null);
+    expect(listed(workbench)).toHaveLength(6);
+    expect(calls(platform, 'scan_folder')).toHaveLength(1);
+    expect(calls(platform, 'list_files')).toHaveLength(1);
+  });
+
+  it('quick open and the search in the folder follow it; links between notes do not', async () => {
+    const { workbench } = await open({ folderFilters: { '/f': own({ types: ['code'] }) } });
+    expect(listed(workbench)).toEqual(['src/app.js', 'src/app.test.js']);
+    expect(workbench.folder.texts).toHaveLength(2);
+    expect(workbench.folder.linked).toHaveLength(6);
+    const readme = await openFile(workbench, '/f/readme.md');
+    expect(workbench.doc.path).toBe('/f/readme.md');
+    await workbench.openWikiLink('plan', readme);
+    expect(workbench.doc.path).toMatch(/plan\.md$/);
+  });
+
+  it('is there from the start when the folder opens: nothing else is shown first', async () => {
+    const { platform, workbench } = await setup({ files: project, prefs: { folderFilters: { '/f': own({ rule: 'readme' }) } } });
+    platform.hold('filter_files');
+    await workbench.openFolder('/f');
+    await until(() => calls(platform, 'filter_files').length, 'the question');
+    expect([workbench.folder.tree, workbench.folder.filtering]).toEqual([[], true]);
+    platform.resume('filter_files');
+    await settled(workbench);
+    expect(listed(workbench)).toEqual(['readme.md']);
+  });
+
+  it('stays on when files change on disk, and an answer about the files before is not used', async () => {
+    const { platform, workbench } = await open({ folderFilters: { '/f': own({ rule: '*.md' }) } });
+    platform.hold('filter_files');
+    platform.writeFile('/f/a-new.md', 'x');
+    platform.writeFile('/f/a-new.js', 'x');
+    const first = workbench.refreshWorkspace();
+    await first;
+    await until(() => calls(platform, 'filter_files').length === 2, 'the question');
+    // What was shown stays meanwhile.
+    expect(listed(workbench)).toEqual(['docs/old/plan.md', 'docs/plan.md', 'readme.md']);
+    platform.writeFile('/f/0.md', 'x');
+    await workbench.refreshWorkspace();
+    platform.resume('filter_files');
+    await settled(workbench);
+    expect(listed(workbench)).toEqual(['docs/old/plan.md', 'docs/plan.md', '0.md', 'a-new.md', 'readme.md']);
+    expect(workbench.message).toBeNull();
+  });
+
+  it('a failure is told, and the next question starts anew', async () => {
+    const { platform, workbench } = await open();
+    platform.failNext('list_files', 'io');
+    await workbench.folder.change({ types: ['code'] });
+    await until(() => workbench.message, 'the message');
+    await change(workbench, { types: ['tables'] });
+    expect(listed(workbench)).toEqual(['docs/table.csv']);
+  });
+
+  it('each folder remembers its own, also a saved one, whose changes it follows', async () => {
+    const docs = { name: 'Docs', ...own({ types: ['documents'] }) };
+    const { platform, workbench } = await open({ savedFilters: [docs] });
+    await workbench.folder.use({ saved: 'Docs' });
+    await settled(workbench);
+    expect([workbench.folder.saved, workbench.folder.count]).toEqual(['Docs', 3]);
+    await workbench.openFolder('/g');
+    await settled(workbench);
+    expect([workbench.folder.filtered, workbench.folder.count]).toEqual([false, 2]);
+    await change(workbench, { rule: '*.js' });
+    await workbench.openFolder('/f');
+    await settled(workbench);
+    expect([workbench.folder.saved, workbench.folder.count]).toEqual(['Docs', 3]);
+
+    const { values } = workbench.prefs;
+    await workbench.prefs.update(withSaved(values, { ...docs, name: 'Code', types: ['code'] }, 'Docs'));
+    await settled(workbench);
+    expect([workbench.folder.saved, listed(workbench)]).toEqual(['Code', ['src/app.js', 'src/app.test.js']]);
+    await workbench.prefs.update(withoutSaved(workbench.prefs.values, 'Code'));
+    await settled(workbench);
+    expect([workbench.folder.saved, workbench.folder.count, workbench.prefs.values.savedFilters]).toEqual([null, 2, []]);
+
+    // After a restart.
+    const again = await setup({ files: { ...project, '/g/other.md': 'x', '/g/other.js': 'x' }, prefs: (await platform.invoke('get_prefs')).values });
+    await again.workbench.openFolder('/g');
+    await settled(again.workbench);
+    expect(again.workbench.folder.files).toEqual(['/g/other.js']);
+  });
+
+  it('one that cannot be read shows nothing and says so', async () => {
+    const { workbench } = await open({ folderFilters: { '/f': own({ rule: '(', regex: true }) } });
+    expect([workbench.folder.wrong, workbench.folder.tree]).toEqual([true, []]);
+  });
+
+  it('only filters as they are written count from the preferences', () => {
+    const good = { name: 'a', ...own({ types: ['pdf'] }) };
+    expect(normalizePrefs({ savedFilters: [good], folderFilters: { '/f': { saved: 'a' }, '/g': own({}) } })).toMatchObject({ savedFilters: [good], folderFilters: { '/f': { saved: 'a' } } });
+    for (const bad of [[{ ...good, types: ['films'] }], [{ ...good, rule: null }], [own({})], {}, [null]]) expect(normalizePrefs({ savedFilters: bad }).savedFilters).toEqual([]);
+    for (const bad of [{ '/f': null }, { '/f': { saved: 3 } }, { '/f': own({ hidden: [1] }) }, null, 'x']) expect(normalizePrefs({ folderFilters: bad }).folderFilters).toEqual({});
   });
 });

@@ -501,11 +501,6 @@ pub async fn list_files(state: State<'_, AppState>, list: String, version: u64, 
 }
 
 #[tauri::command]
-pub fn forget_files(state: State<'_, AppState>, list: String) {
-    state.lists.forget(&list);
-}
-
-#[tauri::command]
 pub async fn filter_files(state: State<'_, AppState>, list: String, version: u64, filter: FileFilter) -> AppResult<Filtered> {
     let list = state.lists.get(&list, version)?;
     blocking(&state.services, move |_| Ok(list.filter(&filter))).await

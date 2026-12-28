@@ -11,7 +11,7 @@
   const all = $derived([...new Set([...wb.recent.files, ...wb.recent.favorites, ...(wb.folder?.files ?? [])])]);
   const place = (path) => (wb.folder?.contains(path) ? parentOf(wb.folder.relative(path)) : parentOf(path));
   const items = $derived(rank(query, all, fileName, place).slice(0, query.trim() ? 40 : 12));
-  const empty = $derived(wb.folder ? t('Nada coincide.') : t('Abre una carpeta de trabajo para buscar en todos sus archivos.'));
+  const empty = $derived(wb.folder ? t(wb.folder.filtered ? 'Nada coincide entre los archivos filtrados.' : 'Nada coincide.') : t('Abre una carpeta de trabajo para buscar en todos sus archivos.'));
 </script>
 
 {#snippet row(path)}

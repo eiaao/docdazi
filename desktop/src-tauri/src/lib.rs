@@ -112,7 +112,6 @@ pub fn run() {
             commands::resolve_asset,
             commands::scan_folder,
             commands::list_files,
-            commands::forget_files,
             commands::filter_files,
             commands::find_files,
             commands::count_files,

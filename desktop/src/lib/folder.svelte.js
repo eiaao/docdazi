@@ -1,6 +1,8 @@
-// The working folder: its file tree, the search in it, and what Git says about its files.
+// The working folder: its file tree, the filter and the search in it, and what Git says about its files.
 
+import { untrack } from 'svelte';
 import { kindOfName, knownNames, viewerOf } from './fileTypes.js';
+import { contentOf, isOn, noFilter } from './filters.js';
 import { merged } from './merged.js';
 
 export const folderName = (path) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
@@ -15,6 +17,9 @@ export function folderTitle(path, list) {
   return list.filter((other) => folderName(other) === name).length > 1 ? `${name} — ${parentOf(path)}` : name;
 }
 
+/** Told to Rust with each list of files, so an answer is never about another one (filter.rs). */
+let lists = 0;
+
 export class Folder {
   /** As scanned: `{ name, path, children }` for folders, `{ name, path, open }` for files (folder.rs). */
   #scanned = $state.raw([]);
@@ -24,17 +29,106 @@ export class Folder {
   /** Whether files changed, not only Git's records, since the tree was last read for it. */
   #filesChanged = false;
   #wb;
+  #end;
 
-  /** What is shown of the folder: everything outside a repository, in a folder that is itself ignored, or without Git. */
-  tree = $derived.by(() => {
+  /** Without the filter: everything outside a repository, in a folder that is itself ignored, or without Git. */
+  whole = $derived.by(() => {
     const { hideIgnored, allFiles } = this.#wb.prefs.values;
     return hideIgnored && this.git?.canHideIgnored ? withoutIgnored(this.#scanned, this.git, allFiles) : this.#scanned;
   });
 
+  /** Its files, `{ node, folder }`, in the tree's order. */
+  all = $derived(filesOf(this.whole));
+
+  /** The name of the saved filter in use, or null. */
+  saved = $derived.by(() => {
+    const { savedFilters, folderFilters } = this.#wb.prefs.values;
+    const name = folderFilters[this.path]?.saved;
+    return savedFilters.some((filter) => filter.name === name) ? name : null;
+  });
+
+  /** As text, so that preferences written again are not another filter. */
+  #filter = $derived.by(() => {
+    const { savedFilters, folderFilters } = this.#wb.prefs.values;
+    const used = folderFilters[this.path];
+    const filter = used?.saved === undefined ? used : savedFilters.find(({ name }) => name === used.saved);
+    return JSON.stringify(contentOf(filter ?? noFilter));
+  });
+  /** What the funnel says (filters.js); `filtered` when that leaves anything out. */
+  filter = $derived(JSON.parse(this.#filter));
+  filtered = $derived(isOn(this.filter));
+
+  /** The last answer about the filter: `{ tree, count, wrong, whole, filter }`. */
+  #sifted = $state.raw({ tree: [], count: 0, wrong: false, whole: null, filter: null });
+  /** An answer is on its way; what was shown stays meanwhile. */
+  filtering = $derived(this.filtered && (this.#sifted.whole !== this.whole || this.#sifted.filter !== this.filter));
+
+  /** What is shown. */
+  tree = $derived(this.filtered ? this.#sifted.tree : this.whole);
+  /** How many files that is, of all there are. */
+  count = $derived(this.filtered ? this.#sifted.count : this.all.length);
+  /** The rule cannot be read: only one that was not written here. */
+  wrong = $derived(this.filtered && this.#sifted.wrong);
+
   constructor(path, workbench) {
     this.path = path;
     this.#wb = workbench;
+    this.#end = $effect.root(() => {
+      $effect(() => {
+        const { whole, filter } = this;
+        if (this.filtered && whole.length) untrack(() => this.#wb.act(this.#sift()));
+        // Nothing to ask about, or where the next filter starts from.
+        else this.#sifted = { tree: whole, count: 0, wrong: false, whole, filter };
+      });
+    });
   }
+
+  /** The window went to another folder. */
+  close() { this.#end(); }
+
+  #sift = merged(async () => {
+    const { whole, filter, all } = this;
+    if (!this.filtered) return;
+    const { files, answer } = await this.ask('filter_files', { filter });
+    // Of another tree meanwhile: that one is being asked about.
+    if (files !== all) return;
+    const kept = new Set((answer.files ?? []).map((at) => all[at].node));
+    this.#sifted = { tree: only(whole, kept), count: kept.size, wrong: !!answer.wrong, whole, filter };
+  });
+
+  /** `{ files, version }`: the list Rust has, or is being given. */
+  #list = { files: null, version: null };
+
+  /** Asks filter.rs about the files of the folder: `{ files, answer }`, the places in the answer being those in `files`. */
+  async ask(command, args) {
+    const files = this.all;
+    if (this.#list.files !== files) {
+      const version = ++lists;
+      const paths = files.map(({ node, folder }) => (folder ? `${folder}/${node.name}` : node.name));
+      this.#list = { files, version: this.#wb.invoke('list_files', { list: this.#wb.windowLabel, version, files: paths }).then(() => version) };
+    }
+    const list = this.#list;
+    try {
+      return { files, answer: await this.#wb.invoke(command, { list: this.#wb.windowLabel, version: await list.version, ...args }) };
+    } catch (error) {
+      // The files changed while it was asked: about those, then.
+      if (error?.code === 'unknown-list' && list !== this.#list) return this.ask(command, args);
+      if (list === this.#list) this.#list = { files: null, version: null };
+      throw error;
+    }
+  }
+
+  /** The filter from now on; without one the folder forgets it. `{ saved: name }` is one of the user's own. */
+  use(filter) {
+    const { [this.path]: _, ...others } = this.#wb.prefs.values.folderFilters;
+    return this.#wb.prefs.update({ folderFilters: filter && (filter.saved !== undefined || isOn(filter)) ? { ...others, [this.path]: filter } : others });
+  }
+
+  /** On top of what is chosen, which is then the folder's own. */
+  change(patch) { return this.use({ ...this.filter, ...patch }); }
+
+  /** Leaves a folder in it out of the tree. */
+  hide(path) { return this.change({ hidden: [...this.filter.hidden, this.relative(path)] }); }
 
   refresh = merged(async () => {
     const { allFiles, showHidden, hideIgnored } = this.#wb.prefs.values;
@@ -80,11 +174,14 @@ export class Folder {
     await new Promise((resolve) => setTimeout(resolve, took));
   });
 
-  /** Every file that can be read here, in the tree's order. */
+  /** Every file shown that can be read here, in the tree's order. */
   files = $derived(readerFiles(this.tree));
 
-  /** Those with text in them, to search and to link to. */
-  texts = $derived(this.files.filter((path) => !viewerOf(kindOfName(path))));
+  /** Those with text in them, to search. */
+  texts = $derived(textFiles(this.files));
+
+  /** The texts a link can lead to and come from: a filter breaks none. */
+  linked = $derived(this.filtered ? textFiles(readerFiles(this.whole)) : this.texts);
 
   contains(path) { return path.startsWith(this.path) && /^[\\/]/.test(path.slice(this.path.length)); }
 
@@ -137,6 +234,17 @@ export function withoutIgnored(tree, git, keepEmpty) {
   return walk(tree, '');
 }
 
+const filesOf = (nodes, folder = '') => nodes.flatMap((node) => (node.children ? filesOf(node.children, folder ? `${folder}/${node.name}` : node.name) : [{ node, folder }]));
+
+/** The tree with only these files, without the folders that have none. */
+const only = (tree, kept) => tree.flatMap((node) => {
+  if (!node.children) return kept.has(node) ? [node] : [];
+  const children = only(node.children, kept);
+  return children.length ? [{ ...node, children }] : [];
+});
+
+const textFiles = (paths) => paths.filter((path) => !viewerOf(kindOfName(path)));
+
 /** The files of a tree that open in the reader. */
 export const readerFiles = (tree) => tree.flatMap((node) => (node.children ? readerFiles(node.children) : node.open === 'reader' ? [node.path] : []));
 
@@ -146,20 +254,3 @@ export const gitLabels = {
 
 /** For comparing text without case or accents. */
 export const fold = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-
-/** Files whose name has the text, then those whose path has it; each group in the tree's order. */
-export function searchFiles(query, tree) {
-  const needle = fold(query.trim()).replaceAll('\\', '/');
-  if (!needle) return [];
-  const names = [];
-  const paths = [];
-  const walk = (nodes, folder) => {
-    for (const node of nodes) {
-      if (node.children) walk(node.children, folder ? `${folder}/${node.name}` : node.name);
-      else if (fold(node.name).includes(needle)) names.push({ node, folder });
-      else if (folder && fold(`${folder}/${node.name}`).includes(needle)) paths.push({ node, folder });
-    }
-  };
-  walk(tree, '');
-  return names.concat(paths);
-}

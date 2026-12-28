@@ -38,7 +38,7 @@
   }
 
   const empty = $derived(!wb.folder ? t('Abre una carpeta de trabajo para buscar en todos sus archivos.')
-    : !enough ? t('Escribe al menos dos letras.') : found.words === words ? t('Nada coincide.') : t('Buscando…'));
+    : !enough ? t('Escribe al menos dos letras.') : found.words === words ? t(wb.folder.filtered ? 'Nada coincide entre los archivos filtrados.' : 'Nada coincide.') : t('Buscando…'));
 </script>
 
 {#snippet row(hit)}
@@ -50,4 +50,4 @@
 {/snippet}
 
 <Picker name="text" icon="search" placeholder={t('Buscar en la carpeta')} bind:query bind:selected {items} key={(hit) => `${hit.path}\n${hit.line}`} {row} {empty}
-  foot={t('%d resultados', items.length)} pick={(hit, event) => wb.act(wb.openPath(hit.path, { line: hit.line, newTab: event.ctrlKey || event.metaKey }))} />
+  foot="{t('%d resultados', items.length)}{wb.folder?.filtered ? ` · ${t('solo entre los filtrados')}` : ''}" pick={(hit, event) => wb.act(wb.openPath(hit.path, { line: hit.line, newTab: event.ctrlKey || event.metaKey }))} />
