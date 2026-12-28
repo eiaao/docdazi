@@ -196,16 +196,18 @@ npx playwright install chromium
 - **比较**两个分支时，默认只算“到”那边从分开以后自己改的（以合并基点为准）；可以换成全部差别。从当前分支打开比较时，“到”是最近有提交的另一个本地分支。
 - 仓库里的子文件夹：只列动过这个文件夹的提交，路径都从它算起。
 - 每个请求带 `turn { of, no }`：同一个位置问了新的，旧的 git 进程就结束，回 `stale`；标签关掉时 `git_stop` 全部结束。前端另外丢掉迟到的回答。
+- Windows 上启动一次 git 要几十毫秒，所以打开标签、点提交、换分支时，谁也不等另一个 git：一个提交改了什么、要显示的文件的两个版本，由一个 `git cat-file --batch` 逐级比较目录得出（`files_between`）；同时有新增和删除时才再问 `git log` 是不是改名。这个进程随请求结束，不常驻，不占住仓库的文件。
+- 表格按“共同的格子最多的那两行”对列，不看第一行，因为第一行可能是标题；用例在 `tests/table-cases.json`，两个应用都要通过。
 - 仓库变化由文件夹监视告诉前端，前端重新问分支和未提交的改动；一次问完要多久，就至少隔多久再问。
 
 **git 怎么调用**（`git_log.rs`）：不读钩子、外部比较、textconv、过滤器、分页和签名设置，不联网、不问密码、不补取缺的对象（`GIT_NO_LAZY_FETCH`），不拿锁。未提交的改动用 `diff-index` 加 `hash-object`，因为 `git diff` 会改写索引。只接受完整的提交编号；用户输入的字从不当作参数。有测试确认全部用一遍后仓库逐字节不变。
 
 **代码**：`gitHistory.svelte.js`（状态和请求）、`versionsOnPage.js`（两个版本画在一页上）、`GitHistory.svelte`、`GitPage.svelte`、`GitChoice.svelte`。浏览器替身是 `platform/git.js`，和 Rust 共用 `tests/git-cases.json`。
 
-- 命令：`git_repository(folder)`、`git_line(folder, from, path, count)`、`git_merges(folder, from, until)`、`git_merged(folder, commit, skip, count)`、`git_search(folder, from, query, skip, count)`、`git_commit(folder, commit)`、`git_compare(folder, from, to, own)`、`git_file(folder, path, old, new, disk)`、`git_bytes(folder, object)`，都带 `turn`；`git_save_version(folder, object, to, windowLabel)`、`git_stop(of)`。
+- 命令：`git_repository(folder)`、`git_line(folder, from, path, count)`、`git_merges(folder, from, until)`、`git_merged(folder, commit, skip, count)`、`git_search(folder, from, query, skip, count)`、`git_commit(folder, commit, show, path)`、`git_compare(folder, from, to, own)`、`git_file(folder, path, old, new, disk)`、`git_bytes(folder, object)`，都带 `turn`；`git_save_version(folder, object, to, windowLabel)`、`git_stop(of)`。
 - 不做：标签上的其他操作、作者统计、逐行追溯（blame）、多条线的分支图。
 
-实测（Apple 芯片的 Mac，Chromium 加真正的 Rust 核心，10 万个提交、1 万个文件，从操作到画出来的 p95）：打开标签 83 ms，点一个提交 54 ms，换分支 66 ms，滚到底再取 200 个 76 ms。真实的 Windows 和 WebView2 还没有测；Windows 上启动 git 进程更慢。
+实测（Apple 芯片的 Mac，Chromium 加真正的 Rust 核心，10 万个提交、1 万个文件，从操作到画出来的 p95）：打开标签 37 ms，点一个提交 49 ms，换分支 37 ms，滚到底再取 200 个 76 ms。每次启动 git 之前人为等 57 ms（Windows 上启动一次大约要这么久）时：133、119、116 ms。改成现在的问法以后，真实的 Windows 还没有重测。
 
 ## 写意见，交给 AI（本仓库新增）
 
