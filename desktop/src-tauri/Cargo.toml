@@ -10,34 +10,44 @@ edition = "2021"
 rust-version = "1.89"
 default-run = "docdazi"
 
+[features]
+default = ["app"]
+# The Windows app. Without it only docdazi-cli is built, which the macOS app carries.
+app = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-updater", "dep:reqwest", "dep:notify", "dep:percent-encoding"]
+
+[[bin]]
+name = "docdazi"
+path = "src/main.rs"
+required-features = ["app"]
+
 [lib]
 name = "docdazi_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", features = [], optional = true }
 serde_json = "1"
 
 [dependencies]
-tauri = { version = "2", features = ["protocol-asset"] }
-tauri-plugin-dialog = "2"
-tauri-plugin-opener = "2"
-tauri-plugin-single-instance = "2"
-tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy"] }
+tauri = { version = "2", features = ["protocol-asset"], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy"], optional = true }
 serde = { version = "1", features = ["derive"] }
 # Settings of other programs are written back in the order they were in.
 serde_json = { version = "1", features = ["preserve_order"] }
 uuid = { version = "1", features = ["v4"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-notify = "8"
-percent-encoding = "2"
+notify = { version = "8", optional = true }
+percent-encoding = { version = "2", optional = true }
 unicode-normalization = "0.1"
 base64 = "0.22"
 encoding_rs = "0.8"
 chardetng = "1"
 # The system's TLS and proxy settings.
-reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

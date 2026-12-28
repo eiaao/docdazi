@@ -204,8 +204,14 @@ fn look(path: &Path) -> io::Result<Look> {
     }
     let mut bytes = Vec::with_capacity(size as usize);
     file.read_to_end(&mut bytes)?;
-    let text = (bytes.len() as u64 <= MAX_TEXT && !disk::is_viewed(path)).then(|| encoding::decode(&bytes)).flatten();
-    Ok(Look { size, mtime, hash: Some(disk::hash(&bytes)), text: text.map(|(text, _)| plain_text(&text)) })
+    Ok(read_as(path, &bytes, mtime))
+}
+
+/// A file with these bytes.
+fn read_as(path: &Path, bytes: &[u8], mtime: u64) -> Look {
+    let size = bytes.len() as u64;
+    let text = (bytes.len() as u64 <= MAX_TEXT && !disk::is_viewed(path)).then(|| encoding::decode(bytes)).flatten();
+    Look { size, mtime, hash: Some(disk::hash(bytes)), text: text.map(|(text, _)| plain_text(&text)) }
 }
 
 impl Look {
@@ -1006,27 +1012,53 @@ impl Seen {
             return write();
         }
         let _turn = self.stripe(path);
+        let follows = self.following(path, &based);
+        let written = write()?;
+        self.note(follows, || look(path));
+        Ok(written)
+    }
+
+    /// The macOS app has written `bytes` itself, and says so afterwards. What it wrote is seen as with `saving`; if the
+    /// file went on by now, that is a change. Returns the hash of what was written, which the next save is based on.
+    #[cfg(unix)]
+    pub fn saved(&self, path: &Path, based: Based, bytes: &[u8]) -> String {
+        let hash = disk::hash(bytes);
+        if self.is_on() {
+            let _turn = self.stripe(path);
+            let follows = self.following(path, &based);
+            self.note(follows, || match look(path) {
+                Ok(now) if now.hash.as_ref() == Some(&hash) => Ok(now),
+                _ => Ok(read_as(path, bytes, 0)),
+            });
+        }
+        hash
+    }
+
+    /// The folders in which a write of the app's own counts as seen.
+    fn following(&self, path: &Path, based: &Based) -> Vec<(Arc<Store>, String)> {
         let around = self.around(path).unwrap_or_else(|err| {
             eprintln!("DocDazi: nothing noted of {}: {err}", path.display());
             Vec::new()
         });
-        let follows: Vec<_> = around
+        around
             .into_iter()
             .filter(|(store, inner)| {
                 let book = store.book.lock().expect("seen book");
-                match (&based, book.files.get(&key_of(inner))) {
+                match (based, book.files.get(&key_of(inner))) {
                     (Based::Own, _) => true,
                     (Based::On(hash), Some(entry)) => entry.hash.as_deref() == Some(hash),
                     (Based::On(_), None) => !book.complete,
                 }
             })
-            .collect();
-        let written = write()?;
+            .collect()
+    }
+
+    fn note(&self, follows: Vec<(Arc<Store>, String)>, look: impl Fn() -> io::Result<Look>) {
         for (store, inner) in follows {
             let mut book = store.book.lock().expect("seen book");
             let key = key_of(&inner);
             let before = book.files.get(&key).and_then(|e| e.kept.clone());
-            let noted = look(path).and_then(|now| {
+            let noted = look().and_then(|now| {
                 let step = book.entry(&inner, &now);
                 book.write(vec![(key, Some(step))], Vec::new())
             });
@@ -1041,7 +1073,6 @@ impl Seen {
                 _ => {}
             }
         }
-        Ok(written)
     }
 
     /// Every file with keys that is named in what is kept, also of folders that are gone or were put aside.
@@ -1665,9 +1696,9 @@ mod tests {
     fn a_first_look_that_was_interrupted_goes_on() {
         let mut place = Place::new(&[("a.md", "one\n"), ("b.md", "b\n")]);
         place.list();
-        // Only the first file had been written down.
+        // Only a.md had been written down.
         let journal = fs::read_to_string(place.journal()).unwrap();
-        let start: String = journal.split_inclusive('\n').take(2).collect();
+        let start: String = journal.split_inclusive('\n').enumerate().filter(|(i, line)| *i == 0 || line.contains("a.md")).map(|(_, line)| line).collect();
         assert!(start.contains("seen"));
         fs::write(place.journal(), start).unwrap();
         place.restart();
@@ -1682,11 +1713,13 @@ mod tests {
     fn what_cannot_be_read_is_put_aside_and_said() {
         let mut place = Place::new(&[("a.md", "one\n"), ("b.md", "b\n")]);
         place.list();
-        let mut journal = fs::read(place.journal()).unwrap();
+        // What is put aside has a journal too, later on.
+        let own = place.journal();
+        let mut journal = fs::read(&own).unwrap();
         let middle = journal.iter().position(|&b| b == b'\n').unwrap() + 3;
         journal[middle] = b'#';
         journal[middle + 1] = b'"';
-        fs::write(place.journal(), &journal).unwrap();
+        fs::write(&own, &journal).unwrap();
         place.restart();
         let found = place.unlooked();
         let trouble = found.trouble.unwrap();
@@ -1697,7 +1730,7 @@ mod tests {
         assert_eq!(place.list(), ["a.md changed 1"]);
 
         // A text that is not what was written is never shown as the earlier one.
-        let pack = place.journal().parent().unwrap().join("pack-1");
+        let pack = own.parent().unwrap().join("pack-1");
         fs::write(&pack, fs::read_to_string(&pack).unwrap().replace("one", "ONE")).unwrap();
         place.restart();
         let found = place.unlooked();
@@ -1842,5 +1875,49 @@ mod tests {
             }
         });
         assert_eq!(place.list(), [""; 0]);
+    }
+
+    /// The macOS app writes first and says so afterwards, maybe much later.
+    #[cfg(unix)]
+    #[test]
+    fn what_the_app_says_it_wrote_is_seen() {
+        let mut place = Place::new(&[("a.md", "one\n"), ("b.md", "b\n")]);
+        place.list();
+        let (path, first) = (place.path("a.md"), place.hash("a.md"));
+        // Two saves, told of only after the second.
+        place.write("a.md", "mine 1\n");
+        place.write("a.md", "mine 2\n");
+        let second = place.seen.saved(&path, Based::On(&first), b"mine 1\n");
+        let third = place.seen.saved(&path, Based::On(&second), b"mine 2\n");
+        assert_eq!((place.list(), third), (vec![], place.hash("a.md")));
+
+        // Another program wrote between the save and the word of it.
+        place.write("a.md", "mine 3\ntheirs\n");
+        let fourth = place.seen.saved(&path, Based::On(&place.hash("a.md")), b"");
+        assert_eq!(place.list(), ["a.md changed 1"], "based on what was not seen");
+        assert_ne!(fourth, "");
+        place.see("a.md");
+        let base = place.hash("a.md");
+        place.write("a.md", "mine 4\ntheirs\n");
+        place.seen.saved(&path, Based::On(&base), b"mine 4\n");
+        assert_eq!(place.list(), ["a.md changed 1"]);
+        assert_eq!(place.compare("a.md").old.as_deref(), Some("mine 4\n"));
+
+        // A new file of the app's own, and one with keys.
+        place.write("new.md", "made here\n");
+        place.write(".env", "PASSWORD=hunter1\n");
+        for (name, bytes) in [("new.md", &b"made here\n"[..]), (".env", b"PASSWORD=hunter1\n")] {
+            place.seen.saved(&place.path(name), Based::Own, bytes);
+        }
+        assert_eq!(place.list(), ["a.md changed 1"]);
+        place.restart();
+        assert_eq!(place.list(), ["a.md changed 1"]);
+        assert!(!place.kept().contains("hunter"));
+
+        // The app ended after the write, before it could say so: then it shows, and nothing is lost.
+        place.see("a.md");
+        place.write("b.md", "typed\n");
+        place.restart();
+        assert_eq!(place.list(), ["b.md changed 1"]);
     }
 }

@@ -10,5 +10,6 @@ fn identifier() -> String {
 
 fn main() {
     println!("cargo:rustc-env=DOCDAZI_IDENTIFIER={}", identifier());
+    #[cfg(feature = "app")]
     tauri_build::build()
 }

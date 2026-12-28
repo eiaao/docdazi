@@ -130,6 +130,10 @@ fn data_dir() -> AppResult<PathBuf> {
 
 pub fn main() -> i32 {
     let mut args = std::env::args().skip(1).peekable();
+    #[cfg(unix)]
+    if args.next_if(|arg| arg == "serve").is_some() {
+        return crate::serve::main(args);
+    }
     // Before anything is known the text is in both languages.
     let mut lang = None;
     let result = (|| {

@@ -1,5 +1,10 @@
+// docdazi-cli alone uses only part of these.
+#![cfg_attr(not(feature = "app"), allow(dead_code))]
+
+#[cfg(feature = "app")]
 mod app;
 mod cli;
+#[cfg(feature = "app")]
 mod commands;
 mod compare;
 mod connect;
@@ -7,26 +12,38 @@ mod disk;
 mod encoding;
 mod error;
 mod folder;
+#[cfg(feature = "app")]
 mod folder_watch;
+#[cfg(feature = "app")]
 mod git;
 mod history;
 mod inbox;
 mod lifecycle;
+#[cfg(feature = "app")]
 mod notes;
 mod pathkey;
+#[cfg(feature = "app")]
 mod picture;
 mod place;
+#[cfg(feature = "app")]
 mod print;
 mod recovery;
 mod registry;
 mod seen;
+#[cfg(unix)]
+mod serve;
 mod services;
 mod session;
 mod store;
+#[cfg(feature = "app")]
 mod talk;
+#[cfg(feature = "app")]
 mod terminal;
+#[cfg(feature = "app")]
 mod update;
+#[cfg(feature = "app")]
 mod watch;
+#[cfg(feature = "app")]
 mod web;
 mod wsl;
 
@@ -35,6 +52,7 @@ pub fn cli() -> i32 {
     cli::main()
 }
 
+#[cfg(feature = "app")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // The single-instance plugin goes first so a second process hands over its arguments
