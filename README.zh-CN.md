@@ -94,7 +94,7 @@ git clone https://github.com/eiaao/docdazi.git
 cd docdazi
 ```
 
-**macOS**：需要 macOS 14 和 Xcode 26，或更新版本。
+**macOS**：需要 macOS 14、Xcode 26 和 Rust 1.89，或更新版本。
 
 ```sh
 ./scripts/build-app.sh

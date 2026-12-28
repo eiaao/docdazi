@@ -12,5 +12,9 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: ./scripts/build-helper.sh
+      - run: cargo test --locked --no-default-features --test serve
+        working-directory: desktop/src-tauri
       - run: swift test
       - run: ./scripts/build-app.sh

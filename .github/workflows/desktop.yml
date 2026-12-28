@@ -54,6 +54,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: ./scripts/build-helper.sh
       - run: swift test
       - run: ./scripts/build-dmg.sh
       - uses: actions/upload-artifact@v7

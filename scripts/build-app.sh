@@ -4,14 +4,17 @@ cd "$(dirname "$0")/.."
 # One binary for Apple silicon and Intel Macs. DOCDAZI_ARCH=arm64 builds a quicker local copy.
 ARCH_FLAGS=()
 for arch in ${DOCDAZI_ARCH:-arm64 x86_64}; do ARCH_FLAGS+=(--arch "$arch"); done
+./scripts/build-helper.sh
 swift build -c release -Xswiftc -Osize "${ARCH_FLAGS[@]}"
 BIN_DIR="$(swift build -c release -Xswiftc -Osize "${ARCH_FLAGS[@]}" --show-bin-path)"
 APP="dist.noindex/DocDazi.app"
 APPEX="$APP/Contents/PlugIns/DocDaziQuickLook.appex"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
 BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Resources/Info.plist)"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Licenses" "$APPEX/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources/Licenses" "$APPEX/Contents/MacOS"
 cp -f "$BIN_DIR/DocDazi" "$APP/Contents/MacOS/DocDazi"
+# Not beside the app: most disks take docdazi and DocDazi for one name.
+cp -f .build/helper/docdazi "$APP/Contents/Helpers/docdazi"
 # Finder's Quick Look preview for Markdown files.
 cp -f "$BIN_DIR/DocDaziQuickLook" "$APPEX/Contents/MacOS/DocDaziQuickLook"
 sed -e "s/VERSION/$VERSION/" -e "s/BUILD/$BUILD/" Resources/QuickLook/Info.plist > "$APPEX/Contents/Info.plist"
