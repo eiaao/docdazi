@@ -114,6 +114,11 @@ enum FileTypes {
         .office: ["doc", "docx", "xls", "xlsx", "ppt", "pptx", "rtf", "rtfd", "odt", "pages", "numbers"]
     ]
 
+    /// What the reader knows by name, for the helper that follows changes.
+    struct Names: Encodable { let extensions: [String], names: [String], prefixes: [String], generated: [String] }
+    static let known = Names(extensions: Array(viewers.values.reduce(markdown.union(code.keys).union(text).union(tables.keys).union(logs).union(["svg", "ipynb"])) { $0.union($1) }),
+                             names: Array(names.keys), prefixes: [".env", "dockerfile"], generated: Array(WorkspaceScanner.skipped))
+
     /// The viewer a file opens in; nil when it is read as text.
     static func viewer(of url: URL) -> FileViewer? {
         if let kind = kind(of: url) { return kind.viewer }
@@ -169,12 +174,17 @@ enum FileTypes {
         return output
     }
 
-    /// RFC 4180: quoted fields may hold separators, line breaks and doubled quotes.
     static func parseDelimited(_ text: String, separator: Character) -> [[String]] {
-        var rows: [[String]] = []
+        delimitedRows(text, separator: separator).map(\.cells)
+    }
+
+    /// The rows and the line each begins at. RFC 4180: quoted fields may hold separators, line breaks and doubled quotes.
+    static func delimitedRows(_ text: String, separator: Character) -> [(line: Int, cells: [String])] {
+        var rows: [(line: Int, cells: [String])] = []
         var row: [String] = []
         var field = ""
         var quoted = false
+        var line = 0, start = 0
         var iterator = text.makeIterator()
         var pending: Character? = nil
         func next() -> Character? {
@@ -188,6 +198,7 @@ enum FileTypes {
                         if following == "\"" { field.append("\"") } else { quoted = false; pending = following }
                     } else { quoted = false }
                 } else {
+                    if character == "\n" || character == "\r\n" { line += 1 }
                     field.append(character)
                 }
             } else if character == "\"" && field.isEmpty {
@@ -196,13 +207,15 @@ enum FileTypes {
                 row.append(field); field = ""
             } else if character == "\n" || character == "\r\n" || character == "\r" {
                 row.append(field); field = ""
-                rows.append(row); row = []
+                rows.append((start, row)); row = []
+                line += 1
+                start = line
             } else {
                 field.append(character)
             }
         }
-        if !field.isEmpty || !row.isEmpty { row.append(field); rows.append(row) }
-        return rows.filter { !($0.count == 1 && $0[0].isEmpty) }
+        if !field.isEmpty || !row.isEmpty { row.append(field); rows.append((start, row)) }
+        return rows.filter { !($0.cells.count == 1 && $0.cells[0].isEmpty) }
     }
 
     private static func escapeCell(_ cell: String) -> String {

@@ -238,6 +238,11 @@ struct AppCommands: Commands {
             Button(t("Reducir texto")) { zoom(-1) }.keyboardShortcut("-")
             Button(t("Tamaño original")) { if let document { document.resetZoom() } else { prefs.fontSize = 17 } }.keyboardShortcut("0")
             Divider()
+            Button(t("Cambio siguiente")) { step(1) }.keyboardShortcut(.downArrow, modifiers: [.command, .control]).disabled(target?.workspace == nil)
+            Button(t("Cambio anterior")) { step(-1) }.keyboardShortcut(.upArrow, modifiers: [.command, .control]).disabled(target?.workspace == nil)
+            Button(t("Visto")) { if let target { Task { await target.changes.see(target.focusedStore) } } }.keyboardShortcut("d")
+                .disabled(store?.mode != .read || store?.lineChanges == nil)
+            Divider()
             Button(t("Título anterior")) { store?.navigateRelative(-1) }.keyboardShortcut(.upArrow, modifiers: [.command, .option])
             Button(t("Título siguiente")) { store?.navigateRelative(1) }.keyboardShortcut(.downArrow, modifiers: [.command, .option])
             Divider()
@@ -252,6 +257,8 @@ struct AppCommands: Commands {
             Link(t("Informar de un problema"), destination: URL(string: "https://github.com/eiaao/docdazi/issues")!)
         }
     }
+
+    private func step(_ by: Int) { if let target { Task { await target.changes.step(by) } } }
 
     private func zoom(_ delta: Double) {
         if let document { document.zoom(delta) } else { prefs.fontSize = min(28, max(12, prefs.fontSize + delta)) }
@@ -281,6 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        SeenHelper.shared.tell = DocumentRouter.heard
         Task { @MainActor in
             AppPreferences.shared.applyWindowAppearance()
             UpdateChecker.checkAutomaticallyIfNeeded(AppPreferences.shared)
@@ -306,6 +314,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             Session.save()
             ReadingPositions.flush()
+            // Everything was saved by now: it is noted before the app is gone.
+            SeenHelper.shared.finish()
             Updater.shared.installOnQuit()
         }
     }

@@ -32,6 +32,7 @@ enum DocumentActions {
         do {
             if let edited { try edited.write(to: target, options: .atomic) }
             else { try FileManager.default.copyItem(at: url, to: target) }
+            SeenHelper.shared.made(target)
             return target
         } catch {
             NSAlert(error: error).runModal()
@@ -47,7 +48,9 @@ enum DocumentActions {
         panel.directoryURL = url.deletingLastPathComponent()
         guard panel.runModal() == .OK, let target = panel.url else { return nil }
         do {
-            return try copy(url, to: target) ? target : nil
+            guard try copy(url, to: target) else { return nil }
+            SeenHelper.shared.made(target)
+            return target
         } catch {
             NSAlert(error: error).runModal()
             return nil
@@ -125,7 +128,7 @@ enum DocumentActions {
         </body>
         </html>
         """
-        do { try page.write(to: url, atomically: true, encoding: .utf8) } catch { NSAlert(error: error).runModal() }
+        do { try page.write(to: url, atomically: true, encoding: .utf8); SeenHelper.shared.made(url) } catch { NSAlert(error: error).runModal() }
     }
 
     /// A paginated, print-ready text view of the document (always light).
@@ -184,7 +187,7 @@ enum DocumentActions {
         operation.showsPrintPanel = false
         operation.showsProgressPanel = false
         operation.jobTitle = title
-        operation.run()
+        if operation.run() { SeenHelper.shared.made(url) }
     }
 
     static func print(source: String, title: String, baseURL: URL?, prefs: AppPreferences) {

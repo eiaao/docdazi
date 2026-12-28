@@ -377,25 +377,20 @@ final class MoreFileTypesTests: XCTestCase {
         XCTAssertEqual(store.encoding, .gbk)
     }
 
-    func testGitMarksCompareTextNotBytes() throws {
-        let (store, file) = try gbkStore("a.txt", "一\n二\n三\n")
-        func git(_ arguments: String...) throws {
-            let task = Process()
-            task.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-            task.arguments = ["-C", file.deletingLastPathComponent().path] + arguments
-            try task.run()
-            task.waitUntilExit()
-        }
-        try git("init", "-q")
-        try git("add", "a.txt")
-        store.chooseEncoding = { _ in .utf8 }
-        store.lineChangesDelay = 0.01
-        store.editorDidChange("一\n二😀\n三\n")
-        XCTAssertTrue(store.save())
-        store.refreshGitLines(base: true)
-        let deadline = Date().addingTimeInterval(10)
-        while store.lineChanges?.textVersion != store.textVersion, Date() < deadline { settle() }
-        XCTAssertEqual(store.lineChanges?.changes, [LineChange(kind: .modified, lines: 1..<2)])
+    /// Another encoding is no change: only the line that says something else is marked.
+    func testChangesCompareTextNotBytes() async throws {
+        let seen = try SeenFolder()
+        defer { seen.remove() }
+        let file = seen.work.appendingPathComponent("a.txt")
+        try XCTUnwrap(TextEncoding.gbk.data(for: "一\n二\n三\n")).write(to: file)
+        let bench = Workbench(target: DocumentTarget(workspace: seen.work, reopensFolderTabs: false))
+        defer { bench.switchFolder(to: nil); AppPreferences.shared.clearRecentFolders() }
+        await bench.changes.refresh()
+        try Data("一\n二😀\n三\n".utf8).write(to: file)
+        await bench.changes.refresh()
+        bench.open(file)
+        try await waitUntil { bench.focusedStore.lineChanges != nil }
+        XCTAssertEqual(bench.focusedStore.lineChanges?.changes, [LineChange(lines: 1..<2, old: 1..<2)])
     }
 
     // MARK: Copies

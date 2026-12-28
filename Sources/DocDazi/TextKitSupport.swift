@@ -11,6 +11,8 @@ extension NSAttributedString.Key {
     static let mdSource = NSAttributedString.Key("MDSource")
     /// UTF-16 offset of a task list checkbox (`[`) in the Markdown source.
     static let mdTask = NSAttributedString.Key("MDTask")
+    /// The TeX a formula in the text was typeset from.
+    static let mdFormula = NSAttributedString.Key("MDFormula")
     /// Editor-only: checkbox drawn over the `[ ]` characters. Value is a Bool (checked).
     static let mdTaskBox = NSAttributedString.Key("MDTaskBox")
     /// Background runs drawn as rounded capsules (inline code, kbd).
@@ -46,6 +48,13 @@ enum MDColors {
     static let important = dynamic(hex(0x8250DF), hex(0xAB7DF8))
     static let warning = dynamic(hex(0x9A6700), hex(0xD29922))
     static let caution = dynamic(hex(0xCF222E), hex(0xF85149))
+    /// What changed: words, and whole lines or rows.
+    static let new = dynamic(hex(0x28A745).withAlphaComponent(0.2), hex(0x28A745).withAlphaComponent(0.38))
+    static let newSoft = dynamic(hex(0x28A745).withAlphaComponent(0.09), hex(0x28A745).withAlphaComponent(0.15))
+    static let gone = dynamic(hex(0xFF3B30).withAlphaComponent(0.2), hex(0xFF3B30).withAlphaComponent(0.36))
+    static let goneSoft = dynamic(hex(0xFF3B30).withAlphaComponent(0.07), hex(0xFF3B30).withAlphaComponent(0.13))
+    static let changedSoft = hex(0x0A84FF).withAlphaComponent(0.08)
+    static let changedCell = hex(0x0A84FF).withAlphaComponent(0.13)
 }
 
 /// Block-level ornament drawn by `MDLayoutManager` behind a character range.
@@ -388,10 +397,14 @@ final class MDTextView: NSTextView {
     }
     var onOpenLink: ((URL) -> Void)?
     var localize: (String) -> String = { $0 }
-    /// Lines that differ from the version staged in Git, marked in the margin left of the text as in VS Code.
-    var lineChanges: [LineMark] = [] {
-        didSet { if lineChanges != oldValue { setNeedsDisplay(NSRect(x: 0, y: 0, width: textContainerOrigin.x, height: bounds.height)) } }
-    }
+    /// What changed since the file was seen last, marked in the margin left of the text as in VS Code.
+    var lineChanges: [LineMark] = [] { didSet { if lineChanges != oldValue { needsDisplay = true } } }
+    /// The same on the reading page, with what is coloured there: lines of code, table rows and cells.
+    var pageChanges = PageChanges() { didSet { needsDisplay = true } }
+    /// The change gone to last.
+    var here: NSRange? { didSet { if here != oldValue { needsDisplay = true } } }
+    /// A click on a table cell that says something else now, and where the cell is.
+    var onChangedCell: ((PageChanges.Cell, NSRect) -> Void)?
     var onFocus: (() -> Void)?
 
     override func becomeFirstResponder() -> Bool {
@@ -457,29 +470,50 @@ final class MDTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        guard !lineChanges.isEmpty, let layout = layoutManager, let container = textContainer, let storage = textStorage else { return }
+        guard !lineChanges.isEmpty || here != nil, let layout = layoutManager, let container = textContainer, let storage = textStorage else { return }
         let origin = textContainerOrigin
-        // The rect may be only the margin, outside every line fragment, so the lines are found by height alone.
-        let band = NSRect(x: 0, y: rect.minY - origin.y, width: container.size.width, height: rect.height)
-        let visible = layout.characterRange(forGlyphRange: layout.glyphRange(forBoundingRect: band, in: container), actualGlyphRange: nil)
+        let visible = characters(in: rect)
+        /// The part of a range that is drawn, as whole lines; nil when it is elsewhere. Only that is laid out.
+        func lines(_ range: NSRange) -> NSRect? {
+            // An empty range at the very end touches the end of the visible one, so the comparison includes it.
+            guard range.location <= NSMaxRange(visible), NSMaxRange(range) >= visible.location else { return nil }
+            let start = max(range.location, visible.location)
+            let shown = NSRange(location: start, length: max(0, min(NSMaxRange(range), NSMaxRange(visible)) - start))
+            // One that only touches the visible range belongs to a line outside it.
+            if range.length > 0, shown.length == 0 { return nil }
+            // Rows of a table with the room around their text.
+            if range.length > 0, let first = rects(ofCellsIn: shown).first { return rects(ofCellsIn: shown).reduce(first) { $0.union($1) } }
+            return lineRect(for: range.length == 0 ? range : shown, layout: layout, container: container, length: storage.length).offsetBy(dx: 0, dy: origin.y)
+        }
+        let left = origin.x + container.lineFragmentPadding, width = container.size.width - container.lineFragmentPadding * 2
+        if pageChanges.byLine {
+            for change in lineChanges where change.range.length > 0 {
+                guard let area = lines(change.range) else { continue }
+                (change.kind == .added ? MDColors.newSoft : MDColors.changedSoft).setFill()
+                NSRect(x: left - 6, y: area.minY, width: width + 12, height: area.height).fill()
+            }
+        }
+        for row in pageChanges.newRows where NSIntersectionRange(row, visible).length > 0 {
+            MDColors.newSoft.setFill()
+            rects(ofCellsIn: row).forEach { $0.fill() }
+        }
+        for cell in pageChanges.cells where NSIntersectionRange(cell.range, visible).length > 0 {
+            MDColors.changedCell.setFill()
+            rects(ofCellsIn: cell.range).forEach { $0.fill() }
+        }
+        if let here, here.length > 0, let area = lines(here) {
+            (mdLayoutManager?.accent ?? .controlAccentColor).withAlphaComponent(0.08).setFill()
+            NSRect(x: left - 6, y: area.minY, width: width + 12, height: area.height).fill()
+        }
         let x = origin.x - 6
         for change in lineChanges {
-            // A deletion at the very end touches the end of the visible range, so the comparison includes it.
-            guard change.range.location <= NSMaxRange(visible), NSMaxRange(change.range) >= visible.location else { continue }
-            // Only the visible part of a long change is laid out.
-            let start = max(change.range.location, visible.location)
-            let shown = NSRange(location: start, length: max(0, min(NSMaxRange(change.range), NSMaxRange(visible)) - start))
-            // A bar that only touches the visible range belongs to a line outside it.
-            if change.kind != .deleted, change.range.length > 0, shown.length == 0 { continue }
-            let lines = lineRect(for: change.kind == .deleted || change.range.length == 0 ? change.range : shown,
-                                 layout: layout, container: container, length: storage.length)
-            switch change.kind {
-            case .added, .modified:
+            guard change.kind != .hidden, let area = lines(change.range) else { continue }
+            if change.range.length > 0 {
                 (change.kind == .added ? NSColor.systemGreen : NSColor.systemBlue).withAlphaComponent(0.8).setFill()
-                NSRect(x: x, y: origin.y + lines.minY, width: 3, height: lines.height).fill()
-            case .deleted:
+                NSRect(x: x, y: area.minY, width: 3, height: area.height).fill()
+            } else {
                 // A small triangle on the boundary where the lines were, or under the last line when they ended the file.
-                let y = origin.y + (change.range.location < storage.length || !layout.extraLineFragmentRect.isEmpty ? lines.minY : lines.maxY)
+                let y = change.range.location < storage.length || !layout.extraLineFragmentRect.isEmpty ? area.minY : area.maxY
                 let triangle = NSBezierPath()
                 triangle.move(to: NSPoint(x: x, y: y - 4))
                 triangle.line(to: NSPoint(x: x + 5, y: y))
@@ -490,6 +524,43 @@ final class MDTextView: NSTextView {
             }
         }
     }
+
+    /// The characters laid out at the height of `rect`, which may be only the margin, outside every line.
+    func characters(in rect: NSRect) -> NSRange {
+        guard let layout = layoutManager, let container = textContainer else { return NSRange(location: 0, length: 0) }
+        let band = NSRect(x: 0, y: rect.minY - textContainerOrigin.y, width: container.size.width, height: rect.height)
+        return layout.characterRange(forGlyphRange: layout.glyphRange(forBoundingRect: band, in: container), actualGlyphRange: nil)
+    }
+
+    /// Where the table cells of a range are drawn.
+    private func rects(ofCellsIn range: NSRange) -> [NSRect] {
+        guard let layout = layoutManager, let storage = textStorage else { return [] }
+        var rects: [NSRect] = []
+        storage.enumerateAttribute(.paragraphStyle, in: range) { value, cell, _ in
+            guard let block = (value as? NSParagraphStyle)?.textBlocks.last as? NSTextTableBlock else { return }
+            let glyphs = layout.glyphRange(forCharacterRange: cell, actualCharacterRange: nil)
+            rects.append(layout.boundsRect(for: block, glyphRange: glyphs).offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y))
+        }
+        return rects
+    }
+
+    /// Where a range is, as whole lines.
+    func area(of range: NSRange) -> NSRect {
+        guard let layout = layoutManager, let container = textContainer, let storage = textStorage else { return .zero }
+        return lineRect(for: range, layout: layout, container: container, length: storage.length).offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+    }
+
+    private func changedCell(at point: NSPoint) -> (cell: PageChanges.Cell, rect: NSRect)? {
+        guard !pageChanges.cells.isEmpty, let layout = layoutManager, let container = textContainer else { return nil }
+        let local = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        let index = layout.characterIndexForGlyph(at: layout.glyphIndex(for: local, in: container))
+        guard let cell = pageChanges.cells.first(where: { NSLocationInRange(index, $0.range) }),
+              let rect = rects(ofCellsIn: cell.range).first, rect.contains(point) else { return nil }
+        return (cell, rect)
+    }
+
+    /// Shows what a changed cell was before.
+    func show(_ cell: PageChanges.Cell) { if let rect = rects(ofCellsIn: cell.range).first { onChangedCell?(cell, rect) } }
 
     /// The line fragments covering `range`, in container coordinates. An empty line at the very end of the text
     /// has no characters, only the extra line fragment.
@@ -541,7 +612,9 @@ final class MDTextView: NSTextView {
                 return
             }
         }
+        // Comes back when the button is up: text dragged over is selected.
         super.mouseDown(with: event)
+        if event.clickCount == 1, selectedRange().length == 0, let (cell, rect) = changedCell(at: point) { onChangedCell?(cell, rect) }
     }
 
     private func codeBlock(at point: NSPoint) -> MDBlockDecoration? {

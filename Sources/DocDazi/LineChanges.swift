@@ -1,20 +1,38 @@
-import Foundation
+import AppKit
+import Markdown
 
-/// How a run of lines differs from the version staged in Git, as VS Code marks them beside the text.
+/// How a run of lines differs from what was seen last. `hidden`: it changed, but nothing of it is on the page,
+/// such as the address of a link.
 enum LineChangeKind: Equatable {
-    case added, modified, deleted
+    case added, modified, deleted, hidden
 }
 
-/// A run of changed lines in the current text. A deletion covers no lines; it sits just before `lines.lowerBound`.
+/// A run of changed lines in the current text, and the lines that stood there. A deletion covers no lines; it sits
+/// just before `lines.lowerBound`.
 struct LineChange: Equatable {
     let kind: LineChangeKind
     let lines: Range<Int>
+    let old: Range<Int>
+
+    init(lines: Range<Int>, old: Range<Int>) {
+        kind = lines.isEmpty ? .deleted : old.isEmpty ? .added : .modified
+        self.lines = lines
+        self.old = old
+    }
 }
 
-/// The changes against the staged text for one version of a document's text.
-struct GitLineResult: Equatable {
+/// What the helper found about one version of a document's text.
+struct LineResult: Equatable {
+    /// The version of the text it is about, and how often that had been read from the disk.
     let textVersion: Int
-    let changes: [LineChange]
+    let reads: Int
+    let state: SeenState
+    var from: String?
+    var why: Unshown?
+    /// The text seen last, when it is kept.
+    var old: String?
+    var changes: [LineChange] = []
+    var rewritten = false
 }
 
 /// A change placed in a text view: the characters of its lines, or where a deletion was.
@@ -24,7 +42,7 @@ struct LineMark: Equatable {
 }
 
 /// Where each line of a text starts, in UTF-16 offsets (the unit of NSRange). Lines end at "\n";
-/// as in git, a final newline ends the last line rather than starting an empty one.
+/// a final newline ends the last line rather than starting an empty one.
 struct TextLines {
     let starts: [Int]
     let length: Int
@@ -47,231 +65,393 @@ struct TextLines {
 
     /// The characters of the change's lines without their final newline; an empty line is its newline, so it can be drawn.
     /// A deletion is the empty range where its marker goes. Lines past the end are clamped to it.
-    func characters(of change: LineChange) -> NSRange {
-        let first = min(change.lines.lowerBound, count), end = min(change.lines.upperBound, count)
+    func characters(of lines: Range<Int>) -> NSRange {
+        let first = min(lines.lowerBound, count), end = min(lines.upperBound, count)
         let start = first < starts.count ? starts[first] : length
         guard end > first else { return NSRange(location: start, length: 0) }
         var stop = end < starts.count ? starts[end] - 1 : length
         if stop == starts[end - 1], end < starts.count { stop += 1 }
         return NSRange(location: start, length: stop - start)
     }
+
+    /// The line a character is on.
+    func line(at offset: Int) -> Int {
+        var low = 0, high = starts.count - 1
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if starts[middle] <= offset { low = middle } else { high = middle - 1 }
+        }
+        return low
+    }
 }
 
-enum LineDiff {
-    /// Reads the hunk headers of `git diff -U0`: `@@ -a[,b] +c[,d] @@`, where a missing count is 1.
-    /// With no context lines each hunk is one change: nothing removed is an addition, nothing added a deletion.
-    /// Lines are split at LF bytes: in Swift a CR LF pair is one Character, which `split(separator: "\n")` would not cut.
-    static func parse(_ output: Data) -> [LineChange] {
-        var changes: [LineChange] = []
-        for bytes in output.split(separator: 0x0A) where bytes.starts(with: Array("@@ -".utf8)) {
-            let line = String(decoding: bytes, as: UTF8.self)
-            let fields = line.split(separator: " ")
-            guard fields.count >= 3 else { continue }
-            func span(_ field: Substring) -> (start: Int, count: Int) {
-                let parts = field.dropFirst().split(separator: ",")
-                return (Int(parts[0]) ?? 0, parts.count > 1 ? Int(parts[1]) ?? 0 : 1)
-            }
-            let old = span(fields[1]), new = span(fields[2])
-            if new.count == 0 {
-                // Git numbers an empty range by the line before it.
-                changes.append(LineChange(kind: .deleted, lines: new.start..<new.start))
-            } else {
-                changes.append(LineChange(kind: old.count == 0 ? .added : .modified, lines: (new.start - 1)..<(new.start - 1 + new.count)))
-            }
-        }
-        return changes
+/// The changes on the reading page: which part of it each belongs to. Worked out away from the main thread.
+struct PageChanges {
+    /// What one bar goes beside: changes that touch the same block are together.
+    struct Group {
+        var kind: LineChangeKind
+        /// Indexes into the changes.
+        var places: [Int]
+        /// What it covers on the page. For what was taken out, or is not on the page, the empty range where that was.
+        var range: NSRange
+        /// The earlier lines of all it covers.
+        var old: Range<Int>
+        /// The lines of the text it covers.
+        var lines: Range<Int>
+        /// Its words are compared; a table does that by cell.
+        var hasWords: Bool
+        /// The earlier text of a place is the same until the file is seen, so the line it was at names it.
+        var key: Int
     }
 
-    /// Marks for the reading view of a Markdown file, which shows blocks rather than source lines:
-    /// a block whose source a change touches is marked as a whole, added only when an addition covers all of it.
-    /// A deletion between blocks is marked at the top of the next block, or at the end of the text after the last one;
-    /// one inside a block, such as a line taken out of a paragraph, marks that block modified.
-    /// Changes and blocks both run in source order, so one pass over each is enough.
-    static func blockMarks(_ changes: [LineChange], lines: TextLines, blocks: [RenderedBlock], renderedLength: Int) -> [LineMark] {
-        let blocks = blocks.filter { $0.source.length > 0 }.sorted { $0.source.location < $1.source.location }
-        var kinds: [Int: LineChangeKind] = [:]
-        var deletions: [Int] = []
+    /// A table cell that says something else now.
+    struct Cell: Equatable { let range: NSRange, was: String, now: String, place: Int, key: Int }
+    /// Table rows that went, before what is at `location` now.
+    struct Cut: Equatable { let location: Int, rows: [[String]], place: Int, key: Int }
+
+    private(set) var groups: [Group] = []
+    private(set) var newRows: [NSRange] = []
+    private(set) var cells: [Cell] = []
+    private(set) var cuts: [Cut] = []
+    /// The page shows the file line by line, so whole lines get a colour.
+    private(set) var byLine = false
+    /// The page has no lines of the file to mark: a drawing, a notebook, JSON laid out for reading.
+    private(set) var offPage = false
+    /// Where each place begins on the page.
+    private(set) var targets: [Int: NSRange] = [:]
+
+    static func isOffPage(_ kind: DocumentKind, _ text: String) -> Bool {
+        switch kind {
+        case .svg, .notebook, .viewer: return true
+        case .code(language: "json"): return FileTypes.prettyJSON(text) != text
+        default: return false
+        }
+    }
+
+    init() {}
+
+    init(_ result: LineResult, on page: RenderedDocument, kind: DocumentKind) {
+        guard !result.changes.isEmpty else { return }
+        guard !Self.isOffPage(kind, page.source) else { offPage = true; return }
+        let old = (result.old ?? "").components(separatedBy: "\n")
+        switch kind {
+        case .markdown: drawBlocks(result.changes, page, old: old)
+        case .table(let separator): offPage = !drawTable(result, page, separator: separator)
+        default: drawLines(result.changes, page, kind: kind)
+        }
+        for group in groups { for place in group.places where targets[place] == nil { targets[place] = group.range } }
+    }
+
+    func group(of place: Int) -> Group? { groups.first { $0.places.contains(place) } }
+
+    var marks: [LineMark] { groups.map { LineMark(kind: $0.kind, range: $0.range) } }
+
+    // MARK: Markdown
+
+    /// Changes in terms of blocks, given as their lines in order. Changes that touch the same block are one group, `added`
+    /// only when all of its blocks are new. What was taken out between blocks sits before one, or after the last.
+    static func groups(_ changes: [LineChange], blocks: [Range<Int>]) -> [(kind: LineChangeKind, blocks: Range<Int>, places: [Int])] {
+        var groups: [(kind: LineChangeKind, blocks: Range<Int>, places: [Int])] = []
         var first = 0
-        for change in changes {
-            let range = lines.characters(of: change)
+        for (place, change) in changes.enumerated() {
+            let start = change.lines.lowerBound, end = change.lines.upperBound
             // Blocks that end before this change cannot meet it or any later one.
-            while first < blocks.count, NSMaxRange(blocks[first].source) <= range.location { first += 1 }
-            if change.kind == .deleted {
-                let place = range.location
-                if first < blocks.count, blocks[first].source.location < place, place < NSMaxRange(blocks[first].source) {
-                    kinds[first] = .modified
-                } else {
-                    deletions.append(first < blocks.count ? blocks[first].rendered.location : renderedLength)
-                }
+            while first < blocks.count, blocks[first].upperBound <= start { first += 1 }
+            var last = first
+            if start == end { if first < blocks.count, blocks[first].lowerBound < start { last += 1 } }
+            else { while last < blocks.count, blocks[last].lowerBound < end { last += 1 } }
+            if last == first {
+                groups.append((start == end ? .deleted : .hidden, first..<first, [place]))
+            } else if let together = groups.last, together.blocks.upperBound > first, !together.blocks.isEmpty {
+                groups[groups.count - 1] = (.modified, together.blocks.lowerBound..<max(last, together.blocks.upperBound), together.places + [place])
+            } else {
+                let added = change.kind == .added && blocks[first..<last].allSatisfy { start <= $0.lowerBound && $0.upperBound <= end }
+                groups.append((added ? .added : .modified, first..<last, [place]))
+            }
+        }
+        return groups
+    }
+
+    /// The lines the text now at `lines` had before; `places` are the changes that touch it.
+    static func oldLines(_ changes: [LineChange], _ places: [Int], _ lines: Range<Int>) -> Range<Int> {
+        let first = changes[places[0]], last = changes[places[places.count - 1]]
+        let start = first.lines.lowerBound <= lines.lowerBound ? first.old.lowerBound : first.old.lowerBound - (first.lines.lowerBound - lines.lowerBound)
+        let end = last.lines.upperBound >= lines.upperBound ? last.old.upperBound : last.old.upperBound + (lines.upperBound - last.lines.upperBound)
+        return start..<max(start, end)
+    }
+
+    private mutating func drawBlocks(_ changes: [LineChange], _ page: RenderedDocument, old: [String]) {
+        let text = TextLines(page.source)
+        let blocks = page.blocks.filter { $0.source.length > 0 }.sorted { $0.source.location < $1.source.location }
+        let spans = blocks.map { text.line(at: $0.source.location)..<text.line(at: NSMaxRange($0.source) - 1) + 1 }
+        for group in Self.groups(changes, blocks: spans) {
+            let key = changes[group.places[0]].old.lowerBound
+            guard !group.blocks.isEmpty else {
+                let next = group.blocks.lowerBound
+                let place = next < blocks.count ? blocks[next].rendered.location : page.text.length
+                let change = changes[group.places[0]]
+                groups.append(Group(kind: group.kind, places: group.places, range: NSRange(location: place, length: 0), old: change.old,
+                                    lines: change.lines, hasWords: false, key: key))
                 continue
             }
-            // An empty line is its newline, so a blank line added inside a code block still touches it.
-            let touched = NSRange(location: range.location, length: max(1, range.length))
-            var index = first
-            while index < blocks.count, blocks[index].source.location < NSMaxRange(touched) {
-                let block = blocks[index].source
-                if NSIntersectionRange(touched, block).length > 0 {
-                    let covered = change.kind == .added && range.location <= block.location && NSMaxRange(block) <= NSMaxRange(range)
-                    kinds[index] = covered && kinds[index] != .modified ? .added : .modified
+            let covered = blocks[group.blocks].reduce(blocks[group.blocks.lowerBound].rendered) { NSUnionRange($0, $1.rendered) }
+            let lines = spans[group.blocks.lowerBound].lowerBound..<spans[group.blocks.upperBound - 1].upperBound
+            var drawn = Group(kind: group.kind, places: group.places, range: covered, old: 0..<0, lines: lines, hasWords: false, key: key)
+            if group.kind != .added {
+                drawn.old = Self.oldLines(changes, group.places, lines)
+                drawn.hasWords = !(group.blocks.count == 1 && drawRows(changes, group.places, page, covered, text, from: lines.lowerBound, old: old, key: key))
+            }
+            groups.append(drawn)
+        }
+    }
+
+    // MARK: Tables
+
+    /// The cells of a table on the page, by row.
+    private static func cells(of page: NSAttributedString, in range: NSRange) -> [[NSRange]] {
+        var rows: [[NSRange]] = []
+        page.enumerateAttribute(.paragraphStyle, in: range) { value, cell, _ in
+            guard let block = (value as? NSParagraphStyle)?.textBlocks.last as? NSTextTableBlock else { return }
+            if block.startingRow == rows.count { rows.append([]) }
+            rows[rows.count - 1].append(cell)
+        }
+        return rows
+    }
+
+    /// Rows by their first cell where that names them on both sides, in their order; otherwise one by one when as many came as went.
+    static func pairRows(_ old: [[String]], _ now: [[String]]) -> [(old: Int, now: Int)] {
+        func once(_ rows: [[String]]) -> [String: Int] {
+            Dictionary(rows.enumerated().map { ($1.first ?? "", $0) }, uniquingKeysWith: { _, _ in -1 })
+        }
+        let before = once(old), after = once(now)
+        var pairs: [(old: Int, now: Int)] = []
+        var from = 0
+        for (index, row) in now.enumerated() {
+            let name = row.first ?? ""
+            guard after[name] != -1, let at = before[name], at >= from else { continue }
+            pairs.append((at, index))
+            from = at + 1
+        }
+        if pairs.isEmpty, old.count == now.count { return now.indices.map { ($0, $0) } }
+        return pairs
+    }
+
+    /// What is written in the cells of some lines of a table, as it reads on the page.
+    private static func rows(_ lines: ArraySlice<String>, columns: Int) -> [[String]] {
+        let head = "|" + String(repeating: " |", count: columns) + "\n|" + String(repeating: " --- |", count: columns) + "\n"
+        guard let table = Document(parsing: head + lines.joined(separator: "\n"), options: [.disableSmartOpts]).child(at: 0) as? Table else { return [] }
+        func read(_ node: Markup) -> String {
+            switch node {
+            case let text as Markdown.Text: return text.string
+            case let code as InlineCode: return code.code
+            case is SoftBreak, is LineBreak: return " "
+            default: return node.children.map(read).joined()
+            }
+        }
+        return table.body.children.map { row in row.children.map { read($0).trimmingCharacters(in: .whitespaces) } }
+    }
+
+    /// Rows of a table in Markdown. False when it is none, or its first two lines changed: then it is another table.
+    private mutating func drawRows(_ changes: [LineChange], _ places: [Int], _ page: RenderedDocument, _ range: NSRange, _ text: TextLines,
+                                   from start: Int, old: [String], key: Int) -> Bool {
+        guard places.allSatisfy({ changes[$0].lines.lowerBound >= start + 2 }) else { return false }
+        let source = page.source as NSString
+        // Not one written in HTML.
+        let second = source.substring(with: text.characters(of: start + 1..<start + 2))
+        guard second.contains("-"), second.allSatisfy({ "|:- \t\r>".contains($0) }) else { return false }
+        let table = Self.cells(of: page.text, in: range)
+        guard let columns = table.first?.count else { return false }
+        for place in places {
+            let change = changes[place]
+            let rows = min(change.lines.lowerBound - start - 1, table.count)..<min(change.lines.upperBound - start - 1, table.count)
+            let now = source.substring(with: text.characters(of: change.lines)).replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+            compareRows(place, key, old: Self.rows(old[change.old], columns: columns), now: Self.rows(now[...], columns: columns), rows: rows, table)
+        }
+        return true
+    }
+
+    /// False when the columns are others: no row can be found again.
+    private mutating func drawTable(_ result: LineResult, _ page: RenderedDocument, separator: Character) -> Bool {
+        let table = Self.cells(of: page.text, in: NSRange(location: 0, length: page.text.length))
+        let old = FileTypes.delimitedRows(result.old ?? "", separator: separator), now = FileTypes.delimitedRows(page.source, separator: separator)
+        guard !table.isEmpty, let before = old.first, before.cells.count == now.first?.cells.count else { return false }
+        /// The rows a stretch of lines belongs to: one may take several.
+        func within(_ list: [(line: Int, cells: [String])], _ lines: Range<Int>) -> Range<Int> {
+            let last = list.firstIndex { $0.line >= lines.upperBound } ?? list.count
+            guard !lines.isEmpty else { return last..<last }
+            let first = list.lastIndex { $0.line <= lines.lowerBound } ?? 0
+            return min(first, last)..<last
+        }
+        for (place, change) in result.changes.enumerated() {
+            let rows = within(now, change.lines), earlier = within(old, change.old)
+            // Of a long table only the beginning is on the page.
+            guard rows.upperBound <= table.count else { continue }
+            let key = change.old.lowerBound
+            let known = cuts.count
+            compareRows(place, key, old: old[earlier].map(\.cells), now: now[rows].map(\.cells), rows: rows, table)
+            let own = rows.compactMap { Self.span(of: table[$0]) }
+            let range = own.dropFirst().reduce(own.first ?? NSRange(location: cuts.count > known ? cuts[known].location : 0, length: 0), NSUnionRange)
+            groups.append(Group(kind: change.kind, places: [place], range: range, old: change.old, lines: change.lines, hasWords: false, key: key))
+        }
+        return true
+    }
+
+    private static func span(of row: [NSRange]) -> NSRange? { row.first.map { NSUnionRange($0, row[row.count - 1]) } }
+
+    /// `rows` of the table on the page are `now`; `old` stood there before.
+    private mutating func compareRows(_ place: Int, _ key: Int, old: [[String]], now: [[String]], rows: Range<Int>, _ table: [[NSRange]]) {
+        let pairs = Self.pairRows(old, now)
+        let known = Dictionary(uniqueKeysWithValues: pairs.map { ($0.now, $0.old) })
+        func target(_ range: NSRange) { if targets[place] == nil { targets[place] = range } }
+        for (index, row) in rows.enumerated() where index < now.count {
+            guard let before = known[index] else {
+                if let span = Self.span(of: table[row]) { newRows.append(span); target(span) }
+                continue
+            }
+            for (column, cell) in table[row].enumerated() {
+                let was = column < old[before].count ? old[before][column] : "", says = column < now[index].count ? now[index][column] : ""
+                guard was != says else { continue }
+                cells.append(Cell(range: cell, was: was, now: says, place: place, key: key))
+                target(cell)
+            }
+        }
+        // Rows that went, by the row that stands where they were.
+        let kept = Set(pairs.map(\.old))
+        var gone: [Int: [[String]]] = [:]
+        for index in old.indices where !kept.contains(index) {
+            gone[pairs.first { $0.old > index }?.now ?? now.count, default: []].append(old[index])
+        }
+        for (at, lost) in gone.sorted(by: { $0.key < $1.key }) {
+            // Rows above the first of the body are the head's.
+            let row = max(1, rows.lowerBound + at)
+            let location = row < table.count ? table[row][0].location : NSMaxRange(table[table.count - 1].last!)
+            cuts.append(Cut(location: location, rows: lost, place: place, key: key))
+            target(NSRange(location: location, length: 0))
+        }
+    }
+
+    // MARK: Plain text and code
+
+    private mutating func drawLines(_ changes: [LineChange], _ page: RenderedDocument, kind: DocumentKind) {
+        byLine = true
+        // Code has a line in front that makes room for its header, and one line break at its end.
+        let start = kind == .text ? 0 : 2
+        let shown = start == 0 ? page.source : (page.text.string as NSString).substring(from: 2)
+        let lines = TextLines(shown)
+        for (place, change) in changes.enumerated() {
+            var range = lines.characters(of: change.lines)
+            range.location += start
+            // Past the end of the page: blank lines at the end of code are left out there.
+            guard change.lines.isEmpty || range.length > 0 else { continue }
+            groups.append(Group(kind: change.kind, places: [place], range: range, old: change.old, lines: change.lines,
+                                hasWords: change.kind == .modified && changes.count <= Self.mostPlaces, key: change.old.lowerBound))
+        }
+    }
+
+    /// In a file shown line by line, words are compared up to this many places; lines always have their colour.
+    private static let mostPlaces = 500
+}
+
+/// Which words of a text the other does not have.
+enum WordDiff {
+    struct Word: Equatable {
+        let text: String
+        let range: NSRange
+        static func == (a: Word, b: Word) -> Bool { a.text == b.text }
+    }
+
+    /// Texts that differ in more words than this are not compared word by word.
+    static let mostWords = 3_000
+
+    private static let pattern = try! NSRegularExpression(pattern: #"[\p{Script=Latin}\p{M}\p{N}_]+(?:\.\p{N}+)*|\s+|."#, options: [.dotMatchesLineSeparators])
+
+    /// The words of a page, spaces and Chinese characters one by one. A formula is one word; the marks in front of list
+    /// items, and pictures, are none.
+    static func words(in page: NSAttributedString, _ range: NSRange) -> [Word] {
+        let text = page.string as NSString
+        var words: [Word] = []
+        var written = IndexSet(integersIn: range.location..<NSMaxRange(range))
+        var line = range.location
+        while line < NSMaxRange(range) {
+            let paragraph = text.paragraphRange(for: NSRange(location: line, length: 0))
+            if text.character(at: line) == 9, (page.attribute(.paragraphStyle, at: line, effectiveRange: nil) as? NSParagraphStyle)?.tabStops.count == 2 {
+                let end = text.range(of: "\t", range: NSRange(location: line + 1, length: NSMaxRange(paragraph) - line - 1))
+                written.remove(integersIn: line...end.location)
+            }
+            line = NSMaxRange(paragraph)
+        }
+        // Line breaks between blocks are written in one place and not in another.
+        func add(_ word: String, _ range: NSRange) {
+            if word != " " || words.last?.text != " " { words.append(Word(text: word, range: range)) }
+        }
+        for part in written.rangeView {
+            pattern.enumerateMatches(in: page.string, range: NSRange(part)) { match, _, _ in
+                guard let found = match?.range else { return }
+                let word = text.substring(with: found)
+                if word == "\u{FFFC}" {
+                    if let formula = page.attribute(.mdFormula, at: found.location, effectiveRange: nil) as? String { add("$\(formula)$", found) }
+                } else {
+                    let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
+                    add(trimmed.isEmpty || trimmed == "\u{200B}" ? " " : trimmed, found)
                 }
-                index += 1
             }
         }
-        let marks = kinds.map { LineMark(kind: $0.value, range: blocks[$0.key].rendered) }
-            + Set(deletions).map { LineMark(kind: .deleted, range: NSRange(location: $0, length: 0)) }
-        return marks.sorted { $0.range.location < $1.range.location }
-    }
-}
-
-/// What a comparison reads as the current text: the document as shown, or for a long log, of which only the end is
-/// shown, the file itself up to the length it had when it was read.
-enum LineDiffSource {
-    case text(String)
-    /// `tailStart` is where the shown part begins, at a line start.
-    case logFile(URL, readLength: Int, tailStart: Int)
-}
-
-/// Runs the git commands behind the line marks. The commands are pinned so that neither the repository nor the
-/// user's configuration can start other programs or change the output: no file system monitor, no attribute files
-/// (and so no filters), no external diff or text conversion, no context lines.
-enum GitLines {
-    /// The staged text of a file, as stored. Nil when the file is not in a Git index (untracked, ignored,
-    /// outside a repository, unresolved conflict).
-    static func stagedContent(of file: URL) -> Data? {
-        let real = file.resolvingSymlinksInPath()
-        let result = git(["-C", real.deletingLastPathComponent().path, "show", ":./" + real.lastPathComponent])
-        return result.status == 0 ? result.output : nil
+        add(" ", NSRange(location: NSMaxRange(range), length: 0))
+        return words
     }
 
-    /// Whether the file is in the Git index, without reading its content.
-    static func isTracked(_ file: URL) -> Bool {
-        let real = file.resolvingSymlinksInPath()
-        return git(["-C", real.deletingLastPathComponent().path, "rev-parse", "--verify", "--quiet", ":./" + real.lastPathComponent]).status == 0
-    }
-
-    /// Compares the current text with the staged one. Changes that are only whitespace at line ends, line endings,
-    /// a final newline or blank lines are left out. Nil when git fails.
-    static func changes(base: Data, current: LineDiffSource) -> [LineChange]? {
-        // A private folder per comparison, removed right after: it holds a copy of the staged text.
-        let folder = workFolder.appendingPathComponent(UUID().uuidString)
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-            defer { try? FileManager.default.removeItem(at: folder) }
-            try base.write(to: folder.appendingPathComponent("base"))
-            var hidden = 0, complete = true
-            let input: (FileHandle) -> Void
-            switch current {
-            case .text(let text):
-                input = { try? $0.write(contentsOf: Data(text.utf8)) }
-            case let .logFile(url, readLength, tailStart):
-                let log = try FileHandle(forReadingFrom: url)
-                input = { pipe in
-                    defer { try? log.close() }
-                    (hidden, complete) = streamLog(log, length: readLength, tailStart: tailStart, to: pipe)
-                }
-            }
-            let result = git(["-c", "core.attributesFile=/dev/null", "-C", folder.path,
-                              "diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "-U0",
-                              "--inter-hunk-context=0", "--ignore-space-at-eol", "--ignore-blank-lines", "-O/dev/null",
-                              "--", "base", "-"], input: input)
-            // A log cut shorter since it was read (rotated, truncated) is no longer the text on screen.
-            guard complete else { return nil }
-            let changes = LineDiff.parse(result.output)
-            // Exit 1 means "differs", but git also exits 1 when it cannot read a file; then there is no hunk.
-            // Changes that are only ignored whitespace exit 0.
-            guard result.status == 0 || (result.status == 1 && !changes.isEmpty) else {
-                NSLog("DocDazi: git diff failed (%d): %@", result.status, result.error)
-                return nil
-            }
-            guard hidden > 0 else { return changes }
-            // Only the end of a long log is shown: move the changes to its lines and drop the ones above it.
-            return changes.compactMap { change in
-                let upper = change.lines.upperBound - hidden
-                if change.kind == .deleted { return change.lines.lowerBound >= hidden ? LineChange(kind: .deleted, lines: upper..<upper) : nil }
-                return upper > 0 ? LineChange(kind: change.kind, lines: max(0, change.lines.lowerBound - hidden)..<upper) : nil
-            }
-        } catch {
-            NSLog("DocDazi: %@", error.localizedDescription)
-            return nil
+    /// Stretches of words each side has alone; nil when that is too much to be worked out.
+    static func compare(_ old: [Word], _ now: [Word]) -> (old: [Range<Int>], now: [Range<Int>])? {
+        var start = 0, oldEnd = old.count, nowEnd = now.count
+        while start < oldEnd, start < nowEnd, old[start] == now[start] { start += 1 }
+        while oldEnd > start, nowEnd > start, old[oldEnd - 1] == now[nowEnd - 1] { oldEnd -= 1; nowEnd -= 1 }
+        guard oldEnd - start + nowEnd - start <= mostWords * 2 else { return nil }
+        var numbers: [String: Int] = [:]
+        func numbered(_ words: ArraySlice<Word>) -> [Int] {
+            words.map { word in numbers[word.text] ?? { numbers[word.text] = numbers.count; return numbers.count - 1 }() }
         }
-    }
-
-    /// Writes the first `length` bytes of the log to git and counts the lines before `tailStart`.
-    /// Incomplete when the file no longer has that many bytes.
-    private static func streamLog(_ file: FileHandle, length: Int, tailStart: Int, to pipe: FileHandle) -> (hidden: Int, complete: Bool) {
-        var sent = 0, hidden = 0
-        while sent < length, let chunk = try? file.read(upToCount: min(1 << 20, length - sent)), !chunk.isEmpty {
-            if sent < tailStart { hidden += chunk.prefix(tailStart - sent).reduce(0) { $1 == 0x0A ? $0 + 1 : $0 } }
-            guard (try? pipe.write(contentsOf: chunk)) != nil else { break }
-            sent += chunk.count
-        }
-        return (hidden, sent == length)
-    }
-
-    /// Holds the per-comparison folders; whatever a previous run left behind is removed on first use.
-    private static let workFolder: URL = {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DocDazi-git")
-        try? FileManager.default.removeItem(at: folder)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        return folder
-    }()
-
-    private static func git(_ arguments: [String], input: ((FileHandle) -> Void)? = nil) -> (status: Int32, output: Data, error: String) {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        task.arguments = ["-c", "core.fsmonitor=false"] + arguments
-        var environment = ProcessInfo.processInfo.environment
-        // GIT_DIFF_OPTS would override -U0; system attributes could name filters.
-        environment["GIT_DIFF_OPTS"] = nil
-        environment["GIT_ATTR_NOSYSTEM"] = "1"
-        environment["GIT_OPTIONAL_LOCKS"] = "0"
-        task.environment = environment
-        let output = Pipe(), errors = Pipe(), stdin = Pipe()
-        task.standardOutput = output
-        task.standardError = errors
-        task.standardInput = input == nil ? FileHandle.nullDevice : stdin
-        // waitUntilExit notices the end up to 65 ms late on a background thread; the handler is told at once.
-        let exited = DispatchSemaphore(value: 0)
-        task.terminationHandler = { _ in exited.signal() }
-        do { try task.run() } catch {
-            NSLog("DocDazi: %@", error.localizedDescription)
-            return (-1, Data(), error.localizedDescription)
-        }
-        // Input is written on its own thread so a large text never waits on a full output pipe.
-        let writing = DispatchGroup()
-        if let input {
-            // If git quits before reading everything, writing must fail instead of raising SIGPIPE, which would end the app.
-            _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-            DispatchQueue.global(qos: .utility).async(group: writing) {
-                input(stdin.fileHandleForWriting)
-                try? stdin.fileHandleForWriting.close()
+        let difference = numbered(now[start..<nowEnd]).difference(from: numbered(old[start..<oldEnd]))
+        var removed = Set<Int>(), inserted = Set<Int>()
+        for change in difference {
+            switch change {
+            case .remove(let offset, _, _): removed.insert(start + offset)
+            case .insert(let offset, _, _): inserted.insert(start + offset)
             }
         }
-        var errorData = Data()
-        DispatchQueue.global(qos: .utility).async(group: writing) { errorData = errors.fileHandleForReading.readDataToEndOfFile() }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        writing.wait()
-        exited.wait()
-        return (task.terminationStatus, data, String(decoding: errorData, as: UTF8.self))
+        guard !difference.isEmpty else { return ([], []) }
+        var stretches: (old: [Range<Int>], now: [Range<Int>]) = ([], [])
+        func add(_ list: inout [Range<Int>], _ from: Int, _ to: Int) {
+            if let last = list.last, last.upperBound == from { list[list.count - 1] = last.lowerBound..<to } else if to > from { list.append(from..<to) }
+        }
+        var a = start, b = start, changed = false
+        while a < oldEnd || b < nowEnd {
+            var (nextA, nextB) = (a, b)
+            while removed.contains(nextA) { nextA += 1 }
+            while inserted.contains(nextB) { nextB += 1 }
+            add(&stretches.old, a, nextA)
+            add(&stretches.now, b, nextB)
+            if nextA > a || nextB > b { changed = true }
+            (a, b) = (nextA, nextB)
+            var same = 0
+            while a + same < oldEnd, b + same < nowEnd, !removed.contains(a + same), !inserted.contains(b + same) { same += 1 }
+            // One or two words that stayed between two changes read better as part of them.
+            if changed, same <= 2, a + same < oldEnd || b + same < nowEnd {
+                add(&stretches.old, a, a + same)
+                add(&stretches.now, b, b + same)
+            }
+            (a, b) = (a + same, b + same)
+        }
+        return stretches
     }
-}
 
-/// At most two git commands for the line marks run at once across the app; the rest wait their turn.
-actor GitLineQueue {
-    static let shared = GitLineQueue(limit: 2)
-    private let limit: Int
-    private var running = 0
-    private var waiting: [CheckedContinuation<Void, Never>] = []
-
-    init(limit: Int) { self.limit = limit }
-
-    func acquire() async {
-        if running < limit { running += 1; return }
-        // The slot is handed over by release, so `running` stays counted.
-        await withCheckedContinuation { waiting.append($0) }
-    }
-
-    func release() {
-        if waiting.isEmpty { running -= 1 } else { waiting.removeFirst().resume() }
+    /// The characters of stretches of words, without the spaces at their ends and what no word is about.
+    static func ranges(_ stretches: [Range<Int>], of words: [Word]) -> [NSRange] {
+        stretches.flatMap { stretch in
+            let own = words[stretch].drop { $0.text == " " }
+            guard let last = own.lastIndex(where: { $0.text != " " }) else { return [NSRange]() }
+            return own[...last].reduce(into: []) { ranges, word in
+                if let before = ranges.last, NSMaxRange(before) == word.range.location { ranges[ranges.count - 1].length += word.range.length } else { ranges.append(word.range) }
+            }
+        }
     }
 }

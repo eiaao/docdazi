@@ -40,7 +40,7 @@ final class ReaderStore: ObservableObject {
 
     /// Markdown source of the open document. Not published: the editor owns typing.
     private(set) var source = welcomeMarkdown { didSet { textVersion += 1; scheduleLineChanges() } }
-    /// Bumped whenever the text changes, by typing or by replacing it. A Git comparison or a render applies to the
+    /// Bumped whenever the text changes, by typing or by replacing it. A comparison or a render applies to the
     /// version it read; two texts that look the same compare equal as Strings even when their bytes differ.
     private(set) var textVersion = 0
     /// The text version `rendered` was made from.
@@ -48,36 +48,37 @@ final class ReaderStore: ObservableObject {
     @Published var fileURL: URL? {
         didSet {
             guard fileURL != oldValue else { return }
-            forgetGitLines()
+            takeChanges(nil)
             // After the caller has put the new file's text in place.
-            DispatchQueue.main.async { [weak self] in self?.refreshGitLines(base: true) }
+            DispatchQueue.main.async { [weak self] in Task { await self?.refreshLineChanges() } }
         }
     }
 
-    // MARK: Git line changes
+    // MARK: Changes since the document was seen last
 
-    /// Whether the file is in the Git index; the footer offers the change marks only then.
-    @Published private(set) var isGitTracked = false
-    /// The latest comparison with the staged text, and the text version it describes.
-    @Published private(set) var lineChanges: GitLineResult?
-    /// The staged text, read only while the marks are on.
-    private var stagedContent: Data?
-    /// Where the shown end of a long log starts in its file, and how long the file was when it was read.
-    private var logWindow: (readLength: Int, tailStart: Int)?
-    /// One Git job per document at a time. A reread of the index asked for meanwhile runs right after it;
-    /// text typed meanwhile is compared once typing pauses.
-    private var gitJobRunning = false
-    private var gitNeedsBase = false
-    /// Bumped when the file or the switch changes, so a job started before cannot publish.
-    private var gitGeneration = 0
-    /// Set when the app comes back to the front; a tab that was hidden then rereads the index when it is shown.
-    var gitStale = false
+    /// What changed since the file was seen last; nil when there is nothing to look at.
+    @Published private(set) var lineChanges: LineResult?
+    /// The place gone to last, as an index into the changes.
+    @Published private(set) var changeAt: Int?
+    /// A place to bring into view, once it is known where on the page it is.
+    @Published private(set) var changeRequest = (id: 0, place: 0)
+    /// The page has no lines of the file to mark (`PageChanges.offPage`).
+    @Published private(set) var changesOffPage = false
+    /// The text of a file as it was, in a tab of its own; `gone`: the file was deleted.
+    @Published private(set) var earlier: (url: URL, gone: Bool)?
+    /// What names the file on the disk as this document last read or wrote it, once the helper has worked it out.
+    private(set) var baseline: Task<String, Error>?
+    /// How often the text came from the disk.
+    private var reads = 0
+    /// Only the end of a long log is read, so only that can be copied.
+    private(set) var showsOnlyLogEnd = false
+    /// Something else was found about the file while the tab was hidden: it is compared when it is shown.
+    var changesStale = false
     /// How long typing has to pause before the text is compared again.
     var lineChangesDelay: TimeInterval = 1
     /// How long after typing the text is rendered; nil goes by the mode.
     var renderDelay: TimeInterval?
     private var lineChangesWork: DispatchWorkItem?
-    private var showsLineChanges: Bool
     private var localKind: DocumentKind = .text
     /// How the file is stored. New documents are UTF-8.
     @Published private(set) var encoding = TextEncoding.utf8
@@ -90,7 +91,7 @@ final class ReaderStore: ObservableObject {
     @Published var isNewNote = false
     @Published var showPasteEditor = false
     @Published var pasteDraft = ""
-    var isWelcome: Bool { fileURL == nil && remoteURL == nil && !isPastedDocument && !isNewNote && !isBlank && !isChangelog }
+    var isWelcome: Bool { fileURL == nil && remoteURL == nil && !isPastedDocument && !isNewNote && !isBlank && !isChangelog && earlier == nil }
     /// Showing the bundled changelog.
     @Published private(set) var isChangelog = false
     /// An empty tab waiting for a document.
@@ -207,6 +208,10 @@ final class ReaderStore: ObservableObject {
         }
         // While a link downloads, the tab and window already name the site, not the page underneath.
         if let loading = loadingURL { return loading.host ?? t("Web") }
+        if let earlier {
+            let name = earlier.url.deletingPathExtension().lastPathComponent
+            return earlier.gone ? name : "\(name) (\(t("Versión anterior")))"
+        }
         if isNewNote { return t("Nueva nota") }
         if isBlank { return t("Nueva pestaña") }
         if isChangelog { return t("Novedades") }
@@ -216,7 +221,7 @@ final class ReaderStore: ObservableObject {
     var outline: [OutlineItem] { rendered.outline }
     /// What kind of file this tab shows. Notes, pasted text and the welcome page are Markdown.
     var kind: DocumentKind {
-        if fileURL != nil { return localKind }
+        if fileURL != nil || earlier != nil { return localKind }
         if let remoteURL {
             // Only text is read from the web, whatever the address ends in.
             let kind = FileTypes.kind(of: remoteURL) ?? .markdown
@@ -224,8 +229,8 @@ final class ReaderStore: ObservableObject {
         }
         return .markdown
     }
-    /// Logs and web pages are only read.
-    var isReadOnly: Bool { kind.isReadOnly || remoteURL != nil }
+    /// Logs, web pages and earlier versions are only read.
+    var isReadOnly: Bool { kind.isReadOnly || remoteURL != nil || earlier != nil }
     /// Lines in the source, for the footer of files that are not prose.
     @Published private(set) var lineCount = 0
     /// The document has `---` slide breaks, so the toolbar offers Present.
@@ -248,7 +253,6 @@ final class ReaderStore: ObservableObject {
     init(preferences: AppPreferences? = nil) {
         let preferences = preferences ?? .shared
         prefs = preferences
-        showsLineChanges = preferences.showsLineChanges
         remoteImagesAllowed = preferences.alwaysLoadRemoteImages
         MermaidRenderer.shared.onUpdate = { NotificationCenter.default.post(name: .mermaidDidRender, object: nil) }
         MathRenderer.shared.onUpdate = { NotificationCenter.default.post(name: .mermaidDidRender, object: nil) }
@@ -274,12 +278,6 @@ final class ReaderStore: ObservableObject {
 
     /// Re-renders when a preference that affects the page changed.
     private func applyPreferences() {
-        if showsLineChanges != prefs.showsLineChanges {
-            showsLineChanges = prefs.showsLineChanges
-            // Same file: it stays tracked, so the switch stays in the footer.
-            forgetGitLines(keepingTracked: true)
-            refreshGitLines(base: true)
-        }
         if prefs.alwaysLoadRemoteImages, !remoteImagesAllowed { remoteImagesAllowed = true; loadRemoteImages() }
         if isWelcome, !isBlank, !isDirty, welcomeLanguage != prefs.resolvedLanguage {
             welcomeLanguage = prefs.resolvedLanguage
@@ -370,11 +368,13 @@ final class ReaderStore: ObservableObject {
             isNewNote = false
             localKind = viewer.map(DocumentKind.viewer) ?? FileTypes.kind(of: url, source: file.text)
             encoding = file.encoding
-            logWindow = file.logWindow
+            showsOnlyLogEnd = file.isLogEnd
             fileURL = url
             remoteURL = nil
+            earlier = nil
             lastWritten = file.text
             lastBytes = file.bytes
+            readBaseline(file, at: url)
             if !prefs.alwaysLoadRemoteImages { remoteImagesAllowed = false }
             // The live Markdown editor means nothing for code; logs are only read.
             if kind.isReadOnly || (!kind.isMarkdown && mode == .edit) { mode = .read }
@@ -394,8 +394,10 @@ final class ReaderStore: ObservableObject {
         var encoding = TextEncoding.utf8
         /// Of what was read.
         var bytes: SHA256Digest?
-        /// For a long log, of which only the end is read, starting at a line: where that is in the file.
-        var logWindow: (readLength: Int, tailStart: Int)?
+        /// What was read, when that is the whole file.
+        var data: Data?
+        /// Of a long log only the end is read, starting at a line.
+        var isLogEnd = false
     }
 
     /// A file for a viewer: the viewer reads it, the document itself stays empty.
@@ -417,23 +419,37 @@ final class ReaderStore: ObservableObject {
             let offset = size - Self.logTail
             try handle.seek(toOffset: UInt64(offset))
             var data = try handle.readToEnd() ?? Data()
-            let readLength = offset + data.count
             // The cut is moved past the first LF byte, so the shown text starts at a line (CR LF counts as one character in Swift).
-            var tailStart = offset
             if let newline = data.firstIndex(of: 0x0A) {
-                tailStart = offset + (newline - data.startIndex) + 1
                 data = data[(newline + 1)...]
             }
             let bytes = SHA256.hash(data: data)
             let decoded = known(bytes, in: url) ?? FileTypes.decode(data)
             return FileContent(text: decoded?.text ?? String(decoding: data, as: UTF8.self), encoding: decoded?.encoding ?? .utf8,
-                               bytes: bytes, logWindow: (readLength, tailStart))
+                               bytes: bytes, isLogEnd: true)
         }
         guard size <= Self.sizeLimit else { throw ReaderError.tooLarge }
         let data = try Data(contentsOf: url)
         let bytes = SHA256.hash(data: data)
         guard let decoded = known(bytes, in: url) ?? FileTypes.decode(data) else { throw ReaderError.invalidText }
-        return FileContent(text: decoded.text, encoding: decoded.encoding, bytes: bytes)
+        return FileContent(text: decoded.text, encoding: decoded.encoding, bytes: bytes, data: data)
+    }
+
+    /// The helper names the file by what was read; one that a viewer shows by its size and time, as it does itself.
+    private func readBaseline(_ file: FileContent, at url: URL) {
+        reads += 1
+        if let data = file.data {
+            baseline = SeenHelper.shared.hash(data)
+        } else if FileTypes.viewer(of: url) != nil {
+            baseline = Task.detached {
+                var found = stat()
+                guard stat(url.path, &found) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                return "\(found.st_size)-\(found.st_mtimespec.tv_sec * 1_000_000_000 + found.st_mtimespec.tv_nsec)"
+            }
+        } else {
+            // Of a long log only the end is read, and logs are not followed.
+            baseline = nil
+        }
     }
 
     /// The text and encoding of bytes this document last read or wrote.
@@ -450,9 +466,11 @@ final class ReaderStore: ObservableObject {
         reloadWork?.cancel()
         fileURL = nil
         remoteURL = nil
+        earlier = nil
+        baseline = nil
         lastWritten = nil
         lastBytes = nil
-        logWindow = nil
+        showsOnlyLogEnd = false
         encoding = .utf8
     }
 
@@ -478,6 +496,19 @@ final class ReaderStore: ObservableObject {
     func presentPasteEditor() {
         pasteDraft = isPastedDocument ? source : ""
         showPasteEditor = true
+    }
+
+    /// Shows what a file was. It is only read; "Save a Copy" keeps it.
+    func showEarlier(_ text: String, of url: URL, gone: Bool) {
+        detach()
+        isPastedDocument = false
+        isNewNote = false
+        mode = .read
+        localKind = FileTypes.kind(of: url, source: text)
+        earlier = (url, gone)
+        replaceSource(text)
+        scrollRequest = ScrollRequest(id: scrollRequest.id + 1, target: .top)
+        Task { await refreshLineChanges() }
     }
 
     func newNote() {
@@ -522,6 +553,7 @@ final class ReaderStore: ObservableObject {
         let name = uniqueName((fileURL?.deletingPathExtension().lastPathComponent ?? "image") + "-" + stamp, ext: "png", in: folder)
         do {
             try png.write(to: folder.appendingPathComponent(name))
+            SeenHelper.shared.made(folder.appendingPathComponent(name))
             return "![](assets/\(name))"
         } catch {
             self.error = error.localizedDescription
@@ -545,6 +577,7 @@ final class ReaderStore: ObservableObject {
                 self.error = error.localizedDescription
                 return
             }
+            SeenHelper.shared.made(folder.appendingPathComponent(name))
             relative = "assets/" + name
         }
         relative = relative.replacingOccurrences(of: " ", with: "%20")
@@ -574,7 +607,7 @@ final class ReaderStore: ObservableObject {
 
     /// Runs a shell code block from this document, in its folder.
     func runCode(_ code: String, language: String?) {
-        guard remoteURL == nil else { return }
+        guard remoteURL == nil, earlier == nil else { return }
         if isShellScript { runScript(); return }
         guard kind.isMarkdown else { return }
         let folder = TerminalLauncher.folder(for: self)
@@ -687,8 +720,6 @@ final class ReaderStore: ObservableObject {
     /// True for a moment after copying, while the toolbar button shows a check mark.
     @Published private(set) var justCopied = false
     private var copiedReset: DispatchWorkItem?
-    /// Only the end of a long log is read, so only that can be copied.
-    var showsOnlyLogEnd: Bool { logWindow != nil }
     /// While a link downloads, the tab names the new page but still holds the old text.
     var canCopyAll: Bool { kind.viewer == nil && !isBlank && !isLoadingRemote }
 
@@ -746,7 +777,7 @@ final class ReaderStore: ObservableObject {
         let renderer = MarkdownRenderer(size: fontSize, baseURL: (fileURL ?? remoteURL)?.deletingLastPathComponent(), accent: accentNSColor, language: resolvedLanguage)
         renderer.dark = isDark
         renderer.maxImageWidth = min(columnWidth, 1200)
-        renderer.allowsRunning = remoteURL == nil && (kind.isMarkdown || isShellScript)
+        renderer.allowsRunning = remoteURL == nil && earlier == nil && (kind.isMarkdown || isShellScript)
         renderer.remoteImage = { [weak self] url in self?.cachedRemoteImage(url) }
         let dark = isDark
         renderer.mermaid = { code in MermaidRenderer.shared.result(for: code, dark: dark) }
@@ -812,7 +843,7 @@ final class ReaderStore: ObservableObject {
 
     func toggleTask(at offset: Int) {
         // In a notebook the offset is not a place in the source.
-        guard kind.isMarkdown else { return }
+        guard kind.isMarkdown, earlier == nil else { return }
         if let document {
             document.toggleTask(at: offset)
             return
@@ -839,7 +870,7 @@ final class ReaderStore: ObservableObject {
         saveWork?.cancel()
         guard !kind.isReadOnly else { return true }
         // A web page is kept by saving a copy of it.
-        if remoteURL != nil { return saveAs() }
+        if remoteURL != nil || earlier != nil { return saveAs() }
         guard let fileURL else { return saveAs() }
         // Another kind of file took its place a moment ago: there is nothing to save over it.
         if !isDirty, FileTypes.viewer(of: fileURL) != nil { loadFromDisk(fileURL); return true }
@@ -856,10 +887,10 @@ final class ReaderStore: ObservableObject {
             return true
         }
         let panel = NSSavePanel()
-        let original = fileURL ?? remoteURL
+        let original = fileURL ?? remoteURL ?? earlier?.url
         let ext = kind.isMarkdown ? "md" : (original?.pathExtension.isEmpty == false ? original!.pathExtension : "txt")
         panel.allowedContentTypes = [UTType(filenameExtension: ext) ?? .plainText]
-        panel.nameFieldStringValue = (fileURL.map { $0.deletingPathExtension().lastPathComponent } ?? (remoteURL != nil ? title : suggestedName)) + "." + ext
+        panel.nameFieldStringValue = (fileURL.map { $0.deletingPathExtension().lastPathComponent } ?? (remoteURL != nil || earlier != nil ? title : suggestedName)) + "." + ext
         if fileURL == nil, let folder = workbench?.workspace { panel.directoryURL = folder }
         guard panel.runModal() == .OK, let url = panel.url else { return false }
         guard write(to: url) else { return false }
@@ -870,6 +901,7 @@ final class ReaderStore: ObservableObject {
         localKind = FileTypes.kind(of: url, source: source)
         fileURL = url
         remoteURL = nil
+        earlier = nil
         prefs.addRecent(url)
         watch(url)
         renderNow()
@@ -892,9 +924,12 @@ final class ReaderStore: ObservableObject {
             self.encoding = encoding
             lastBytes = SHA256.hash(data: data)
             lastWritten = source
+            // Under another name all of it counts as made here.
+            baseline = SeenHelper.shared.saved(data, at: url, based: url == fileURL ? baseline : nil)
             isDirty = false
             lastSaved = Date()
             workbench?.refreshGitStatus()
+            if lineChanges != nil { Task { await refreshLineChanges() } }
             return true
         } catch {
             self.error = "\(t("No se pudo guardar")): \(error.localizedDescription)"
@@ -948,13 +983,13 @@ final class ReaderStore: ObservableObject {
             if !isDirty, FileTypes.viewer(of: url) != kind.viewer {
                 open(url, remember: false)
                 viewerController.reload()
-                refreshGitLines(base: true)
                 return
             }
             if kind.viewer != nil {
-                _ = try checkedForViewer(url)
+                readBaseline(try checkedForViewer(url), at: url)
                 watch(url)
                 viewerController.reload()
+                Task { await refreshLineChanges() }
                 return
             }
             let file = try readFile(url)
@@ -968,13 +1003,16 @@ final class ReaderStore: ObservableObject {
                     encoding = file.encoding
                     lastWritten = updated
                     lastBytes = file.bytes
+                    readBaseline(file, at: url)
+                    Task { await refreshLineChanges() }
                 }
                 return
             }
-            logWindow = file.logWindow
+            showsOnlyLogEnd = file.isLogEnd
             encoding = file.encoding
             lastWritten = updated
             lastBytes = file.bytes
+            readBaseline(file, at: url)
             let top = currentHeading
             let following = kind == .log && followsEnd
             localKind = FileTypes.kind(of: url, source: updated)
@@ -984,8 +1022,7 @@ final class ReaderStore: ObservableObject {
             renderNow()
             currentHeading = top
             if following { scrollRequest = ScrollRequest(id: scrollRequest.id + 1, target: .bottom) }
-            // A change from outside, such as a checkout, often moves the index too.
-            refreshGitLines(base: true)
+            Task { await refreshLineChanges() }
         } catch { self.error = "\(t("No se pudo actualizar el documento.")) \(errorMessage(error))" }
     }
 
@@ -1012,76 +1049,94 @@ final class ReaderStore: ObservableObject {
         source.resume()
     }
 
-    /// Compares the text with the staged one again once typing has paused, whatever changed the text.
+    /// Compares the text again once typing has paused, whatever changed the text. What was typed counts as seen, so
+    /// without edits to a file that has changes there is nothing to compare.
     private func scheduleLineChanges() {
         lineChangesWork?.cancel()
-        guard showsLineChanges else { return }
-        let work = DispatchWorkItem { [weak self] in self?.refreshGitLines(base: false) }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.lineChanges.map({ $0.textVersion != self.textVersion }) ?? self.isDirty else { return }
+            Task { await self.refreshLineChanges() }
+        }
         lineChangesWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + lineChangesDelay, execute: work)
     }
 
-    private func forgetGitLines(keepingTracked: Bool = false) {
-        gitGeneration += 1
-        lineChangesWork?.cancel()
-        stagedContent = nil
-        if isGitTracked, !keepingTracked { isGitTracked = false }
-        if lineChanges != nil { lineChanges = nil }
+    /// Asks the helper how the document differs from what was seen of it: when it is shown or read, when the look at the
+    /// folder finds something else about it, and after typing pauses.
+    func refreshLineChanges() async { await comparison() }
+    private lazy var comparison = Merged { [weak self] in await self?.compareWithSeen() }
+
+    private func compareWithSeen() async {
+        changesStale = false
+        guard let bench = workbench, let folder = bench.workspace, prefs.tracksChanges else { takeChanges(nil); return }
+        if let earlier {
+            let entry = bench.changes.of(earlier.url)
+            takeChanges(earlier.gone && entry?.state == .deleted
+                        ? LineResult(textVersion: textVersion, reads: reads, state: .deleted, why: entry?.why, old: source) : nil)
+            return
+        }
+        guard let url = fileURL, let baseline else { takeChanges(nil); return }
+        let version = textVersion, reads = reads, text = isDirty ? source : nil
+        do {
+            let found = try await SeenHelper.shared.compare(url, in: folder, hash: baseline.value, text: text)
+            // Saved under another name or typed in meanwhile, or the file went on: that asks again. The last marks stay until then.
+            guard url == fileURL, version == textVersion, reads == self.reads, folder == workbench?.workspace, !found.moved else { return }
+            takeChanges(found.state == .same || found.state == .unknown ? nil : LineResult(
+                textVersion: version, reads: reads, state: found.state, from: found.from, why: found.why, old: found.old,
+                changes: found.changes.map { LineChange(lines: $0.start..<$0.end, old: $0.oldStart..<$0.oldEnd) }, rewritten: found.rewritten))
+        } catch { bench.changes.tell(error) }
     }
 
-    /// Runs when a file is opened or changes on disk, when the switch changes, when the app comes back to the front
-    /// (staging and committing happen elsewhere), and after typing pauses. `base` rereads the index first.
-    /// While the marks are off only whether the file is tracked is checked, so the footer can offer the switch.
-    func refreshGitLines(base: Bool) {
-        if base { gitNeedsBase = true; gitStale = false }
-        guard !gitJobRunning, let url = fileURL, kind.viewer == nil else { return }
-        let enabled = showsLineChanges, fetch = gitNeedsBase
-        guard fetch || (enabled && stagedContent != nil && lineChanges?.textVersion != textVersion) else { return }
-        gitNeedsBase = false
-        gitJobRunning = true
-        let generation = gitGeneration, version = textVersion, staged = stagedContent, comparesText = logWindow == nil
-        let current: LineDiffSource = logWindow.map { .logFile(url, readLength: $0.readLength, tailStart: $0.tailStart) } ?? .text(source)
-        Task.detached(priority: .utility) { [weak self] in
-            await GitLineQueue.shared.acquire()
-            var tracked: Bool?
-            var base = staged
-            var changes: [LineChange]?
-            // The tab may have closed, or the file or the switch changed, while this waited for its turn.
-            // gitAvailable is checked here, off the main thread: its first read waits for a process, and a wait on
-            // the main thread runs queued blocks that would read it again before it is set.
-            if GitStatus.gitAvailable, await MainActor.run(body: { [weak self] in self?.gitGeneration == generation }) {
-                if fetch {
-                    if enabled { base = GitLines.stagedContent(of: url) } else { base = nil }
-                    // The two texts are compared as UTF-8, whatever each is stored in.
-                    if comparesText, let text = base.flatMap(FileTypes.decode)?.text { base = Data(text.utf8) }
-                    tracked = enabled ? base != nil : GitLines.isTracked(url)
-                }
-                changes = enabled ? base.flatMap { GitLines.changes(base: $0, current: current) } : nil
-            }
-            await GitLineQueue.shared.release()
-            await MainActor.run { [weak self, base, tracked] in
-                guard let self else { return }
-                self.gitJobRunning = false
-                if generation == self.gitGeneration {
-                    if let tracked, tracked != self.isGitTracked { self.isGitTracked = tracked }
-                    if fetch { self.stagedContent = base }
-                    if let changes, version == self.textVersion { self.lineChanges = GitLineResult(textVersion: version, changes: changes) }
-                }
-                if self.gitNeedsBase {
-                    self.refreshGitLines(base: false)
-                } else if version != self.textVersion {
-                    self.scheduleLineChanges()
-                }
-            }
+    private func takeChanges(_ found: LineResult?) {
+        guard found != lineChanges else { return }
+        let before = changeAt.flatMap { lineChanges?.changes[$0] }
+        lineChanges = found
+        guard let found else { changeAt = nil; changesOffPage = false; return }
+        changesOffPage = PageChanges.isOffPage(kind, source)
+        // The earlier text is the same until the file is seen: the place is known by where it was in that.
+        changeAt = before.flatMap { before in
+            found.changes.isEmpty ? nil : found.changes.lastIndex { $0.old.lowerBound <= before.old.lowerBound } ?? 0
         }
     }
+
+    /// The page turned out to have no place for the changes, such as a table with other columns.
+    func changesFound(offPage: Bool) { if changesOffPage != offPage { changesOffPage = offPage } }
+
+    /// It was seen, or is no longer followed.
+    func clearChanges() { takeChanges(nil) }
+
+    /// Shows a change and marks it as the one looked at.
+    func goToChange(_ place: Int) {
+        if mode != .read { mode = .read }
+        guard let count = lineChanges?.changes.count, place < count, !changesOffPage else { return }
+        changeAt = place
+        changeRequest = (changeRequest.id + 1, place)
+    }
+
+    /// In the source, where every change has a line.
+    func showChangeInSource() {
+        guard let change = lineChanges?.changes[changeAt ?? 0] else { return }
+        setMode(.source)
+        scrollRequest = ScrollRequest(id: scrollRequest.id + 1, target: .source(TextLines(source).characters(of: change.lines).location))
+    }
+
+    /// What the helper is told of this document when it was seen: the version on the screen.
+    func looked() async throws -> SeenHelper.Looked? {
+        if let earlier { return SeenHelper.Looked(path: earlier.url.path, hash: nil, text: nil) }
+        guard let url = fileURL, let baseline else { return nil }
+        let text = kind.viewer != nil || source.utf16.count > 1 << 20 ? nil : source
+        return SeenHelper.Looked(path: url.standardizedFileURL.path, hash: try await baseline.value, text: text)
+    }
+
+    /// The marks belong to what the document was read from; what was typed here needs none.
+    var changesAreCurrent: Bool { lineChanges?.reads == reads }
 
     // MARK: Modes and navigation
 
     func setMode(_ new: DocumentMode) {
         var new = new
         // Code and data have no live Markdown editor; logs are only read.
-        if kind.isReadOnly { new = .read } else if !kind.isMarkdown || remoteURL != nil, new == .edit { new = .source }
+        if kind.isReadOnly { new = .read } else if !kind.isMarkdown || remoteURL != nil || earlier != nil, new == .edit { new = .source }
         guard mode != new else { return }
         mode = new
     }
@@ -1185,6 +1240,7 @@ final class ReaderStore: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try "# \((path as NSString).lastPathComponent)\n\n".write(to: file, atomically: true, encoding: .utf8)
+            SeenHelper.shared.made(file)
             workbench?.refreshWorkspace()
             DocumentRouter.shared.open(file, from: self)
         } catch {

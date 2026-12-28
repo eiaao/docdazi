@@ -29,7 +29,10 @@ final class AppPreferences: ObservableObject {
     /// Leave out of the file tree what Git ignores. Counts only where `GitStatus.canHideIgnored`.
     @Published var hidesIgnored: Bool { didSet { defaults.set(hidesIgnored, forKey: "workspaceHideIgnored") } }
     @Published var alwaysLoadRemoteImages: Bool { didSet { defaults.set(alwaysLoadRemoteImages, forKey: "alwaysLoadRemoteImages") } }
-    /// Mark lines that differ from the version staged in Git beside the editor text.
+    /// Follow what other programs change in the working folder, and keep what was seen to compare with.
+    @Published var tracksChanges: Bool { didSet { defaults.set(tracksChanges, forKey: "tracksChanges") } }
+    nonisolated static var tracksChangesNow: Bool { UserDefaults.standard.object(forKey: "tracksChanges") as? Bool ?? true }
+    /// Mark in the text what changed since it was seen last.
     @Published var showsLineChanges: Bool { didSet { defaults.set(showsLineChanges, forKey: "showsLineChanges") } }
     /// Check, download and install updates on their own.
     @Published var automaticUpdates: Bool { didSet { defaults.set(automaticUpdates, forKey: "automaticUpdates") } }
@@ -54,6 +57,7 @@ final class AppPreferences: ObservableObject {
                                           showHidden: defaults.bool(forKey: "workspaceShowHidden"))
         hidesIgnored = defaults.bool(forKey: "workspaceHideIgnored")
         alwaysLoadRemoteImages = defaults.bool(forKey: "alwaysLoadRemoteImages")
+        tracksChanges = Self.tracksChangesNow
         showsLineChanges = defaults.object(forKey: "showsLineChanges") as? Bool ?? true
         automaticUpdates = defaults.object(forKey: "automaticUpdates") as? Bool ?? defaults.object(forKey: "checkForUpdates") as? Bool ?? true
         recent = (defaults.stringArray(forKey: "recentFiles") ?? []).map { URL(fileURLWithPath: $0) }

@@ -86,6 +86,7 @@ struct Sidebar: View {
                                  treeWidth: region.size.width - 24)
                         .id(bench.workspace)
                     if store.remoteURL != nil || store.isLoadingRemote { remoteSource }
+                    ChangesSection(changes: bench.changes, store: store, palette: palette, maxHeight: listHeight)
                     if store.kind.isMarkdown {
                         BacklinksSection(store: store, bench: bench, palette: palette, maxHeight: listHeight)
                     }

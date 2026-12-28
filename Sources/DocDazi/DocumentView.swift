@@ -125,11 +125,15 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
     private var spyScheduled = false
     private var syncScheduled = false
     /// The comparison each view is marked from, and for the reading view also the render.
-    private var editorMarked: GitLineResult?
-    private var readerMarked: (result: GitLineResult, render: Int)?
+    private var editorMarked: LineResult?
+    private var readerMarked: (result: LineResult, render: Int)?
     /// Placing marks runs off the main thread; only the latest placement is shown.
     private var editorMarksRequest = 0
     private var readerMarksRequest = 0
+    /// Changes on the page whose words are still to be compared, once they are near the screen.
+    private var unreadWords: [PageChanges.Group] = []
+    private var changeRequest = 0
+    private var cellPopover: NSPopover?
 
     init(store: ReaderStore) {
         self.store = store
@@ -152,6 +156,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
             text.onOpenLink = { [weak self] url in _ = self?.store.follow(url) }
             text.onRunCode = { [weak self] code, language in self?.store.runCode(code, language: language) }
             text.onPasteImage = { [weak self] image in self?.store.saveImage(image) }
+            text.onChangedCell = { [weak self] cell, rect in self?.show(cell, at: rect) }
             text.localize = { [weak store] key in store?.t(key) ?? key }
             text.onFocus = { [weak self] in
                 guard let self else { return }
@@ -242,7 +247,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
             store.didReplaceDocument = false
         }
         if mode != store.mode { switchMode(to: store.mode) }
-        if store.gitStale { store.refreshGitLines(base: true) }
+        if store.changesStale { Task { await store.refreshLineChanges() } }
         updateLineMarks()
         if scrollRequest != store.scrollRequest.id {
             scrollRequest = store.scrollRequest.id
@@ -405,11 +410,11 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
         let result = store.prefs.showsLineChanges ? store.lineChanges : nil
         guard let result else {
             editorMarked = nil
-            readerMarked = nil
             editorMarksRequest += 1
-            readerMarksRequest += 1
             editor.lineChanges = []
-            reader.lineChanges = []
+            if readerMarked != nil { mark(PageChanges()) }
+            readerMarked = nil
+            readerMarksRequest += 1
             return
         }
         if result.textVersion == store.textVersion, result != editorMarked {
@@ -418,37 +423,122 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
             let request = editorMarksRequest, text = store.source
             Task.detached(priority: .utility) { [weak self] in
                 let lines = TextLines(text)
-                let marks = result.changes.map { LineMark(kind: $0.kind, range: lines.characters(of: $0)) }
+                let marks = result.changes.map { LineMark(kind: $0.kind, range: lines.characters(of: $0.lines)) }
                 await MainActor.run { [weak self] in
                     guard let self, self.editorMarksRequest == request else { return }
                     self.editor.lineChanges = marks
                 }
             }
         }
-        // Markdown is marked by block; plain text and logs read exactly as their source, so by line.
-        // Code and tables are reformatted for reading, so they get no marks.
-        let kind = store.kind
         if result.textVersion == store.renderedTextVersion, readerMarked?.result != result || readerMarked?.render != renderVersion {
             readerMarked = (result, renderVersion)
             readerMarksRequest += 1
-            let request = readerMarksRequest, rendered = store.rendered
-            let text = rendered.source, blocks = rendered.blocks, renderedLength = rendered.text.length
-            Task.detached(priority: .utility) { [weak self] in
-                let lines = TextLines(text)
-                let marks: [LineMark]
-                if kind.isMarkdown {
-                    marks = LineDiff.blockMarks(result.changes, lines: lines, blocks: blocks, renderedLength: renderedLength)
-                } else if kind == .text || kind == .log {
-                    marks = result.changes.map { LineMark(kind: $0.kind, range: lines.characters(of: $0)) }
-                } else {
-                    marks = []
-                }
+            let request = readerMarksRequest, rendered = store.rendered, kind = store.kind
+            Task.detached(priority: .userInitiated) { [weak self] in
+                let page = PageChanges(result, on: rendered, kind: kind)
                 await MainActor.run { [weak self] in
                     guard let self, self.readerMarksRequest == request else { return }
-                    self.reader.lineChanges = marks
+                    self.store.changesFound(offPage: page.offPage)
+                    self.mark(page)
+                    self.goToRequestedChange()
                 }
             }
         }
+        reader.here = store.changeAt.flatMap { reader.pageChanges.group(of: $0)?.range }
+        goToRequestedChange()
+    }
+
+    // MARK: Changes on the page
+
+    private func mark(_ page: PageChanges) {
+        if let layout = reader.layoutManager, let length = reader.textStorage?.length {
+            layout.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: 0, length: length))
+        }
+        cellPopover?.close()
+        reader.pageChanges = page
+        reader.lineChanges = page.marks
+        reader.here = store.changeAt.flatMap { page.group(of: $0)?.range }
+        unreadWords = page.groups.filter(\.hasWords)
+        paintWords()
+    }
+
+    /// Colours the words that changed in what is on the screen or about to be.
+    private func paintWords() {
+        guard !unreadWords.isEmpty, let storage = reader.textStorage else { return }
+        let near = reader.characters(in: reader.visibleRect.insetBy(dx: 0, dy: -reader.visibleRect.height))
+        let groups = unreadWords.filter { NSIntersectionRange($0.range, near).length > 0 }
+        guard !groups.isEmpty, let old = readerMarked?.result.old?.components(separatedBy: "\n") else { return }
+        unreadWords.removeAll { NSIntersectionRange($0.range, near).length > 0 }
+        let request = readerMarksRequest
+        for group in groups where group.range.length <= Self.mostCompared {
+            let before = earlierText(old[group.old]), now = storage.attributedSubstring(from: group.range)
+            Task.detached(priority: .userInitiated) { [weak self] in
+                let words = WordDiff.words(in: now, NSRange(location: 0, length: now.length))
+                let found = WordDiff.compare(WordDiff.words(in: before, NSRange(location: 0, length: before.length)), words)
+                let ranges = found.map { WordDiff.ranges($0.now, of: words) } ?? []
+                await MainActor.run { [weak self] in
+                    guard let self, self.readerMarksRequest == request else { return }
+                    for range in ranges {
+                        self.reader.layoutManager?.addTemporaryAttribute(.backgroundColor, value: MDColors.new,
+                                                                         forCharacterRange: NSRange(location: group.range.location + range.location, length: range.length))
+                    }
+                }
+            }
+        }
+    }
+
+    /// A longer stretch, such as a whole file in one block of code, is not compared word by word.
+    private static let mostCompared = 200_000
+
+    /// Earlier lines as they read on this page.
+    private func earlierText(_ lines: ArraySlice<String>) -> NSAttributedString {
+        if reader.pageChanges.byLine { return NSAttributedString(string: lines.joined(separator: "\n")) }
+        let indent = lines.filter { !$0.allSatisfy(\.isWhitespace) }.map { $0.prefix { $0 == " " || $0 == "\t" }.count }.min() ?? 0
+        let renderer = MarkdownRenderer(size: store.fontSize, accent: store.accentNSColor, language: store.resolvedLanguage)
+        renderer.dark = store.isDark
+        return renderer.render(lines.map { String($0.dropFirst(indent)) }.joined(separator: "\n")).text
+    }
+
+    /// Goes to the change that was asked for, once its marks are on the page and the page has its size.
+    private func goToRequestedChange() {
+        let (id, place) = store.changeRequest
+        guard changeRequest != id, store.mode == .read, mode == .read, readerMarked?.result == store.lineChanges,
+              reader.pageChanges.group(of: place) != nil || !reader.lineChanges.isEmpty, reader.visibleRect.height > 0 else { return }
+        changeRequest = id
+        // After what the mode and the document just opened still have to scroll.
+        DispatchQueue.main.async { [weak self] in DispatchQueue.main.async { self?.goTo(place) } }
+    }
+
+    private func goTo(_ place: Int) {
+        guard let target = reader.pageChanges.targets[place] else {
+            store.workbench?.notify(store.t("Este cambio no está en la vista de lectura. Míralo en el código fuente."))
+            return
+        }
+        container.window?.makeFirstResponder(reader)
+        let view = reader.visibleRect
+        let top = view.minY + store.topInset
+        let room = view.maxY - top
+        let shown = reader.characters(in: view)
+        var fits = target.location >= shown.location && NSMaxRange(target) <= NSMaxRange(shown)
+        if fits {
+            let area = reader.area(of: target)
+            fits = area.minY >= top + 40 && area.maxY <= view.maxY - 40
+        }
+        if !fits {
+            reader.scrollCharacterToTop(target.location, offset: 0)
+            let height = target.length > 20_000 ? room : reader.area(of: target).height
+            reader.scrollCharacterToTop(target.location, offset: max(40, (room - height) / 3))
+        }
+        if let cell = reader.pageChanges.cells.first(where: { $0.place == place }) { reader.show(cell) }
+    }
+
+    private func show(_ cell: PageChanges.Cell, at rect: NSRect) {
+        cellPopover?.close()
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = NSHostingController(rootView: CellWas(cell: cell, prefs: store.prefs))
+        popover.show(relativeTo: rect, of: reader, preferredEdge: .maxY)
+        cellPopover = popover
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
@@ -510,6 +600,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
     }
 
     private func updateSpy() {
+        paintWords()
         if let file = store.fileURL, store.kind != .log {
             // Markdown maps the rendered text back to its source; other files read as they are.
             let offset = store.mode == .read ? (store.kind.isMarkdown ? sourceOffsetAtReaderTop() : reader.topVisibleCharacter())

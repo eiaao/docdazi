@@ -125,18 +125,22 @@ final class FolderWatchTests: XCTestCase {
         }
     }
 
-    func testMarksBesideTheTextFollowStaging() async throws {
+    /// The marks beside the text are about what was seen, the letters about Git: staging changes only those.
+    func testMarksBesideTheTextFollowTheFileAndNotStaging() async throws {
         try write("one\n", to: "note.md")
         try git("init", "-q")
-        try git("add", ".")
+        try git("add", "."); try git("commit", "-qm", "init")
         let bench = try await bench()
+        await bench.changes.refresh()
         bench.open(root.appendingPathComponent("note.md"))
         let store = bench.focusedStore
-        try await until("compared") { store.lineChanges?.changes == [] }
+        await store.refreshLineChanges()
+        XCTAssertNil(store.lineChanges)
         try write("two\n", to: "note.md")
-        try await until("edited") { store.lineChanges?.changes.count == 1 }
-        try git("add", ".")
-        try await until("staged") { store.lineChanges?.changes == [] }
+        try await until("edited") { store.lineChanges?.changes.count == 1 && letter(bench, "note.md") == "M" }
+        try git("commit", "-qam", "changed")
+        try await until("committed") { letter(bench, "note.md") == nil }
+        XCTAssertEqual(store.lineChanges?.changes.count, 1)
     }
 
     func testReadingTheStateIsNoChange() async throws {

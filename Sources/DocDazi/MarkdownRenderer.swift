@@ -15,7 +15,7 @@ struct OutlineItem: Identifiable, Equatable {
 struct RenderedDocument {
     let text: NSAttributedString
     let outline: [OutlineItem]
-    /// The text it was rendered from. The source moves on while you type; the render catches up later.
+    /// The text it was rendered from, as the file has it. The source moves on while you type; the render catches up later.
     var source = ""
     /// One entry per rendered block, in source order: where it is in the Markdown source and in the rendered text.
     var blocks: [RenderedBlock] = []
@@ -202,7 +202,9 @@ final class MarkdownRenderer {
         }
         switch kind {
         case .table(let separator):
-            return render(FileTypes.markdownTable(from: text, separator: separator))
+            var page = render(FileTypes.markdownTable(from: text, separator: separator))
+            page.source = text
+            return page
         case .code, .svg, .notebook:
             let language = kind.language
             var body = language == "json" ? FileTypes.prettyJSON(text) : text
@@ -446,7 +448,9 @@ final class MarkdownRenderer {
 
     private func appendInlineMath(_ tex: String, _ attributes: Attributes) {
         if case .some(.some(let typeset)) = math?(tex, false) {
-            appendAttachment(MDImageCell(image: typeset.image, size: typeset.image.size, baseline: typeset.descent), attributes)
+            var formula = attributes
+            formula[.mdFormula] = tex
+            appendAttachment(MDImageCell(image: typeset.image, size: typeset.image.size, baseline: typeset.descent), formula)
         } else {
             // While it is typeset (or when TeX cannot be read) the formula shows as written.
             var plain = attributes

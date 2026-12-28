@@ -215,6 +215,9 @@ final class Workbench: ObservableObject {
     /// One git run at a time per window; requests made meanwhile are merged into one more run.
     private var gitTask: Task<Void, Never>?
     private var gitPending = false
+    /// What other programs changed in the folder since it was looked at.
+    private(set) lazy var changes = Changes(self)
+    @Published private(set) var notice: Notice?
     /// Focus mode belongs to the window: it hides the sidebar, the other pane and every bar.
     @Published var focusMode = false
     /// A window kept above other apps, for reading while you work somewhere else.
@@ -277,6 +280,15 @@ final class Workbench: ObservableObject {
         })
         DocumentRouter.shared.register(self)
     }
+
+    /// Says something at the lower edge of the window for a moment.
+    func notify(_ text: String, action: (label: String, run: () -> Void)? = nil) {
+        let notice = Notice(text: text, action: action)
+        self.notice = notice
+        DispatchQueue.main.asyncAfter(deadline: .now() + (action == nil ? 4.5 : 8)) { [weak self] in self?.dismiss(notice) }
+    }
+
+    func dismiss(_ notice: Notice) { if self.notice?.id == notice.id { self.notice = nil } }
 
     // MARK: Focus and selection
 
@@ -470,6 +482,7 @@ final class Workbench: ObservableObject {
         scannedTree = []
         treeAwaitsGit = false
         gitStatus = nil
+        changes.reset()
         watch?.stop()
         unread = nil
         // Before the scan, so that nothing is missed in between.
@@ -492,12 +505,7 @@ final class Workbench: ObservableObject {
             while let change = unread {
                 unread = nil
                 let start = ContinuousClock.now
-                if change.git {
-                    // What is staged is what the line marks compare with. Hidden tabs reread it when they are shown.
-                    allStores.forEach { $0.gitStale = true }
-                    panes.forEach { $0.selected.refreshGitLines(base: true) }
-                }
-                if change.files { refreshWorkspace(); await scanTask?.value } else { refreshGitStatus() }
+                if change.files { refreshWorkspace(); await scanTask?.value; await changes.refresh() } else { refreshGitStatus() }
                 while let gitTask { await gitTask.value }
                 try? await Task.sleep(for: ContinuousClock.now - start)
             }
@@ -507,6 +515,7 @@ final class Workbench: ObservableObject {
 
     func refreshWorkspace() {
         scanTask?.cancel()
+        Task { await changes.refresh() }
         guard let root = workspace else { isScanningWorkspace = false; return }
         let filter = AppPreferences.shared.workspaceFilter
         isScanningWorkspace = true
@@ -626,6 +635,11 @@ final class DocumentRouter {
         hadWindow = true
         sessionWatchers.append(bench.objectWillChange.sink { _ in Task { @MainActor in Session.scheduleSave() } })
         flush()
+    }
+
+    /// What the helper that follows changes says by itself is shown in every window. Called on the main thread.
+    nonisolated static func heard(_ news: SeenHelper.News) {
+        MainActor.assumeIsolated { shared.workbenches.forEach { $0.changes.heard(news) } }
     }
 
     private var sessionWatchers: [AnyCancellable] = []

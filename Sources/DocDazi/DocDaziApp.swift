@@ -46,6 +46,7 @@ struct WorkbenchView: View {
                 }
             }
         }
+        .overlay(alignment: .bottom) { NoticeView(bench: bench).animation(.easeOut(duration: 0.15), value: bench.notice?.id) }
         .animation(.snappy(duration: 0.24), value: showSidebar)
         .animation(.snappy(duration: 0.22), value: bench.panes.count)
         .animation(.snappy(duration: 0.28), value: bench.focusMode)
@@ -63,9 +64,6 @@ struct WorkbenchView: View {
             prefs.refreshDefaultApp()
             prefs.forgetCachedTags()
             bench.refreshWorkspace()
-            // Staging and committing happen in other apps. Hidden tabs reread the index when they are shown.
-            bench.allStores.forEach { $0.gitStale = true }
-            bench.panes.forEach { $0.selected.refreshGitLines(base: true) }
         }
     }
 
@@ -267,6 +265,9 @@ struct DocumentColumn: View {
                 }
                 if store.mode == .read, store.blockedRemoteImages > 0 {
                     remoteBanner.chromeGlass(cornerRadius: 12).padding(.horizontal, 12)
+                }
+                if store.mode == .read, store.lineChanges != nil, store.prefs.showsLineChanges {
+                    ChangeBar(store: store, changes: bench.changes).chromeGlass(cornerRadius: 12).padding(.horizontal, 12)
                 }
             }
             .padding(.bottom, 8)
@@ -526,7 +527,10 @@ struct DocumentColumn: View {
             Text("·")
             ProgressLabel(tracker: store.progressTracker)
             Spacer()
-            if store.isGitTracked { lineChangesToggle }
+            if let earlier = store.earlier {
+                Text("\(store.t("Versión anterior")) · \(store.t("Solo lectura"))").help(earlier.url.path)
+            }
+            if store.lineChanges != nil { lineChangesToggle }
             saveStatus
             Circle().fill(store.accentColor.opacity(0.65)).frame(width: 4, height: 4)
             Text(modeLabel).tracking(1.1)
@@ -537,16 +541,16 @@ struct DocumentColumn: View {
             .overlay(alignment: .top) { Rectangle().fill(.primary.opacity(0.05)).frame(height: 1) }
     }
 
-    /// Turns the Git change marks beside the editor on or off for every window.
+    /// Turns the change marks and the bar above the text on or off for every window.
     private var lineChangesToggle: some View {
         let on = store.prefs.showsLineChanges
         return Button { store.prefs.showsLineChanges.toggle() } label: {
-            Label(store.t("Cambios de Git"), systemImage: "plusminus").labelStyle(.titleAndIcon)
+            Label(store.t("Marcas de cambios"), systemImage: "plusminus").labelStyle(.titleAndIcon)
                 .foregroundStyle(on ? AnyShapeStyle(store.accentColor) : AnyShapeStyle(.tertiary))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(store.t("Marca las líneas añadidas, modificadas o eliminadas respecto a la versión preparada en Git"))
+        .help(store.t("Marca en el texto lo que cambiaron otros programas desde la última vez que lo viste. No es lo mismo que el estado de Git."))
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
@@ -706,6 +710,7 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.link).font(.system(size: 11.5))
             } header: { Text(t("General")) }
+            ChangesSettings(prefs: prefs)
             FileAssociationsSection(prefs: prefs)
         }
         .formStyle(.grouped)
