@@ -149,6 +149,20 @@ struct GitStatus: Equatable {
         }
     }
 
+    /// The folders Git keeps the records of this one in: index and branches. For a linked work tree there
+    /// are two, the second inside the repository it belongs to. Empty outside a repository.
+    static func records(of folder: URL) -> [String] {
+        guard gitAvailable else { return [] }
+        do {
+            let output = try run("/usr/bin/git", ["-c", "core.fsmonitor=false", "-C", folder.path, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])
+            let paths = (output ?? "").split(separator: "\n").map(String.init)
+            return paths.last.map { common in paths.allSatisfy { $0 == common || $0.hasPrefix(common + "/") } ? [common] : paths } ?? []
+        } catch {
+            NSLog("DocDazi: %@", error.localizedDescription)
+            return []
+        }
+    }
+
     /// Standard output, or nil when the command exits with an error.
     static func run(_ tool: String, _ arguments: [String]) throws -> String? {
         let task = Process()

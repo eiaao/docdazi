@@ -207,8 +207,13 @@ final class Workbench: ObservableObject {
     /// With ignored files hidden, a new scan is shown once Git has answered, so they do not flash by.
     private var treeAwaitsGit = false
     private var scanTask: Task<Void, Never>?
+    /// Tells what other programs change in the folder.
+    private var watch: FolderWatch?
+    /// Changes other programs made while the last ones are still being read.
+    private var unread: FolderWatch.Change?
+    private var reading = false
     /// One git run at a time per window; requests made meanwhile are merged into one more run.
-    private var gitRunning = false
+    private var gitTask: Task<Void, Never>?
     private var gitPending = false
     /// Focus mode belongs to the window: it hides the sidebar, the other pane and every bar.
     @Published var focusMode = false
@@ -262,6 +267,8 @@ final class Workbench: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.allStores.forEach { $0.preserveUnsavedWork() }
+                self.watch?.stop()
+                self.watch = nil
                 Session.rememberFolders(of: [self])
                 // A closed window no longer shows its folder, even while something still holds it.
                 DocumentRouter.shared.unregister(self)
@@ -463,11 +470,39 @@ final class Workbench: ObservableObject {
         scannedTree = []
         treeAwaitsGit = false
         gitStatus = nil
+        watch?.stop()
+        unread = nil
+        // Before the scan, so that nothing is missed in between.
+        watch = url.map { folder in FolderWatch(folder) { [weak self] change in MainActor.assumeIsolated { self?.folderChanged(change) } } }
         if let url {
             UserDefaults.standard.set(url.path, forKey: "lastWorkspace")
             AppPreferences.shared.addRecentFolder(url)
         }
         refreshWorkspace()
+    }
+
+    /// Another program changed something here. Reading a large folder and asking Git can take seconds:
+    /// changes meanwhile share one more look, and as long as a look took nothing is looked at again,
+    /// so a program that keeps writing never keeps the disk busy.
+    private func folderChanged(_ change: FolderWatch.Change) {
+        unread = FolderWatch.Change(files: change.files || unread?.files == true, git: change.git || unread?.git == true)
+        guard !reading else { return }
+        reading = true
+        Task {
+            while let change = unread {
+                unread = nil
+                let start = ContinuousClock.now
+                if change.git {
+                    // What is staged is what the line marks compare with. Hidden tabs reread it when they are shown.
+                    allStores.forEach { $0.gitStale = true }
+                    panes.forEach { $0.selected.refreshGitLines(base: true) }
+                }
+                if change.files { refreshWorkspace(); await scanTask?.value } else { refreshGitStatus() }
+                while let gitTask { await gitTask.value }
+                try? await Task.sleep(for: ContinuousClock.now - start)
+            }
+            reading = false
+        }
     }
 
     func refreshWorkspace() {
@@ -505,13 +540,12 @@ final class Workbench: ObservableObject {
     /// so the state shown is never older than the last request.
     func refreshGitStatus() {
         guard let root = workspace else { return }
-        guard !gitRunning else { gitPending = true; return }
-        gitRunning = true
-        Task.detached(priority: .utility) { [weak self] in
+        guard gitTask == nil else { gitPending = true; return }
+        gitTask = Task.detached(priority: .utility) { [weak self] in
             let git = GitStatus.load(at: root)
             await MainActor.run { [weak self] in
                 guard let self else { return }
-                self.gitRunning = false
+                self.gitTask = nil
                 // Shown even when a request is waiting: dropping it would leave the tree unmarked
                 // for as long as saves keep arriving faster than git answers.
                 if self.workspace == root {
