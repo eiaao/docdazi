@@ -322,3 +322,121 @@ test('how to connect is one text to copy', async ({ app, page, context }) => {
   await expect(page.locator('#connect')).toHaveCount(0);
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('--yes');
 });
+
+/** The next look at the remarks finds what there is now, and is told only at `arrive()`. */
+const lateLook = (page) => page.evaluate(() => {
+  const { platform } = window.docdazi;
+  const { invoke } = platform;
+  platform.invoke = async (cmd, args) => {
+    const found = await invoke(cmd, args);
+    if (cmd !== 'notes_overview') return found;
+    platform.invoke = invoke;
+    await new Promise((resolve) => { window.arrive = resolve; });
+    return found;
+  };
+  platform.ai.joins('a', 'Claude Code · w', '/w');
+});
+/** It arrives, and the page has shown what came of it. */
+const arrive = async (page) => {
+  await page.waitForFunction(() => window.arrive);
+  await page.evaluate(async () => { window.arrive(); await window.docdazi.workbench.notes.refresh(); });
+};
+const start = async (app, page, words) => {
+  await open(app, page);
+  await select(page, 'costs 331 in ');
+  await page.keyboard.press(`${mod}+Alt+m`);
+  await expect(page.locator('.compose textarea')).toBeFocused();
+  await page.keyboard.type(words);
+};
+const field = (page) => page.locator('.compose textarea');
+const kept = (page, words) => expect.poll(async () => (await book(page)).draft?.words).toBe(words);
+
+test('what is typed is not put back by a look at the remarks that found older words', async ({ app, page }) => {
+  await start(app, page, 'half');
+  await kept(page, 'half');
+  await lateLook(page);
+  await page.waitForFunction(() => window.arrive);
+  // Not kept yet when it arrives.
+  await page.evaluate(() => window.docdazi.platform.hold('keep_note_draft'));
+  await page.keyboard.type(' a thought');
+  await arrive(page);
+  await expect(field(page)).toHaveValue('half a thought');
+  await page.evaluate(() => window.docdazi.platform.resume('keep_note_draft'));
+  await kept(page, 'half a thought');
+  await page.keyboard.press(`${mod}+Enter`);
+  await expect(cards(page).locator('.note-message')).toContainText('half a thought');
+});
+
+test('nor when the words were kept before that look arrived', async ({ app, page }) => {
+  await start(app, page, 'half');
+  await kept(page, 'half');
+  await lateLook(page);
+  await page.waitForFunction(() => window.arrive);
+  await page.keyboard.type(' a thought');
+  await kept(page, 'half a thought');
+  // Only the late one: another look after it would hide what it did.
+  await page.evaluate(async () => { window.arrive(); await new Promise((resolve) => setTimeout(resolve, 50)); });
+  await expect(field(page)).toHaveValue('half a thought');
+  await page.keyboard.type('!');
+  await kept(page, 'half a thought!');
+});
+
+test('words that could not be kept stay, are kept at the next chance, and do not get into another remark', async ({ app, page }) => {
+  await start(app, page, 'half');
+  await kept(page, 'half');
+  const fail = (cmd) => page.evaluate((name) => window.docdazi.platform.failNext(name, 'io'), cmd);
+  const look = () => page.evaluate(() => window.docdazi.workbench.notes.refresh());
+  const calls = () => page.evaluate(() => window.docdazi.platform.state.calls.filter(({ cmd }) => cmd === 'keep_note_draft').length);
+  const before = await calls();
+  await fail('keep_note_draft');
+  await page.keyboard.type(' a thought');
+  await expect.poll(calls).toBe(before + 1);
+  await look();
+  await expect(field(page)).toHaveValue('half a thought');
+  expect((await book(page)).draft.words).toBe('half');
+  await page.keyboard.press('Escape');
+  await kept(page, 'half a thought');
+
+  // Dropped with words that were not kept.
+  await page.evaluate(() => { window.docdazi.workbench.notes.open = true; });
+  await page.locator('.note.unfinished button').first().click();
+  await fail('keep_note_draft');
+  await page.keyboard.type(' more');
+  await expect.poll(calls).toBe(before + 3);
+  await page.evaluate(() => window.docdazi.workbench.notes.drop());
+  await select(page, 'The end');
+  await page.keyboard.press(`${mod}+Alt+m`);
+  await expect(field(page)).toHaveValue('');
+  await look();
+  await expect(field(page)).toHaveValue('');
+
+  // Added with words that were not kept, the first time in vain.
+  await fail('keep_note_draft');
+  await page.keyboard.type('near');
+  await expect.poll(calls).toBe(before + 4);
+  await fail('add_note');
+  await page.keyboard.press(`${mod}+Enter`);
+  await look();
+  await expect(field(page)).toHaveValue('near');
+  await page.keyboard.press(`${mod}+Enter`);
+  await expect(cards(page).locator('.note-message')).toContainText('near');
+  await select(page, 'The first');
+  await page.keyboard.press(`${mod}+Alt+m`);
+  await expect(field(page)).toHaveValue('');
+  await look();
+  await expect(field(page)).toHaveValue('');
+  expect((await book(page)).draft.words).toBe('');
+
+  // Dropped in another window.
+  await fail('keep_note_draft');
+  await page.keyboard.type('gone');
+  await expect.poll(calls).toBe(before + 5);
+  await page.evaluate(() => window.docdazi.platform.invoke('drop_note_draft'));
+  await expect(page.locator('.compose')).toHaveCount(0);
+  await page.evaluate(() => { window.docdazi.workbench.notes.writing = null; });
+  await select(page, 'The end');
+  await page.keyboard.press(`${mod}+Alt+m`);
+  await expect(field(page)).toHaveValue('');
+  await look();
+  await expect(field(page)).toHaveValue('');
+});

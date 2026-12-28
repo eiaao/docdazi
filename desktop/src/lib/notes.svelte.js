@@ -79,6 +79,8 @@ export class Notes {
   /** How to connect an AI is shown. */
   connecting = $state(false);
   #saving = null;
+  /** What was typed last, `{ words, kept }`: a look at the book that began before it was kept does not put older words back. */
+  #typed = null;
   #wb;
 
   constructor(workbench) { this.#wb = workbench; }
@@ -113,7 +115,11 @@ export class Notes {
   any = $derived(this.mine.length > 0 || !!this.book.draft?.words.trim());
 
   refresh = merged(async () => {
+    // What is found from here on has the words that were kept.
+    if (this.#typed?.kept) this.#typed = null;
     const book = await this.#wb.invoke('notes_overview', { lang: this.lang });
+    if (!book.draft) this.#typed = null;
+    if (this.#typed) book.draft.words = this.#typed.words;
     if (JSON.stringify(book) !== JSON.stringify(this.book)) this.book = book;
     this.now = Date.now();
     await this.locate();
@@ -170,15 +176,23 @@ export class Notes {
   /** What is typed is kept while it is typed. */
   type(words) {
     this.book = { ...this.book, draft: { ...this.book.draft, words } };
+    this.#typed = { words, kept: false };
     clearTimeout(this.#saving);
     this.#saving = setTimeout(() => this.#wb.act(this.keep()), 300);
   }
 
+  /** Words that could not be kept are kept the next time. */
   async keep() {
-    if (this.#saving === null) return;
     clearTimeout(this.#saving);
-    this.#saving = null;
-    if (this.book.draft) await this.#wb.invoke('keep_note_draft', { words: this.book.draft.words });
+    const typed = this.#typed;
+    if (!typed || typed.kept) return;
+    await this.#wb.invoke('keep_note_draft', { words: typed.words });
+    typed.kept = true;
+  }
+
+  #forgetTyped() {
+    clearTimeout(this.#saving);
+    this.#typed = null;
   }
 
   /** Closes the window; words stay as a draft. */
@@ -189,8 +203,7 @@ export class Notes {
   }
 
   async drop() {
-    clearTimeout(this.#saving);
-    this.#saving = null;
+    this.#forgetTyped();
     this.writing = null;
     await this.#wb.invoke('drop_note_draft');
     await this.refresh();
@@ -200,8 +213,8 @@ export class Notes {
     const words = this.book.draft?.words.trim();
     if (!words) return false;
     clearTimeout(this.#saving);
-    this.#saving = null;
     const { id } = await this.#wb.invoke('add_note', { words });
+    this.#forgetTyped();
     this.writing = null;
     this.current = id;
     await this.refresh();
