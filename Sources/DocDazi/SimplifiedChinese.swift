@@ -394,7 +394,7 @@ extension ReaderLanguage {
         "Nueva etiqueta…": "新建标签…",
         "Nueva etiqueta": "新建标签",
         "Nombre de la etiqueta": "标签名称",
-        "Añadir": "添加",
+        "Añadir": "加上",
         "Quitar todas las etiquetas": "移除所有标签",
         "Usar como carpeta de trabajo": "设为工作文件夹",
         "Guardar una copia como…": "将副本另存为…",

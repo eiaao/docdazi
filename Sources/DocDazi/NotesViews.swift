@@ -31,11 +31,11 @@ struct NotesColumn: View {
             .padding(.leading, 16).padding(.trailing, 10).padding(.top, 6)
             ScrollViewReader { scroll in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 8) {
                         if let unfinished { UnfinishedCard(draft: unfinished, notes: notes, prefs: prefs) }
                         ForEach(groups, id: \.0) { title, own in
                             heading(t(title), own.count)
-                            ForEach(own) { NoteCard(note: $0, notes: notes, prefs: prefs).id($0.id) }
+                            ForEach(own) { NoteCard(note: $0, notes: notes, prefs: prefs) }
                         }
                         if groups.isEmpty, unfinished == nil, solved.isEmpty { hint(t("Selecciona un texto o haz clic en una celda para escribir una nota.")) }
                         if !solved.isEmpty {
@@ -45,7 +45,7 @@ struct NotesColumn: View {
                                     heading(t("Resueltas"), solved.count)
                                 }.contentShape(Rectangle())
                             }.buttonStyle(.plain).foregroundStyle(.secondary)
-                            if solvedOpen { ForEach(solved) { NoteCard(note: $0, notes: notes, prefs: prefs).id($0.id) } }
+                            if solvedOpen { ForEach(solved) { NoteCard(note: $0, notes: notes, prefs: prefs) } }
                         }
                         if notes.elsewhere > 0 { hint(t("En otras carpetas hay más notas: %d", notes.elsewhere)) }
                     }

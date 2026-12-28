@@ -292,7 +292,7 @@ struct DocumentColumn: View {
             HStack(spacing: 5) {
                 Image(systemName: "text.bubble").font(.system(size: 13))
                 if notes.count > 0 {
-                    Text("\(notes.count)").font(.system(size: 11, weight: .medium)).monospacedDigit()
+                    Text("\(notes.count)").font(.system(size: 11, weight: .medium)).monospacedDigit().fixedSize()
                         .padding(.horizontal, fresh > 0 ? 5 : 0).frame(minWidth: fresh > 0 ? 17 : 0, minHeight: 17)
                         .foregroundStyle(fresh > 0 ? Color.white : notes.isOpen ? store.accentColor : Color.primary.opacity(0.72))
                         .background(fresh > 0 ? store.accentColor : .clear, in: Capsule())
