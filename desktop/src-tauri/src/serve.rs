@@ -42,11 +42,13 @@ enum Command {
     Hash { bytes: String },
     /// The app has written a file. `based`: the hash its document was read or saved with last; none when all of it was made in the app.
     Saved { path: String, based: Option<String>, bytes: String },
+    /// The app has put a file there that no document holds: a picture, a copy, a page that was exported.
+    Made { path: String },
 }
 
 impl Command {
     fn notes(&self) -> bool {
-        matches!(self, Command::MarkSeen { .. } | Command::UndoSeen { .. } | Command::ClearSeen | Command::TrackChanges { .. } | Command::Saved { .. })
+        matches!(self, Command::MarkSeen { .. } | Command::UndoSeen { .. } | Command::ClearSeen | Command::TrackChanges { .. } | Command::Saved { .. } | Command::Made { .. })
     }
 
     fn run(self, seen: &Seen) -> AppResult<Value> {
@@ -63,6 +65,7 @@ impl Command {
             Command::ClearSeen => of(seen.clear()?),
             Command::TrackChanges { on } => of(seen.switch(on)?),
             Command::Hash { bytes } => of(crate::disk::hash(&read(bytes)?)),
+            Command::Made { path } => of(seen.saving(&pathkey::normalize(&path)?, Based::Own, || Ok(()))?),
             Command::Saved { path, based, bytes } => of(seen.saved(&pathkey::normalize(&path)?, based.as_deref().map_or(Based::Own, Based::On), &read(bytes)?)),
         }
     }

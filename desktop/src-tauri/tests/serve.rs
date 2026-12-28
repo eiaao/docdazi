@@ -96,6 +96,11 @@ fn answers_and_ends_with_the_app() {
     again.read();
     assert_eq!(again.ask(list.clone())["result"]["files"], json!([]));
 
+    // A copy the app made is its own as well.
+    fs::write(work.join("copy.md"), "mine\n").unwrap();
+    assert_eq!(again.ask(json!({ "id": 7, "command": "made", "path": work.join("copy.md") })), json!({ "id": 7, "result": null }));
+    assert_eq!(again.ask(list.clone())["result"]["files"], json!([]));
+
     // Killed in the middle: the next one has the data and all that was noted.
     fs::write(&file, "theirs\n").unwrap();
     again.child.kill().unwrap();
