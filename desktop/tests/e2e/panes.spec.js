@@ -127,12 +127,16 @@ test.describe('1.2 two panes', () => {
     expect(await width(0)).toBeGreaterThan(start + 100);
     await expect.poll(() => page.evaluate(async () => (await window.docdazi.platform.invoke('get_prefs')).values.paneRatio)).toBeGreaterThan(0.55);
 
+    const column = () => pane(page, 0).locator('.p-reader').evaluate((node) => node.clientWidth);
+    const settled = await column();
     await pane(page, 0).locator('.p-reader').evaluate((node) => { node.scrollTop = 900; });
     await page.keyboard.press(`${mod}+Shift+f`);
     await expect(pane(page, 0)).toBeHidden();
     await expect(pane(page, 1)).toBeVisible();
     await page.keyboard.press(`${mod}+Shift+f`);
     await expect(pane(page, 0)).toBeVisible();
+    // The sidebar slides back in and the outline follows a frame late. Until then the text is wider and shorter, and the same place fewer pixels down.
+    await expect.poll(column).toBe(settled);
     expect(await pane(page, 0).locator('.p-reader').evaluate((node) => node.scrollTop)).toBeGreaterThan(600);
   });
 
@@ -225,6 +229,8 @@ test.describe('1.1 1.4 windows', () => {
     await page.keyboard.press(`${mod}+Home`);
     await page.keyboard.type('typed ');
     await page.keyboard.press(`${mod}+1`);
+    // In the frame after the key the page goes to where the editor was, then takes the keyboard. A scroll before that is undone.
+    await expect(page.locator('.p-reader')).toBeFocused();
     await page.locator('.p-reader').evaluate((node) => { node.scrollTop = 3000; });
     await page.waitForTimeout(100);
     await page.evaluate(async () => {

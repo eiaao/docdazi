@@ -207,6 +207,8 @@ test.describe('a long page', () => {
   test('follows the editor beside it, and shows what is typed', async ({ app, page }) => {
     await app.open('/docs/long.md', long());
     await page.keyboard.press(`${mod}+4`);
+    // In the frame after the key the view goes to where reading was, then the editor takes the keyboard. A scroll before that is undone.
+    await expect(page.locator('.cm-content')).toBeFocused();
     await page.evaluate((line) => window.docdazi.view.editor.scrollToLine(line, true), 100 * LINES);
     await expect.poll(async () => Math.abs((await headingAt(page, 'Part 100')) ?? 999)).toBeLessThan(120);
     await page.evaluate((line) => {
