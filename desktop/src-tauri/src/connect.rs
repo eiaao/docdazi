@@ -305,9 +305,12 @@ pub fn run(caller: &Caller, lang: Lang, connect: bool, write: bool) -> AppResult
                 if step.path.ends_with("docdazi/SKILL.md") {
                     let own = step.path.parent().expect("in a folder");
                     fs::remove_dir(own).map_err(|e| AppError::io_at(e, &path))?;
-                    let skills = own.parent().expect("in a folder");
-                    if LEAVES_NOTHING && fs::read_dir(skills).is_ok_and(|mut others| others.next().is_none()) {
-                        fs::remove_dir(skills).map_err(|e| AppError::io_at(e, skills.display()))?;
+                    // `skills` and `.claude`, when nothing else is in them. This step is the last one.
+                    for folder in own.ancestors().skip(1).take(if LEAVES_NOTHING { 2 } else { 0 }) {
+                        if fs::read_dir(folder).map_err(|e| AppError::io_at(e, folder.display()))?.next().is_some() {
+                            break;
+                        }
+                        fs::remove_dir(folder).map_err(|e| AppError::io_at(e, folder.display()))?;
                     }
                 }
             }
@@ -431,12 +434,12 @@ mod tests {
     fn nothing_stays_behind_on_macos() {
         // Written by hand, with spaces of its own.
         let own = "{ \"model\":\"opus\",\n\n  \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]}]} }";
-        for settings in [None, Some("{}"), Some(own)] {
+        for there in [None, Some(("history.jsonl", "{}")), Some(("settings.json", "{}")), Some(("settings.json", own))] {
             let home = tempfile::tempdir().unwrap();
             let caller = Caller { home: home.path().to_string_lossy().into_owned(), ..Caller::default() };
-            fs::create_dir(home.path().join(".claude")).unwrap();
-            if let Some(text) = settings {
-                fs::write(home.path().join(".claude/settings.json"), text).unwrap();
+            if let Some((name, text)) = there {
+                fs::create_dir(home.path().join(".claude")).unwrap();
+                fs::write(home.path().join(".claude").join(name), text).unwrap();
             }
             let before = all_in(home.path());
             let shown = run(&caller, Lang::Zh, true, false).unwrap();
