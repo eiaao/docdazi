@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createMemoryPlatform } from '../../src/platform/memory.js';
 import { Workbench } from '../../src/lib/workbench.svelte.js';
-import { GitStatus, folderTitle, withoutIgnored } from '../../src/lib/folder.svelte.js';
+import { Folder, GitStatus, folderTitle, withoutIgnored } from '../../src/lib/folder.svelte.js';
 import { merged } from '../../src/lib/merged.js';
 import { withSaved, withoutSaved } from '../../src/lib/filters.js';
 import { normalizePrefs } from '../../src/lib/prefs.svelte.js';
@@ -551,6 +551,22 @@ describe('the filter of the tree', () => {
     await again.workbench.openFolder('/g');
     await settled(again.workbench);
     expect(again.workbench.folder.files).toEqual(['/g/other.js']);
+  });
+
+  it('is written with "/" where paths have backslashes', async () => {
+    const { platform, workbench } = await setup();
+    const file = (path) => ({ name: path.split('\\').pop(), path, open: 'reader' });
+    const scanned = [{ name: 'docs', path: 'C:\\p\\docs', children: [{ name: 'old', path: 'C:\\p\\docs\\old', children: [file('C:\\p\\docs\\old\\a.md')] }, file('C:\\p\\docs\\b.md')] }, file('C:\\p\\c.js')];
+    const folder = new Folder('C:\\p', { prefs: workbench.prefs, windowLabel: 'w', changes: { refresh: async () => {} }, act: (promise) => workbench.act(promise),
+      invoke: async (cmd, args) => (cmd === 'scan_folder' ? scanned : platform.invoke(cmd, args)) });
+    await folder.refresh();
+    await folder.change({ rule: 'docs/**' });
+    await until(() => !folder.filtering);
+    expect(folder.files).toEqual(['C:\\p\\docs\\old\\a.md', 'C:\\p\\docs\\b.md']);
+    await folder.hide('C:\\p\\docs\\old');
+    await until(() => !folder.filtering);
+    expect([folder.filter.hidden, folder.files]).toEqual([['docs/old'], ['C:\\p\\docs\\b.md']]);
+    folder.close();
   });
 
   it('one that cannot be read shows nothing and says so', async () => {

@@ -218,8 +218,15 @@ test('a very narrow sidebar holds the bar, the note and the menu', async ({ app,
     return [...side.querySelectorAll('.search-box button, #search-note, #filter-bar, #filter-end, #workspace-head button')].filter((node) => node.getBoundingClientRect().right > edge).map((node) => node.id);
   });
   expect(wide).toEqual([]);
-  await expect(page.locator('#filter-end')).toBeVisible();
+  // However long the rule, the numbers can be read.
+  const count = await page.locator('#filter-bar .count').boundingBox();
+  const around = await bar(page).boundingBox();
+  expect(count.y + count.height).toBeLessThanOrEqual(around.y + around.height);
+  await expect(bar(page)).toContainText('6 / 8');
   await funnel(page).click();
+  await menu(page).getByRole('menuitem', { name: 'New Filter…' }).click();
+  const [rule, regex] = [await page.locator('#filter-rule').boundingBox(), await page.locator('#filter-rule-regex').boundingBox()];
+  expect(Math.abs(rule.y + rule.height / 2 - regex.y - regex.height / 2)).toBeLessThan(2);
   const box = await menu(page).boundingBox();
   expect(box.x + box.width).toBeLessThanOrEqual(1280);
   expect(box.y + box.height).toBeLessThanOrEqual(800);

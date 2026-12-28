@@ -178,7 +178,7 @@
     </div>
     {#if folder.filtered}
       <div id="filter-bar">
-        <span title={chosenNow}>{t('Viendo:')} <b>{chosenNow}</b> · <span class="count">{number(folder.count)} / {number(folder.all.length)}</span></span>
+        <div><span class="what" title={chosenNow}>{t('Viendo: ')}<b>{chosenNow}</b></span> <span class="count">· {number(folder.count)} / {number(folder.all.length)}</span></div>
         <button class="icon-button tiny" id="filter-end" title="" data-tip={t('Quitar el filtro')} aria-label={t('Quitar el filtro')} onclick={() => wb.act(folder.use(null))}><Icon name="close" size={12} /></button>
       </div>
     {/if}
