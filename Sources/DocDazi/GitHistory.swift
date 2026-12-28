@@ -144,6 +144,8 @@ final class GitHistory: ObservableObject {
     private(set) var isOnScreen = false
     private var isStale = true
     private var number = 0
+    /// Counts the lines gone to.
+    private var visits = 0
     private var lanes: [String: Int] = [:]
     private(set) lazy var page = HistoryPage(self)
 
@@ -288,13 +290,15 @@ final class GitHistory: ObservableObject {
         return true
     }
 
-    /// The commits of the line, again as many as there were.
-    private func readLine(_ tip: String, keepsPlace: Bool) async throws {
+    /// The commits of the line, again as many as there were. False when another line was asked for meanwhile.
+    @discardableResult
+    private func readLine(_ tip: String, keepsPlace: Bool) async throws -> Bool {
         let count = keepsPlace ? max(Self.stretch, commits.count) : Self.stretch, path = only
-        guard let line: GitLog.Line = try await ask("line", "git_line", { $0.from = tip; $0.path = path; $0.count = count }) else { return }
+        guard let line: GitLog.Line = try await ask("line", "git_line", { $0.from = tip; $0.path = path; $0.count = count }) else { return false }
         (commits, next, isEnd) = (line.commits, line.next, line.next == nil && line.cut)
         asked = []
         countMerged(from: tip, until: line.next?.from)
+        return true
     }
 
     /// How many commits the merges of a stretch brought in, beside the rest: that may take longer.
@@ -474,10 +478,13 @@ final class GitHistory: ObservableObject {
     /// The line from its beginning.
     private func again() async {
         guard let tip else { return }
+        visits += 1
+        let own = visits
         do {
             async let work = lookAtWork()
-            try await readLine(tip, keepsPlace: false)
+            let isWanted = try await readLine(tip, keepsPlace: false)
             _ = try await work
+            guard isWanted, own == visits else { return }
             choose(commits.first.map(Chosen.commit))
         } catch { tell(error) }
     }

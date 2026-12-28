@@ -264,6 +264,27 @@ final class GitHistoryListTests: GitHistoryCase {
         XCTAssertEqual(Set(history.rows.map(\.key)).count, 901, "none twice")
     }
 
+    /// What comes in above leaves the place that is looked at; at the very top it is to be seen.
+    func testWhatComesAboveMovesNothing() async throws {
+        try git("init", "-q", "-b", "main")
+        try importLine(150, named: "commit ") { "\($0)" }
+        let history = try await open(), table = try table(), clip = try XCTUnwrap(table.enclosingScrollView?.contentView)
+        func first() -> String { let row = table.rows(in: table.visibleRect).location; return "\(history.rows[row].key) \(table.rect(ofRow: row).minY - clip.bounds.minY)" }
+        func comes(_ name: String) async throws {
+            try commit(name, at: Date())
+            await history.refresh()
+            try await waitUntil { table.numberOfRows == history.rows.count && self.list(history).contains { $0.hasPrefix(name) } }
+        }
+        clip.scroll(to: NSPoint(x: 0, y: 1234))
+        let before = first()
+        try await comes("above")
+        XCTAssertEqual(first(), before)
+        XCTAssertGreaterThan(clip.bounds.minY, 1234)
+        clip.scroll(to: .zero)
+        try await comes("at the top")
+        XCTAssertEqual(clip.bounds.minY, 0)
+    }
+
     func testKeys() async throws {
         try makeSmall()
         let history = try await open(), table = try table()
@@ -337,6 +358,23 @@ final class GitHistoryListTests: GitHistoryCase {
         XCTAssertEqual(shown, [], "something old was shown")
         try await waitUntil { self.running() == [] }
         XCTAssertEqual(running(), [])
+    }
+
+    /// Going on before a list is there: the one that is late chooses nothing in the next.
+    func testALateListChoosesNothing() async throws {
+        try makeSmall()
+        let history = try await open()
+        for wait in [0, 5, 10, 20, 30, 40, 50, 60, 80] {
+            history.showHistory(of: "a.js")
+            try await Task.sleep(for: .milliseconds(wait))
+            var chosen = 0
+            let watch = history.$chosen.dropFirst().sink { _ in chosen += 1 }
+            history.showHistory(of: nil)
+            try await Task.sleep(for: .milliseconds(250))
+            watch.cancel()
+            XCTAssertEqual(chosen, 1, "after \(wait) ms")
+            XCTAssertTrue(list(history).contains("newest *"))
+        }
     }
 
     /// Programs the helper has started and that still run.
