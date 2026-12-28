@@ -34,7 +34,7 @@ private struct SidebarCard: ViewModifier {
 }
 
 extension View {
-    fileprivate func sidebarCard(_ palette: SidebarPalette, radius: CGFloat = 10) -> some View {
+    func sidebarCard(_ palette: SidebarPalette, radius: CGFloat = 10) -> some View {
         modifier(SidebarCard(palette: palette, radius: radius))
     }
 }
@@ -82,7 +82,7 @@ struct Sidebar: View {
                 // Even with both lists open, the project tree keeps its own scroll area.
                 let listHeight = floor(region.size.height / 4)
                 VStack(alignment: .leading, spacing: 0) {
-                    SidebarFiles(store: store, bench: bench, palette: palette,
+                    SidebarFiles(store: store, bench: bench, files: bench.files, palette: palette,
                                  treeWidth: region.size.width - 24)
                         .id(bench.workspace)
                     if store.remoteURL != nil || store.isLoadingRemote { remoteSource }
@@ -444,75 +444,51 @@ struct FavoritesSection: View {
 private struct SidebarFiles: View {
     @ObservedObject var store: ReaderStore
     @ObservedObject var bench: Workbench
+    @ObservedObject var files: FilteredFiles
     let palette: SidebarPalette
     let treeWidth: CGFloat
-    @State private var query = ""
-    @State private var matches: [WorkspaceFileSearch.Match] = []
 
     var body: some View {
-        let filtering = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if let folder = bench.workspace {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(palette.label)
-                TextField(store.t("Buscar archivos o rutas…"), text: $query)
-                    .textFieldStyle(.plain)
-                    .onSubmit {
-                        if let first = matches.first { first.file.open(from: store) }
-                    }
-                    .onExitCommand { query = "" }
-                if !query.isEmpty {
-                    Button { query = "" } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(palette.label)
-                    }
-                    .buttonStyle(.plain)
-                    .help(store.t("Limpiar búsqueda"))
-                    .accessibilityLabel(store.t("Limpiar búsqueda"))
-                }
-            }
-            .font(.system(size: 12.5))
-            .padding(.horizontal, 9).frame(height: 30)
-            .sidebarCard(palette, radius: 8)
-            .padding(.horizontal, 12).padding(.top, 8)
-            .onChange(of: query) { _, value in matches = WorkspaceFileSearch.matches(value, in: bench.workspaceTree) }
-            .onChange(of: bench.workspaceTree) { _, tree in matches = WorkspaceFileSearch.matches(query, in: tree) }
-
-            WorkspaceHeader(folder: folder, store: store, bench: bench, palette: palette)
+            FileSearchBox(files: files, store: store, palette: palette)
+            WorkspaceHeader(folder: folder, store: store, bench: bench, files: files, palette: palette)
+                .padding(.horizontal, 12)
+            FilterBar(files: files, folder: folder, store: store, palette: palette)
                 .padding(.horizontal, 12)
         }
 
-        // Keep the tree mounted so clearing the filter restores expansion and scroll position.
+        // Keep the tree mounted so clearing the search restores expansion and scroll position.
         ScrollView {
             VStack(alignment: .leading, spacing: 2) {
-                WorkspaceSection(store: store, bench: bench, palette: palette, treeWidth: treeWidth)
+                WorkspaceSection(store: store, bench: bench, files: files, palette: palette, treeWidth: treeWidth)
                 FavoritesSection(store: store, bench: bench, palette: palette)
             }
             .padding(.horizontal, 12).padding(.top, bench.workspace == nil ? 10 : 0).padding(.bottom, 10)
         }
-        .opacity(filtering ? 0 : 1)
-        .allowsHitTesting(!filtering)
-        .accessibilityHidden(filtering)
-        .overlay(alignment: .top) {
-            if filtering {
-                if matches.isEmpty {
-                    if bench.isScanningWorkspace {
-                        ProgressView().controlSize(.small).padding()
-                    } else {
-                        Text(store.t("Nada coincide.")).font(.system(size: 12)).foregroundStyle(palette.label).padding()
+        .opacity(files.isSearching ? 0 : 1)
+        .allowsHitTesting(!files.isSearching)
+        .accessibilityHidden(files.isSearching)
+        .overlay(alignment: .top) { if files.isSearching { results } }
+    }
+
+    @ViewBuilder private var results: some View {
+        if let found = files.found, let hits = found.hits, !hits.isEmpty {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(hits, id: \.place) { hit in
+                        let file = found.file(hit)
+                        WorkspaceFileRow(store: store, bench: bench, node: file.node,
+                                         palette: palette, inset: 0, hit: (file.folder, hit),
+                                         git: bench.gitStatus?.fileRowState(of: file.node.url))
                     }
-                } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(matches) { hit in
-                                WorkspaceFileRow(store: store, bench: bench, node: hit.file,
-                                                 palette: palette, inset: 0, folder: hit.folder,
-                                                 git: bench.gitStatus?.fileRowState(of: hit.file.url))
-                            }
-                        }
-                        .padding(.horizontal, 12).padding(.bottom, 8)
-                    }
-                    .id(query)
                 }
+                .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 8)
             }
+            .id([found.query, String(found.regex)])
+        } else if bench.isScanningWorkspace {
+            ProgressView().controlSize(.small).padding()
+        } else if files.found?.hits != nil {
+            Text(store.t("Nada coincide.")).font(.system(size: 12)).foregroundStyle(palette.label).padding()
         }
     }
 }
@@ -522,37 +498,29 @@ private struct WorkspaceHeader: View {
     let folder: URL
     @ObservedObject var store: ReaderStore
     @ObservedObject var bench: Workbench
+    @ObservedObject var files: FilteredFiles
     let palette: SidebarPalette
     @ObservedObject private var prefs = AppPreferences.shared
+    @ObservedObject private var filters = FileFilters.shared
 
     var body: some View {
-        let canHideIgnored = bench.gitStatus?.canHideIgnored == true
-        let active = prefs.workspaceFilter.allFiles || prefs.workspaceFilter.showHidden || (prefs.hidesIgnored && canHideIgnored)
+        let active = filters.used(in: folder).filter.isOn || prefs.workspaceFilter.allFiles || prefs.workspaceFilter.showHidden
+            || (prefs.hidesIgnored && bench.gitStatus?.canHideIgnored == true)
         HStack(spacing: 6) {
             Image(systemName: "folder").font(.system(size: 10.5))
             Text(folder.lastPathComponent.uppercased()).font(.system(size: 10.5, weight: .semibold)).tracking(1.1).lineLimit(1)
                 .help(folder.path)
             Spacer(minLength: 0)
-            Menu {
-                Picker(store.t("Filtrar archivos"), selection: $prefs.workspaceFilter.allFiles) {
-                    Text(store.t("Archivos compatibles")).tag(false)
-                    Text(store.t("Todos los archivos")).tag(true)
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-                Divider()
-                Toggle(store.t("Mostrar archivos ocultos"), isOn: $prefs.workspaceFilter.showHidden)
-                Toggle(store.t("Ocultar archivos ignorados por Git"), isOn: $prefs.hidesIgnored)
-                    .disabled(!canHideIgnored)
-            } label: {
+            Button { files.isMenuOpen.toggle() } label: {
                 Image(systemName: active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                    .font(.system(size: 12))
+                    .font(.system(size: 12)).foregroundStyle(active ? store.accentColor : palette.label)
+                    .contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .tint(active ? store.accentColor : palette.label)
-            .tip(store.t("Filtrar archivos"))
+            .buttonStyle(.plain)
+            .popover(isPresented: $files.isMenuOpen, arrowEdge: .bottom) {
+                FilterMenu(files: files, bench: bench, folder: folder, store: store)
+            }
+            .tip(store.t("Filtrar archivos") + " · ⌥⌘F")
             .accessibilityLabel(store.t("Filtrar archivos"))
             Button { bench.refreshWorkspace() } label: { Image(systemName: "arrow.clockwise").font(.system(size: 10)) }
                 .buttonStyle(.plain).tip(store.t("Actualizar carpeta"))
@@ -572,6 +540,7 @@ private struct WorkspaceHeader: View {
 struct WorkspaceSection: View {
     @ObservedObject var store: ReaderStore
     @ObservedObject var bench: Workbench
+    @ObservedObject var files: FilteredFiles
     let palette: SidebarPalette
     let treeWidth: CGFloat
 
@@ -579,6 +548,8 @@ struct WorkspaceSection: View {
 
     private struct Row: Identifiable {
         let node: FileNode
+        /// Inside the working folder.
+        let path: String
         let depth: Int
         let expanded: Bool
         var id: URL { node.url }
@@ -588,16 +559,17 @@ struct WorkspaceSection: View {
     private var rows: [Row] {
         let current = store.fileURL?.standardizedFileURL.path ?? ""
         var result: [Row] = []
-        func append(_ nodes: [FileNode], depth: Int) {
+        func append(_ nodes: [FileNode], in folder: String, depth: Int) {
             for node in nodes {
+                let path = folder + node.name
                 let expanded = node.isDirectory && (expansion[node.url] ??
                     ((depth == 0 && !WorkspaceScanner.skipped.contains(node.name)) ||
                      current.hasPrefix(node.url.standardizedFileURL.path + "/")))
-                result.append(Row(node: node, depth: depth, expanded: expanded))
-                if expanded, let children = node.children { append(children, depth: depth + 1) }
+                result.append(Row(node: node, path: path, depth: depth, expanded: expanded))
+                if expanded, let children = node.children { append(children, in: path + "/", depth: depth + 1) }
             }
         }
-        append(bench.workspaceTree, depth: 0)
+        append(bench.workspaceTree, in: "", depth: 0)
         return result
     }
 
@@ -610,10 +582,10 @@ struct WorkspaceSection: View {
             let step = min(14, treeWidth / (4 * CGFloat(levels)))
             LazyVStack(alignment: .leading, spacing: 1) {
                 if bench.workspaceTree.isEmpty {
-                    if bench.isScanningWorkspace {
+                    if bench.isScanningWorkspace || files.isWaiting {
                         ProgressView().controlSize(.small).padding(8)
                     } else {
-                        Text(store.t("No hay archivos visibles.")).font(.system(size: 11.5)).foregroundStyle(palette.faint).padding(8)
+                        Text(store.t(files.shown != nil && files.total > 0 ? "Ningún archivo pasa el filtro." : "No hay archivos visibles.")).font(.system(size: 11.5)).foregroundStyle(palette.faint).padding(8)
                     }
                 }
                 ForEach(visible) { row in
@@ -623,7 +595,7 @@ struct WorkspaceSection: View {
                             folderButton(row, inset: inset)
                         } else {
                             WorkspaceFileRow(store: store, bench: bench, node: row.node, palette: palette,
-                                             inset: inset, folder: nil,
+                                             inset: inset,
                                              git: bench.gitStatus?.fileRowState(of: row.node.url))
                         }
                     }
@@ -681,6 +653,10 @@ struct WorkspaceSection: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(node.url.path, forType: .string)
             }
+            Divider()
+            Button(store.t("No mostrar esta carpeta")) {
+                if let folder = bench.workspace { FileFilters.shared.change(in: folder) { $0.hidden.append(row.path) } }
+            }
         }
     }
 }
@@ -691,7 +667,8 @@ private struct WorkspaceFileRow: View {
     let node: FileNode
     let palette: SidebarPalette
     let inset: CGFloat
-    let folder: String?
+    /// In the results of a search: the folder it is in, and what matched.
+    var hit: (folder: String, marks: FilteredFiles.Hit)?
     let git: GitFileState?
 
     var body: some View {
@@ -701,14 +678,14 @@ private struct WorkspaceFileRow: View {
             node.open(from: store, newTab: NSEvent.modifierFlags.contains(.command))
         } label: {
             HStack(spacing: 6) {
-                if folder == nil { Spacer().frame(width: 10) }
+                if hit == nil { Spacer().frame(width: 10) }
                 Image(systemName: kind?.symbol ?? (node.openAction == .reader ? "doc.plaintext" : "doc")).font(.system(size: 11)).foregroundStyle(selected ? store.accentColor : palette.label)
-                if let folder {
+                if let hit {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(node.name).lineLimit(1).truncationMode(.middle)
+                        Text(AttributedString(node.name, marking: hit.marks.name, palette.mark)).lineLimit(1).truncationMode(.middle)
                             .foregroundStyle(git?.color(palette) ?? (selected ? store.accentColor : palette.text))
-                        if !folder.isEmpty {
-                            Text(folder).font(.system(size: 11)).foregroundStyle(palette.label).lineLimit(1).truncationMode(.middle)
+                        if !hit.folder.isEmpty {
+                            Text(AttributedString(hit.folder, marking: hit.marks.folder, palette.mark)).font(.system(size: 11)).foregroundStyle(palette.label).lineLimit(1).truncationMode(.middle)
                         }
                     }
                 } else {

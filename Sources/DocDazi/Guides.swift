@@ -30,7 +30,7 @@ struct ShortcutsView: View {
             (store.t("Archivo"), [
                 (store.t("Nueva pestaña"), "⌘ T"), (store.t("Cerrar"), "⌘ W"), (store.t("Nueva nota"), "⌘ N"),
                 (store.t("Abrir"), "⌘ O"), (store.t("Abrir carpeta…"), "⇧ ⌘ O"), (store.t("Abrir enlace…"), "⌥ ⌘ O"),
-                (store.t("Abrir rápido…"), "⌥ ⌘ P"), (store.t("Buscar en la carpeta…"), "⌥ ⇧ ⌘ F"), (store.t("Guardar"), "⌘ S"), (store.t("Ajustes"), "⌘ ,"),
+                (store.t("Abrir rápido…"), "⌥ ⌘ P"), (store.t("Buscar en la carpeta…"), "⌥ ⇧ ⌘ F"), (store.t("Filtrar archivos…"), "⌥ ⌘ F"), (store.t("Guardar"), "⌘ S"), (store.t("Ajustes"), "⌘ ,"),
                 (store.t("Guardar como…"), "⇧ ⌘ S"), (store.t("Pegar y leer"), "⇧ ⌘ V"), (store.t("Volver a cargar"), "⌘ R"),
                 (store.t("Imprimir…"), "⌘ P"), (store.t("Nueva ventana"), "⇧ ⌘ N")
             ]),

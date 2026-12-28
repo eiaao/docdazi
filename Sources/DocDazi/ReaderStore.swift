@@ -1245,7 +1245,7 @@ final class ReaderStore: ObservableObject {
 
     /// Opens the document a `[[link]]` names, or offers to start it next to this one.
     func openWikiLink(_ target: String) {
-        let files = workbench.map { FolderSearch.files(in: $0.workspaceTree) } ?? []
+        let files = workbench.map { FolderSearch.files(in: $0.unfilteredTree) } ?? []
         if let found = WikiLinks.resolve(target, from: fileURL, in: files) {
             DocumentRouter.shared.open(found, from: self)
             return

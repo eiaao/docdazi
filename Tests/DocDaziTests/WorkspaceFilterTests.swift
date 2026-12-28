@@ -36,19 +36,23 @@ final class WorkspaceFilterTests: XCTestCase {
         XCTAssertEqual(names(all: true, hidden: true), normal.union(extra).union(hidden))
     }
 
-    func testFileNameSearchIncludesViewedDocumentsButTextSearchDoesNot() throws {
+    func testFileNameSearchIncludesViewedDocumentsButTextSearchDoesNot() async throws {
         let root = try makeProject()
         let tree = WorkspaceScanner.scan(root, filter: WorkspaceFilter(allFiles: true, showHidden: true))
-        let pdf = try XCTUnwrap(WorkspaceFileSearch.matches("plugin/manual", in: tree).first)
+        let manual = try await WorkspaceFileSearch.matches("plugin/manual", in: tree)
+        let pdf = try XCTUnwrap(manual.first)
         XCTAssertEqual(pdf.file.openAction, .reader)
-        XCTAssertEqual(WorkspaceFileSearch.matches("sl", in: tree).first?.file.openAction, .reader)
-        XCTAssertEqual(WorkspaceFileSearch.matches("native", in: tree).first?.file.openAction, .finder)
-        XCTAssertEqual(WorkspaceFileSearch.matches(".gitignore", in: tree).first?.file.openAction, .reader)
+        let script = try await WorkspaceFileSearch.matches("sl", in: tree)
+        XCTAssertEqual(script.first?.file.openAction, .reader)
+        let program = try await WorkspaceFileSearch.matches("native", in: tree)
+        XCTAssertEqual(program.first?.file.openAction, .finder)
+        let hidden = try await WorkspaceFileSearch.matches(".gitignore", in: tree)
+        XCTAssertEqual(hidden.first?.file.openAction, .reader)
         XCTAssertEqual(Set(FolderSearch.files(in: tree).map(\.lastPathComponent)),
                        ["readme.md", "notes.md", "plugin.json", ".gitignore", "sl", "notes"])
     }
 
-    func testDocumentPackagesOpenAsFilesAndApplicationsAreOnlyRevealed() throws {
+    func testDocumentPackagesOpenAsFilesAndApplicationsAreOnlyRevealed() async throws {
         let root = try makeProject()
         for name in ["draft.pages", "sample.app"] {
             let bundle = root.appendingPathComponent(name, isDirectory: true)
@@ -58,10 +62,11 @@ final class WorkspaceFilterTests: XCTestCase {
         let tree = WorkspaceScanner.scan(root, filter: WorkspaceFilter(allFiles: true))
         XCTAssertEqual(tree.first { $0.name == "draft.pages" }?.openAction, .reader)
         XCTAssertEqual(tree.first { $0.name == "sample.app" }?.openAction, .finder)
-        XCTAssertTrue(WorkspaceFileSearch.matches("internal.txt", in: tree).isEmpty)
+        let inside = try await WorkspaceFileSearch.matches("internal.txt", in: tree)
+        XCTAssertTrue(inside.isEmpty)
     }
 
-    func testGeneratedFoldersDoNotCrowdOutProjectFiles() throws {
+    func testGeneratedFoldersDoNotCrowdOutProjectFiles() async throws {
         let root = try makeProject()
         for index in 0..<4001 {
             try Data().write(to: root.appendingPathComponent("build/\(index).md"))
@@ -69,10 +74,11 @@ final class WorkspaceFilterTests: XCTestCase {
         let tree = WorkspaceScanner.scan(root, filter: WorkspaceFilter(allFiles: true))
         XCTAssertTrue(tree.contains { $0.name == "readme.md" })
         XCTAssertEqual(tree.first { $0.name == "build" }?.children?.count, 4002)
-        XCTAssertEqual(WorkspaceFileSearch.matches("build/4000.md", in: tree).count, 1)
+        let last = try await WorkspaceFileSearch.matches("build/4000.md", in: tree)
+        XCTAssertEqual(last.count, 1)
     }
 
-    func testDeepProjectWithDirectorySymlinkIsVisitedOnce() throws {
+    func testDeepProjectWithDirectorySymlinkIsVisitedOnce() async throws {
         let root = try makeProject()
         let nested = (1...18).reduce(root) { $0.appendingPathComponent("dir\($1)", isDirectory: true) }
         try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
@@ -80,7 +86,8 @@ final class WorkspaceFilterTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: nested.appendingPathComponent("parent"), withDestinationURL: root)
         for mode in [false, true] {
             let tree = WorkspaceScanner.scan(root, filter: WorkspaceFilter(allFiles: mode))
-            XCTAssertEqual(WorkspaceFileSearch.matches("deep.md", in: tree).count, 1)
+            let deep = try await WorkspaceFileSearch.matches("deep.md", in: tree)
+            XCTAssertEqual(deep.count, 1)
         }
     }
 }

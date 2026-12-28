@@ -66,7 +66,8 @@ final class HideIgnoredTests: XCTestCase {
         AppPreferences.shared.hidesIgnored = true
         bench.showTree()
         XCTAssertEqual(rows(bench), shown, "at once, without another scan")
-        XCTAssertTrue(WorkspaceFileSearch.matches("more", in: bench.workspaceTree).isEmpty)
+        let gone = try await WorkspaceFileSearch.matches("more", in: bench.workspaceTree)
+        XCTAssertTrue(gone.isEmpty)
         XCTAssertEqual(FolderSearch.search("needle", in: FolderSearch.files(in: bench.workspaceTree)).count, 6)
         XCTAssertTrue(UserDefaults.standard.bool(forKey: "workspaceHideIgnored"))
 

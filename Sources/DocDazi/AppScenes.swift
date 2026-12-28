@@ -200,6 +200,11 @@ struct AppCommands: Commands {
                 withAnimation(.snappy(duration: 0.24)) { prefs.sidebarVisible.toggle() }
             }
             .keyboardShortcut("s", modifiers: [.command, .control])
+            Button(t("Filtrar archivos…")) {
+                prefs.sidebarVisible = true
+                target?.files.isMenuOpen = true
+            }
+            .keyboardShortcut("f", modifiers: [.command, .option]).disabled(target?.workspace == nil)
         }
         CommandGroup(before: .windowList) {
             Button(t("Todas las pestañas…")) { document?.showAllTabs = true }

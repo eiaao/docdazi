@@ -115,7 +115,7 @@ struct BacklinksSection: View {
 
     /// The working folder, plus the notes next to this one when it lives elsewhere.
     private var files: [URL] {
-        var list = bench.workspace != nil ? FolderSearch.files(in: bench.workspaceTree) : []
+        var list = bench.workspace != nil ? FolderSearch.files(in: bench.unfilteredTree) : []
         if let folder = store.fileURL?.deletingLastPathComponent(),
            bench.workspace.map({ !folder.path.hasPrefix($0.path + "/") && folder.path != $0.path }) ?? true {
             list += ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])

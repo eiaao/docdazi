@@ -94,37 +94,6 @@ struct FileNode: Identifiable, Hashable {
     }
 }
 
-/// Search the scanned tree only. Keep file-name matches first and preserve tree order within each group.
-enum WorkspaceFileSearch {
-    struct Match: Identifiable {
-        let file: FileNode
-        let folder: String
-        var id: URL { file.url }
-    }
-
-    static func matches(_ query: String, in tree: [FileNode]) -> [Match] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return [] }
-        var names: [Match] = []
-        var paths: [Match] = []
-        func walk(_ nodes: [FileNode], folder: String) {
-            for node in nodes {
-                let name = node.name
-                let relative = folder.isEmpty ? name : folder + "/" + name
-                if node.isDirectory {
-                    walk(node.children ?? [], folder: relative)
-                } else if name.localizedStandardContains(needle) {
-                    names.append(Match(file: node, folder: folder))
-                } else if !folder.isEmpty && relative.localizedStandardContains(needle) {
-                    paths.append(Match(file: node, folder: folder))
-                }
-            }
-        }
-        walk(tree, folder: "")
-        return names + paths
-    }
-}
-
 /// Build the file tree once for both browsing and name search.
 enum WorkspaceScanner {
     static let skipped: Set<String> = ["node_modules", ".git", ".build", "build", "dist", "DerivedData", "Pods", ".next",
@@ -198,11 +167,14 @@ final class Workbench: ObservableObject {
     @Published private(set) var panes: [Pane] = []
     @Published private(set) var focusedPaneID: UUID
     @Published private(set) var workspace: URL?
+    /// What is shown of the folder.
     @Published private(set) var workspaceTree: [FileNode] = []
+    /// What would be shown without the filter.
+    @Published private(set) var unfilteredTree: [FileNode] = []
     @Published private(set) var isScanningWorkspace = false
     /// Nil outside a Git repository.
     @Published private(set) var gitStatus: GitStatus?
-    /// The folder as scanned; `workspaceTree` is the part of it that is shown.
+    /// The folder as scanned; `unfilteredTree` is it without what Git ignores.
     private var scannedTree: [FileNode] = []
     /// With ignored files hidden, a new scan is shown once Git has answered, so they do not flash by.
     private var treeAwaitsGit = false
@@ -219,6 +191,8 @@ final class Workbench: ObservableObject {
     private(set) lazy var changes = Changes(self)
     /// What was written about the documents, for an AI.
     private(set) lazy var notes = Notes(self)
+    /// The filter of the folder, and the search box above its tree.
+    private(set) lazy var files = FilteredFiles(self)
     /// The last pane is wide enough for a column of remarks beside the text.
     var columnFits = true
     @Published private(set) var notice: Notice?
@@ -276,6 +250,7 @@ final class Workbench: ObservableObject {
                 guard let self else { return }
                 self.allStores.forEach { $0.preserveUnsavedWork() }
                 self.notes.keep()
+                self.files.forget()
                 self.watch?.stop()
                 self.watch = nil
                 Session.rememberFolders(of: [self])
@@ -485,6 +460,8 @@ final class Workbench: ObservableObject {
     private func setWorkspace(_ url: URL?) {
         workspace = url
         workspaceTree = []
+        unfilteredTree = []
+        files.reset()
         scannedTree = []
         treeAwaitsGit = false
         gitStatus = nil
@@ -544,14 +521,21 @@ final class Workbench: ObservableObject {
 
     /// Shows what was scanned, without the files Git ignores when they are hidden. Outside a
     /// repository, in a folder that is itself ignored, or without Git, that is everything.
+    /// The filter then narrows it.
     func showTree() {
         let prefs = AppPreferences.shared
         var tree = scannedTree
         if prefs.hidesIgnored, let gitStatus {
             tree = gitStatus.withoutIgnored(tree, keepsEmptyFolders: prefs.workspaceFilter.allFiles)
         }
-        if tree != workspaceTree { workspaceTree = tree }
+        if tree != unfilteredTree || files.isWaiting {
+            unfilteredTree = tree
+            files.take(tree)
+        }
     }
+
+    func show(_ tree: [FileNode]) { if tree != workspaceTree { workspaceTree = tree } }
+    func showEverything() { show(unfilteredTree) }
 
     /// Runs after every scan and after saves. A run started before a save is followed by another,
     /// so the state shown is never older than the last request.
