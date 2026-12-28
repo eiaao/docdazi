@@ -3,6 +3,7 @@
   import { t, setLanguage, resolveLanguage, currentLanguage } from '../i18n.svelte.js';
   import { accents, widths, SIDEBAR_WIDTH } from '../lib/prefs.svelte.js';
   import { titleOf } from '../lib/workbench.svelte.js';
+  import { hasNoText } from '../lib/fileTypes.js';
   import { isDark } from '../lib/view.svelte.js';
   import { dropTargetAt } from '../lib/drop.js';
   import { welcome } from '../welcome.js';
@@ -174,7 +175,7 @@
     if (mod && event.key === 'PageDown') return run(() => wb.cycleTab(1));
     if (mod && event.key === 'PageUp') return run(() => wb.cycleTab(-1));
     if (event.key === 'F3') return run(() => view.findNext(event.shiftKey));
-    if (event.key === 'F8' && !mod && !event.altKey) return run(() => wb.act(wb.changes.step(event.shiftKey ? -1 : 1)));
+    if (event.key === 'F8' && !mod && !event.altKey) return run(() => { const by = event.shiftKey ? -1 : 1; if (wb.tab.history) wb.tab.history.step(by); else wb.act(wb.changes.step(by)); });
     if (!mod) return;
     if (event.altKey) {
       if (key === 'arrowup') return run(() => view.navigateRelative(-1));
@@ -214,7 +215,7 @@
       case 'o': return run(actions.openDialog);
       case 'n': return run(actions.newNote);
       case 'l': return run(openLink);
-      case 'p': return run(() => { if (wb.doc.origin !== 'blank' && !wb.doc.viewer) wb.act(wb.print({ tab: wb.tab })); });
+      case 'p': return run(() => { if (!hasNoText(wb.doc) && !wb.doc.viewer) wb.act(wb.print({ tab: wb.tab })); });
       case 's': return run(() => wb.act(wb.save()));
       case 'r': return run(() => wb.act(wb.reload()));
       case 'q': return run(() => wb.act(wb.invoke('request_quit')));

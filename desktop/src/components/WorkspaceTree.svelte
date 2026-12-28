@@ -173,6 +173,7 @@
         <button role="menuitemcheckbox" aria-checked={prefs.showHidden} onclick={() => filter({ showHidden: !prefs.showHidden })}><span>{t('Mostrar archivos ocultos')}</span></button>
         <button role="menuitemcheckbox" aria-checked={prefs.hideIgnored} disabled={!folder.git?.canHideIgnored} onclick={() => filter({ hideIgnored: !prefs.hideIgnored })}><span>{t('Ocultar archivos ignorados por Git')}</span></button>
       </PopMenu>
+      {#if folder.git}<button class="icon-button tiny" id="workspace-git" title="" data-tip={t('Historial de Git')} aria-label={t('Historial de Git')} onclick={() => wb.act(wb.showGitHistory())}><Icon name="branch" size={13} /></button>{/if}
       <button class="icon-button tiny" id="workspace-refresh" title="" data-tip={t('Actualizar carpeta')} aria-label={t('Actualizar carpeta')} onclick={() => wb.act(wb.refreshWorkspace())}><Icon name="refresh" size={13} /></button>
       <button class="icon-button tiny" id="workspace-close" title="" data-tip={t('Cerrar carpeta')} aria-label={t('Cerrar carpeta')} onclick={() => wb.act(wb.closeFolder())}><Icon name="close" size={13} /></button>
     </div>

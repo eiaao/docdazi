@@ -1,6 +1,11 @@
 // 16-point line icons drawn in the current text colour.
 
 export const icons = {
+  branch: '<circle cx="4.5" cy="3.5" r="1.7"/><circle cx="4.5" cy="12.5" r="1.7"/><circle cx="11.5" cy="5.5" r="1.7"/><path d="M4.5 5.2v5.6M11.5 7.2c0 2.3-7 1.3-7 3.6"/>',
+  compare: '<path d="M2.5 5.5h9M9 3l2.5 2.5L9 8M13.5 10.5h-9M7 8l-2.5 2.5L7 13"/>',
+  arrowUp: '<path d="M8 13V3M4 7l4-4 4 4"/>',
+  arrowDown: '<path d="M8 3v10M4 9l4 4 4-4"/>',
+  back: '<path d="M10 3 5 8l5 5"/>',
   book: '<path d="M3 3.2A1.2 1.2 0 0 1 4.2 2H12.5v10H4.5A1.5 1.5 0 0 0 3 13.5Z"/><path d="M3 13.5A1.5 1.5 0 0 1 4.5 12h8v2H4.5A1.5 1.5 0 0 1 3 13.5Z"/>',
   plus: '<path d="M8 3.5v9M3.5 8h9"/>',
   bubble: '<path d="M3.6 2.8h8.8A1.4 1.4 0 0 1 13.8 4.2v5.4a1.4 1.4 0 0 1-1.4 1.4H7.6L4.8 13.4V11H3.6a1.4 1.4 0 0 1-1.4-1.4V4.2a1.4 1.4 0 0 1 1.4-1.4Z"/>',

@@ -154,9 +154,12 @@ export function labelOf(kind) {
 /** Prose is counted in words, everything else in lines. */
 export const isProse = (kind) => kind === 'markdown' || kind === 'text';
 
+/** A tab without a text: an empty one, or the history of Git. */
+export const hasNoText = (doc) => doc.origin === 'blank' || doc.origin === 'git';
+
 export function iconOf(kind) {
   if (kind.startsWith('code:')) return 'code';
-  return { text: 'text', csv: 'table', tsv: 'table', log: 'list', svg: 'image', notebook: 'book', 'view:image': 'image', 'view:pdf': 'pdf', 'view:media': 'media' }[kind] ?? 'file';
+  return { text: 'text', csv: 'table', tsv: 'table', log: 'list', svg: 'image', notebook: 'book', 'view:image': 'image', 'view:pdf': 'pdf', 'view:media': 'media', git: 'branch' }[kind] ?? 'file';
 }
 
 /** Code, data and documents from the web have no live Markdown editor. */

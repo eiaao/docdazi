@@ -8,7 +8,8 @@
   const wb = getContext('wb');
   const pane = getContext('pane');
   const view = getContext('view');
-  const doc = $derived(pane.selected?.doc);
+  const tab = $derived(pane.selected);
+  const doc = $derived(tab?.doc);
   const words = $derived(wordCount(doc?.text ?? '', currentLanguage()));
   const lines = $derived(doc?.text ? doc.text.split('\n').length : 0);
   const saveState = $derived.by(() => {
@@ -22,6 +23,7 @@
 </script>
 
 <footer class="p-status">
+  {#if !tab?.history}
   <span class="muted"><Icon name={doc?.viewer ? iconOf(doc.kind) : 'text'} /></span>
   {#if doc?.viewer}
     <span class="p-stat-kind">{extensionOf(doc.path).toUpperCase()}</span><span>·</span><span class="p-stat-viewed">{pane.selected.viewed}</span>
@@ -31,6 +33,7 @@
     <span class="p-stat-lines">{lines} {t('líneas')}</span><span>·</span><span class="p-stat-kind">{labelOf(doc.kind)}</span><span>·</span>
   {/if}
   {#if !doc?.viewer}<span class="p-stat-progress">{Math.round(view.progress * 100)}%</span>{/if}
+  {/if}
   <span class="spacer"></span>
   {#if pane.selected?.lines.result}
     <button class="p-git-toggle" class:active={wb.prefs.values.lineChanges} aria-pressed={wb.prefs.values.lineChanges}
@@ -42,7 +45,7 @@
   {/if}
   {#if doc?.earlier}<span class="p-source" title={doc.earlier.path}>{t('Versión anterior')} · {t('Solo lectura')}</span>{/if}
   {#if doc?.link}<span class="p-source" title={doc.link}>{new URL(doc.link).host} · {t('Solo lectura')}</span>{/if}
-  {#if !doc?.viewer}
+  {#if !doc?.viewer && !tab?.history}
     <span class="p-save-state">{saveState}</span>
     <span class="accent-dot"></span>
     <span class="p-mode-label">{modeLabel}</span>

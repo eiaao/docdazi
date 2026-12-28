@@ -6,7 +6,7 @@ import { outlineOf, renderDiagrams } from '../render.js';
 import { Page } from './parts.js';
 import { drawFile, renderDocument, resolveImages } from './page.js';
 import { renderMath } from './math.js';
-import { allowedMode } from './fileTypes.js';
+import { allowedMode, hasNoText } from './fileTypes.js';
 import { ChangesOnPage } from './changesOnPage.js';
 import { canNote, NotesOnPage, targetInSource, targetOnCell, targetOnChange, targetOnPage } from './notesOnPage.js';
 import { currentLanguage, t } from '../i18n.svelte.js';
@@ -127,7 +127,7 @@ export class PaneView {
     this.editor.destroy();
   }
 
-  focus() { if (this.shown.mode === 'read') this.reader.focus({ preventScroll: true }); else this.editor.focus(); }
+  focus() { if (this.shown.history) this.shown.history.focus(); else if (this.shown.mode === 'read') this.reader.focus({ preventScroll: true }); else this.editor.focus(); }
 
   textEdited() { if (!this.#loading) this.scheduleRender(); }
 
@@ -656,7 +656,7 @@ export class PaneView {
     const tab = this.shown;
     next = allowedMode(tab.doc.kind, next, tab.doc.fixed);
     // A blank tab has nothing to show in another way.
-    if (next === tab.mode || tab.doc.origin === 'blank') return;
+    if (next === tab.mode || hasNoText(tab.doc)) return;
     const anchor = tab.mode === 'read' ? this.readerTopLine() : this.editor.topLine();
     const previous = tab.mode;
     tab.mode = next;
@@ -686,7 +686,7 @@ export class PaneView {
   }
 
   format(action) {
-    if (this.shown.doc.origin === 'blank') return;
+    if (hasNoText(this.shown.doc)) return;
     if (action === 'undo') return this.editor.undo();
     if (action === 'redo') return this.editor.redo();
     const tab = this.shown;
@@ -760,6 +760,7 @@ export class PaneView {
   // ---------------------------------------------------------------- find
 
   showFind() {
+    if (this.shown.history) { this.shown.history.find(); return; }
     if (this.shown.doc.origin === 'blank' || this.shown.doc.viewer) return;
     if (this.shown.mode !== 'read') { this.editor.find(); return; }
     this.findOpen = true;

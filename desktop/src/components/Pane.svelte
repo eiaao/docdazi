@@ -11,6 +11,7 @@
   import Editor from './Editor.svelte';
   import StatusBar from './StatusBar.svelte';
   import DropPreview from './DropPreview.svelte';
+  import GitHistory from './GitHistory.svelte';
   import EmptyTab from './EmptyTab.svelte';
   import Notes from './Notes.svelte';
   import Outline from './Outline.svelte';
@@ -132,6 +133,7 @@
     {#each pane.tabs.filter((item) => item.doc.viewer) as item (item.tabId)}
       {#key item.doc.version}<Viewer tab={item} shown={item === tab} />{/key}
     {/each}
+    {#each pane.tabs.filter((item) => item.history) as item (item.tabId)}<GitHistory tab={item} shown={item === tab} />{/each}
     {#if doc?.link && doc.page !== 'ready'}<WebPage {doc} />{/if}
     <!-- One per document: folds and the filter belong to the document they were made in. -->
     {#if outline}{#key tab}<Outline />{/key}{/if}

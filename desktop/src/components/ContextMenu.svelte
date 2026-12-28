@@ -19,7 +19,17 @@
     const { width, height } = menu.getBoundingClientRect();
     menu.style.left = `${Math.min(contextMenu.x, window.innerWidth - width - 4)}px`;
     menu.style.top = `${Math.max(4, Math.min(contextMenu.y, window.innerHeight - height - 4))}px`;
+    if (target.actions) menu.querySelector('button').focus({ focusVisible: false });
   });
+
+  function move(event) {
+    const by = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (!by) return;
+    event.preventDefault();
+    const items = [...menu.querySelectorAll('button:enabled')];
+    const at = items.indexOf(document.activeElement);
+    items[at < 0 ? (by > 0 ? 0 : items.length - 1) : (at + by + items.length) % items.length].focus();
+  }
 
   function run(action) {
     menu.hidePopover();
@@ -37,6 +47,10 @@
   {@render item(t('Copiar ruta'), () => navigator.clipboard.writeText(path))}
 {/snippet}
 
+{#snippet gitHistory(path)}
+  {#if wb.folder?.git && wb.folder.contains(path)}{@render item(t('Ver el historial de Git'), () => wb.showGitHistory(path))}{/if}
+{/snippet}
+
 {#snippet paper(source)}
   {@render item(t('Exportar como HTML…'), () => wb.export(source, 'html'))}
   {#if wb.platform.windows}{@render item(t('Exportar como PDF…'), () => wb.export(source, 'pdf'))}{/if}
@@ -51,10 +65,26 @@
   {@render item(wb.recent.favorites.includes(path) ? t('Quitar de favoritos') : t('Añadir a favoritos'), () => wb.toggleFavorite(path))}
 {/snippet}
 
-<div id="context-menu" class="menu" popover="auto" role="menu" bind:this={menu} ontoggle={(event) => { if (event.newState === 'closed') contextMenu.target = null; }}>
+{#snippet sides()}
+  {@render item(t('Mover al panel izquierdo'), () => wb.moveTab(tab, { side: 'left' }), 'Ctrl+Alt+←', alone || (two && pane === wb.panes[0]))}
+  {@render item(t('Mover al panel derecho'), () => wb.moveTab(tab, { side: 'right' }), 'Ctrl+Alt+→', alone || (two && pane === wb.panes[1]))}
+{/snippet}
+
+{#snippet closing()}
+  {@render item(t('Cerrar pestaña'), () => wb.closeTab(tab), 'Ctrl+W')}
+  {@render item(t('Cerrar las demás'), () => wb.closeOthers(tab), '', pane.tabs.length < 2)}
+{/snippet}
+
+<div id="context-menu" class="menu" popover="auto" role="menu" tabindex="-1" bind:this={menu} onkeydown={move} ontoggle={(event) => { if (event.newState === 'closed') contextMenu.target = null; }}>
   {#if target?.words}
     {@render item(t('Copiar'), () => navigator.clipboard.writeText(target.words), 'Ctrl+C')}
     {@render item(t('Escribir una nota…'), () => wb.writeNote(target.noteOf, target.target), 'Ctrl+Alt+M')}
+  {:else if target?.actions}
+    {#each target.actions as [label, action] (label)}{@render item(label, action)}{/each}
+  {:else if pane && tab.history}
+    {@render sides()}
+    <hr>
+    {@render closing()}
   {:else if pane}
     {const path = $derived(tab.doc.path)}
     {@render item(t('Guardar'), () => wb.save(tab), 'Ctrl+S', tab.doc.readOnly)}
@@ -69,8 +99,7 @@
       {@render item(t('Presentar'), () => wb.present(tab), 'Ctrl+Alt+Enter', tab.doc.kind !== 'markdown')}
       <hr>
     {/if}
-    {@render item(t('Mover al panel izquierdo'), () => wb.moveTab(tab, { side: 'left' }), 'Ctrl+Alt+←', alone || (two && pane === wb.panes[0]))}
-    {@render item(t('Mover al panel derecho'), () => wb.moveTab(tab, { side: 'right' }), 'Ctrl+Alt+→', alone || (two && pane === wb.panes[1]))}
+    {@render sides()}
     {@render item(t('Mover a una ventana nueva'), () => wb.moveToWindow(tab), 'Ctrl+Alt+N', wb.tabs.length < 2)}
     {@render item(t('Nueva ventana'), () => wb.newWindow(), 'Ctrl+Shift+N')}
     <hr>
@@ -85,8 +114,7 @@
     {/if}
     {@render terminal(wb.folderOf(tab.doc), 'Ctrl+Alt+O')}
     <hr>
-    {@render item(t('Cerrar pestaña'), () => wb.closeTab(tab), 'Ctrl+W')}
-    {@render item(t('Cerrar las demás'), () => wb.closeOthers(tab), '', pane.tabs.length < 2)}
+    {@render closing()}
   {:else if target?.changes}
     {@render item(t('Marcar todo como visto'), () => wb.changes.seeAll())}
   {:else if target?.path}
@@ -103,6 +131,7 @@
       <hr>
       {@render item(t('Copiar todo el texto'), () => wb.copyFile(path))}
     {/if}
+    {@render gitHistory(path)}
     {@render favorite(path)}
     {@render place(path)}
     {@render terminal(wb.folderOf({ path }))}
@@ -114,6 +143,7 @@
   {:else if target?.node}
     {const { path, open } = $derived(target.node)}
     {#if open === 'system'}{@render item(t('Abrir con la aplicación predeterminada'), () => wb.invoke('open_with_system', { path }))}{/if}
+    {@render gitHistory(path)}
     {@render place(path)}
     {@render terminal(wb.folderOf({ path }))}
   {:else if target?.folder}

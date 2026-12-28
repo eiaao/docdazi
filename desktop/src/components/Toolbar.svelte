@@ -3,7 +3,7 @@
   import { t } from '../i18n.svelte.js';
   import { offersOutline, titleOf } from '../lib/workbench.svelte.js';
   import Icon from './Icon.svelte';
-  import { extensionOf, iconOf } from '../lib/fileTypes.js';
+  import { extensionOf, hasNoText, iconOf } from '../lib/fileTypes.js';
   import { openMenu, openPlace } from '../lib/contextMenu.svelte.js';
   import { hasSlides } from '../lib/slides.js';
   let { actions } = $props();
@@ -15,7 +15,7 @@
   // The sidebar button belongs to the first pane, what every pane shares to the last.
   const first = $derived(wb.panes[0] === pane || wb.focusMode);
   const last = $derived(wb.panes.at(-1) === pane || wb.focusMode);
-  const blank = $derived(doc?.origin === 'blank');
+  const blank = $derived(!!doc && hasNoText(doc));
   const extension = $derived(blank || doc?.link ? '' : doc?.path ? extensionOf(doc.path) : 'md');
   const viewer = $derived(doc?.viewer);
   const script = $derived(!!doc && !!wb.scriptShellOf(doc));

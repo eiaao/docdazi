@@ -105,7 +105,7 @@ export class Document {
   get viewer() { return viewerOf(this.kind); }
 
   /** The text is never typed in here: a log, a document from the web, or an earlier text of a file. */
-  get fixed() { return this.readOnly || !!this.link || !!this.earlier; }
+  get fixed() { return this.readOnly || !!this.link || !!this.earlier || this.origin === 'git'; }
 
   get dirty() { return this.version !== this.savedVersion; }
 

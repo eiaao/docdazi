@@ -6,10 +6,11 @@ import { Document } from './document.svelte.js';
 import { Prefs, Recent } from './prefs.svelte.js';
 import { t, currentLanguage } from '../i18n.svelte.js';
 import { welcome } from '../welcome.js';
-import { allowedMode, extensionOf, fileName, isImage, isOffice, kindOf } from './fileTypes.js';
+import { allowedMode, extensionOf, fileName, hasNoText, isImage, isOffice, kindOf } from './fileTypes.js';
 import { print, toHTML, writePDF } from './paper.js';
 import { dropTargetAt } from './drop.js';
 import { Folder, folderName, generatedFolders } from './folder.svelte.js';
+import { GitHistory } from './gitHistory.svelte.js';
 import { Changes } from './changes.svelte.js';
 import { LineChanges } from './lineChanges.svelte.js';
 import { Notes } from './notes.svelte.js';
@@ -53,6 +54,8 @@ export class Tab {
   viewedPage = 1;
   /** The last script or code block run from here (run.svelte.js), while its output is shown. */
   run = $state.raw(null);
+  /** The history of the folder's repository (gitHistory.svelte.js), in the tab that shows it. */
+  history = null;
 
   constructor(doc, { mode = 'read', remote = false, scroll = 0 } = {}) {
     this.doc = doc;
@@ -95,6 +98,7 @@ export function titleOf(doc) {
   if (doc.origin === 'pasted') return t('Texto pegado');
   if (doc.origin === 'changelog') return t('Novedades');
   if (doc.origin === 'blank') return t('Nueva pestaña');
+  if (doc.origin === 'git') return t('Historial de Git');
   return t('Bienvenido');
 }
 
@@ -105,7 +109,7 @@ export function reusable(tab) {
 }
 
 /** The outline is for rendered Markdown: Reading, Editor and the right half of Split. */
-export const offersOutline = (tab) => !!tab && tab.doc.origin !== 'blank' && tab.doc.kind === 'markdown' && tab.mode !== 'source';
+export const offersOutline = (tab) => !!tab && !hasNoText(tab.doc) && tab.doc.kind === 'markdown' && tab.mode !== 'source';
 
 /** An empty tab that only kept a pane from being empty. */
 const isPlaceholder = (tab) => (tab.doc.origin === 'welcome' || tab.doc.origin === 'blank') && reusable(tab);
@@ -139,7 +143,7 @@ function openError(path, error) {
 }
 
 /** While a page is read again, the tab still holds the old text. */
-export const canCopyAll = (doc) => !doc.viewer && doc.origin !== 'blank' && doc.page !== 'loading';
+export const canCopyAll = (doc) => !doc.viewer && !hasNoText(doc) && doc.page !== 'loading';
 
 export const encodingNames = { 'utf-8': 'UTF-8', 'utf-16le': 'UTF-16 LE', 'utf-16be': 'UTF-16 BE', gbk: 'GBK', gb18030: 'GB18030' };
 
@@ -261,6 +265,19 @@ export class Workbench {
   /** A page to choose from: open, new, paste, recent folders and files (EmptyTab.svelte). */
   blankTab() { return this.makeTab({ origin: 'blank', text: '' }); }
 
+  gitTab(fields) {
+    const tab = this.makeTab({ origin: 'git', kind: 'git', text: '', ...fields });
+    tab.history = new GitHistory(this);
+    return tab;
+  }
+
+  /** The history of the repository the working folder is in, or that of a file in it. The window has one. */
+  async showGitHistory(path = null) {
+    let tab = this.tabs.find((item) => item.history);
+    if (tab) this.select(tab); else tab = this.place(this.gitTab());
+    if (path) await tab.history.historyOf(this.folder.relative(path));
+  }
+
   textReplaced(tab) { this.paneOf(tab).view?.documentReplaced(tab); }
 
   focusPane(pane) {
@@ -372,7 +389,7 @@ export class Workbench {
     return this.#operate(async () => {
       const { doc } = tab;
       // Alone in its window a tab has nothing to be separated from.
-      if (doc.frozen || (!toLabel && this.tabs.length < 2)) return;
+      if (doc.frozen || tab.history || (!toLabel && this.tabs.length < 2)) return;
       doc.hold();
       let moved = false;
       try {
@@ -606,6 +623,7 @@ export class Workbench {
   saveAs(tab = this.tab) { return tab.doc.readOnly && tab.doc.path ? this.saveCopy(tab.doc.path) : this.#operate(() => this.#saveAs(tab)); }
 
   async #saveAs(tab) {
+    if (tab.history) return false;
     // There is no text yet.
     if (tab.doc.link && tab.doc.page !== 'ready') return false;
     const extension = saveExtension(tab.doc);
@@ -711,6 +729,7 @@ export class Workbench {
       if (outcome === 'discard') await tab.doc.discard();
       else if (outcome !== 'saved') return false;
       await tab.doc.close();
+      tab.history?.close();
       closed = true;
       await this.endRun(tab);
     } finally {
@@ -729,7 +748,7 @@ export class Workbench {
   /** Opens the window to write a remark in; `target`: what about, when that is known already. */
   async writeNote(tab = this.tab, target = this.paneOf(tab)?.view?.noteTarget) {
     const { doc, lines } = tab;
-    if (doc.viewer || doc.origin === 'blank') return;
+    if (doc.viewer || hasNoText(doc)) return;
     if (!doc.path) { this.notify(t('Guarda primero el documento para escribir notas.')); return; }
     if (!target) {
       const drawn = tab.mode === 'read' && (lines.offPage || ['svg', 'notebook', 'code:json'].includes(doc.kind)) && !window.getSelection().isCollapsed;
@@ -1002,7 +1021,7 @@ export class Workbench {
   /** Keeps the folder's tabs for the next time it is opened. Untitled text is not part of them. */
   async #rememberFolder() {
     const { panes, focusedPane, workspace } = this.snapshot();
-    const kept = panes.map((pane) => ({ ...pane, tabs: pane.tabs.filter((tab) => tab.path || tab.link) })).filter((pane) => pane.tabs.length);
+    const kept = panes.map((pane) => ({ ...pane, tabs: pane.tabs.filter((tab) => tab.path || tab.link || tab.origin === 'git') })).filter((pane) => pane.tabs.length);
     await this.invoke('remember_folder_tabs', { path: workspace, snapshot: { panes: kept, focusedPane: Math.min(focusedPane, Math.max(0, kept.length - 1)), workspace } });
   }
 
@@ -1061,6 +1080,7 @@ export class Workbench {
     for (const pane of panes) pane.selected ??= pane.tabs[0];
     this.panes = panes;
     this.focusedPane = Math.min(focusedPane, panes.length - 1);
+    for (const { history } of before) history?.close();
     for (const result of await Promise.allSettled(before.flatMap((tab) => [tab.doc.close(), this.endRun(tab)]))) if (result.status === 'rejected') this.notify(result.reason);
   }
 
@@ -1070,7 +1090,7 @@ export class Workbench {
     try {
       return await folder.refresh();
     } catch (error) {
-      if (this.folder === folder) { folder.close(); this.folder = null; this.changes.reset(); this.#watchFolder(); this.reportLayout(); }
+      if (this.folder === folder) { folder.close(); this.folder = null; this.changes.reset(); this.#watchFolder(); this.reportLayout(); for (const tab of this.tabs) if (tab.history) this.act(this.closeTab(tab)); }
       throw error;
     }
   }
@@ -1095,7 +1115,10 @@ export class Workbench {
   returned() {
     this.returns++;
     this.act(this.refreshWorkspace());
+    this.#followGit();
   }
+
+  #followGit() { this.tabs.find((tab) => tab.history)?.history.follow(); }
 
   // ------------------------------------------------------------ session
 
@@ -1139,6 +1162,7 @@ export class Workbench {
     }
     if (ref.link) return this.makeTab({ origin: 'web', link: ref.link, tabId: ref.tabId, ...view });
     if (ref.origin === 'changelog') return this.changelogTab({ tabId: ref.tabId, ...view });
+    if (ref.origin === 'git') return this.gitTab({ tabId: ref.tabId });
     if (ref.origin === 'welcome') return this.makeTab({ origin: 'welcome', text: welcome[currentLanguage()], tabId: ref.tabId, ...view });
     if (ref.origin === 'blank') return this.makeTab({ origin: 'blank', text: '', tabId: ref.tabId, ...view });
     if (ref.origin === 'note') return this.makeTab({ origin: 'note', text: `# ${t('Nueva nota')}\n\n`, tabId: ref.tabId, ...view });
@@ -1204,6 +1228,7 @@ export class Workbench {
     await this.platform.listen('folder-changed', ({ payload }) => {
       if (this.folder?.path !== payload.path) return;
       this.act(this.folder.changed(payload));
+      this.#followGit();
     });
     await this.platform.listen('show-tab', this.#whenReady((event) => {
       const tab = this.tabs.find((item) => item.tabId === event.payload.tabId);
