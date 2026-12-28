@@ -47,7 +47,7 @@ struct FileSearchBox: View {
         if let trouble = files.trouble { return String(format: store.t("La búsqueda no funciona: %@"), trouble) }
         guard let found = files.found else { return nil }
         guard let hits = found.hits else { return store.t("La expresión no está terminada o tiene un error.") }
-        let count = String(format: store.t("%@ encontrados"), files.number(hits.count))
+        let count = String(format: store.t("Encontrados: %@"), files.number(hits.count))
         return found.filtered ? count + " " + store.t("(solo entre los archivos filtrados)") : count
     }
 }
@@ -113,12 +113,12 @@ struct FilterBar: View {
                         Text(String(format: store.t("El filtro no funciona y se muestra todo: %@"), trouble)).foregroundStyle(palette.wrong)
                     } else {
                         // Together, so that in a narrow sidebar the numbers wrap below the name.
-                        Text(name).fontWeight(.medium) + Text(count.map { " · " + $0 } ?? "").monospacedDigit()
+                        Text(String(format: store.t("Viendo: %@"), name)).fontWeight(.medium) + Text(count.map { " · " + $0 } ?? "").monospacedDigit()
                     }
                 }
                 .lineLimit(4).truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityLabel(String(format: store.t("Filtro: %@"), name) + (count.map { ", " + $0 } ?? ""))
+                .accessibilityLabel(String(format: store.t("Viendo: %@"), name) + (count.map { ", " + $0 } ?? ""))
                 Button { filters.end(in: folder) } label: {
                     Image(systemName: "xmark").font(.system(size: 9.5, weight: .semibold)).frame(width: 20, height: 18).contentShape(Rectangle())
                 }
@@ -325,7 +325,7 @@ struct FilterMenu: View {
     private var draft: Binding<FilteredFiles.Draft> { Binding(get: { files.draft ?? .init() }, set: { if files.draft != nil { files.draft = $0 } }) }
     private var draftName: String { FileFilters.name(draft.wrappedValue.name) }
     private var isTaken: Bool { filters.isTaken(draftName, besides: draft.wrappedValue.old) }
-    private var canSave: Bool { if case .files = files.draftFits { return !draftName.isEmpty && !isTaken && draft.wrappedValue.filter.isOn } else { return false } }
+    private var canSave: Bool { if case .files = files.draftFits { return !draftName.isEmpty && !isTaken } else { return false } }
 
     private func save() {
         guard canSave, let draft = files.draft else { return }
