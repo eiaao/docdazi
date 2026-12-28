@@ -248,7 +248,8 @@ final class NotesTests: XCTestCase {
         process.executableURL = SeenHelper.bundled
         process.arguments = arguments
         process.currentDirectoryURL = folder.work
-        process.environment = ProcessInfo.processInfo.environment.merging(["DOCDAZI_DATA": data.path]) { $1 }.filter { $0.key != "CLAUDE_CODE_ENTRYPOINT" }
+        // No others: who runs the tests may be an AI itself, whose own would tell something about the caller.
+        process.environment = ["DOCDAZI_DATA": data.path, "HOME": folder.root.path, "PATH": "/usr/bin:/bin"]
         process.standardOutput = said
         process.standardError = said
         try process.run()

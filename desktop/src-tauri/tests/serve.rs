@@ -9,6 +9,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
+const CLI: &str = env!("CARGO_BIN_EXE_docdazi-cli");
+
+/// `program` with these variables and no others: who runs the tests may be an AI itself, whose own would tell the
+/// command line something about the caller.
+fn bare(program: &str, home: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.env_clear().env("HOME", home).env("PATH", "/usr/bin:/bin");
+    command
+}
+
 struct Served {
     child: Child,
     input: Option<ChildStdin>,
@@ -19,7 +29,7 @@ struct Served {
 
 impl Served {
     fn start(data: &Path) -> Served {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_docdazi-cli")).arg("serve").arg(data).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut child = bare(CLI, data.parent().unwrap()).arg("serve").arg(data).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (input, output) = (child.stdin.take(), BufReader::new(child.stdout.take().unwrap()));
         Served { child, input, output, news: VecDeque::new() }
     }
@@ -189,8 +199,13 @@ impl Room {
     }
 
     fn cli(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_docdazi-cli"));
-        command.env("DOCDAZI_DATA", &self.data).env_remove("CLAUDE_CODE_ENTRYPOINT").current_dir(&self.work);
+        self.with(CLI)
+    }
+
+    /// In the folder that is open, and the same data as the app.
+    fn with(&self, program: &str) -> Command {
+        let mut command = bare(program, self.data.parent().unwrap());
+        command.env("DOCDAZI_DATA", &self.data).current_dir(&self.work);
         command
     }
 
@@ -200,10 +215,10 @@ impl Room {
         if done.status.success() { Ok(text(done.stdout)) } else { Err(text(done.stderr)) }
     }
 
-    /// Claude Code runs this when it starts and when it is done.
+    /// Claude Code runs this when it starts and when it is done, with the variables it gives its hooks.
     fn hook(&self, id: &str, source: &str) -> Child {
         let input = json!({ "session_id": id, "cwd": self.work, "hook_event_name": "SessionStart", "source": source });
-        let mut child = self.cli().arg("hook").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut child = self.cli().arg("hook").envs([("CLAUDECODE", "1"), ("CLAUDE_CODE_ENTRYPOINT", "cli")]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
         child
     }
@@ -284,10 +299,11 @@ fn what_waits_ends_with_its_ai() {
     let room = Room::new();
     let mut app = room.app();
     // Not a shell: this is the AI.
-    let mut ai = Command::new("/usr/bin/perl").args(["-e", "system(@ARGV)", env!("CARGO_BIN_EXE_docdazi-cli"), "wait"]).env("DOCDAZI_DATA", &room.data).current_dir(&room.work).spawn().unwrap();
+    let mut ai = room.with("/usr/bin/perl").args(["-e", "system(@ARGV)", CLI, "wait"]).spawn().unwrap();
     let book = app.until("it waits", |book| presence(book) == "waiting");
     let key = book["sessions"][0]["key"].as_str().unwrap().to_string();
     assert!(key.starts_with(&format!("mac-{}-", ai.id())), "{key}");
+    assert_eq!(book["sessions"][0]["name"], json!("AI · my work"), "nothing says which one it is");
     let owner = fs::read_to_string(room.data.join("inbox/sessions").join(&key).join("owner")).unwrap();
     ai.kill().unwrap();
     ai.wait().unwrap();
