@@ -49,6 +49,32 @@ final class SeenHelperTests: XCTestCase {
         XCTAssertNotEqual(helper.pid, pid)
     }
 
+    /// The document is saved every second: what keeps it from being noted is told once, and again only after it had worked.
+    @MainActor
+    func testWhatCannotBeNotedIsToldOnce() async throws {
+        let file = try folder.write("one\n"), program = folder.root.appendingPathComponent("docdazi")
+        let helper = SeenHelper(program: program, data: folder.root.appendingPathComponent("data"))
+        addTeardownBlock { helper.finish() }
+        var told = 0
+        helper.tell = { if case .unwritten = $0 { told += 1 } }
+        func save() async throws -> Bool {
+            let text = Data("saved \(UUID())\n".utf8)
+            try text.write(to: file)
+            do { _ = try await helper.saved(text, at: file, based: nil).value; return true } catch { return false }
+        }
+        for round in 1...2 {
+            for _ in 0..<4 { let noted = try await save(); XCTAssertFalse(noted, "there is no program") }
+            try FileManager.default.createSymbolicLink(at: program, withDestinationURL: SeenHelper.bundled)
+            let noted = try await save()
+            XCTAssertTrue(noted)
+            try await waitUntil { told >= round }
+            XCTAssertEqual(told, round)
+            try FileManager.default.removeItem(at: program)
+            kill(try XCTUnwrap(helper.pid), SIGKILL)
+            try await waitUntil { helper.pid == nil }
+        }
+    }
+
     @MainActor
     func testStoppingAgainAndAgainItIsLeftAlone() async throws {
         for count in 1...4 {

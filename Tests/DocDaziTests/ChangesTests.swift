@@ -263,6 +263,23 @@ final class ChangesTests: XCTestCase {
         XCTAssertEqual(list(bench), ["note.md changed 1"])
     }
 
+    /// Nothing can be followed: that is said once, not with every save.
+    func testThatNothingIsFollowedIsSaidOnce() async throws {
+        let bench = await bench()
+        bench.notify("before")
+        for code in ["stopped", "closed"] { bench.changes.heard(.unwritten(SeenHelper.Failure(code: code, message: "x"))) }
+        XCTAssertEqual(bench.notice?.text, "before", "that it stopped was said on its own")
+        let locked = SeenHelper.News.unwritten(SeenHelper.Failure(code: "locked", message: "x"))
+        bench.changes.heard(locked)
+        XCTAssertTrue(bench.notice?.text.contains(AppPreferences.shared.t("Otra copia de DocDazi ya los está siguiendo.")) == true, bench.notice?.text ?? "-")
+        bench.notify("after")
+        bench.changes.heard(locked)
+        XCTAssertEqual(bench.notice?.text, "after")
+        await bench.changes.refresh()
+        bench.changes.heard(locked)
+        XCTAssertNotEqual(bench.notice?.text, "after", "it had worked again in between")
+    }
+
     func testClearingStartsFromNow() async throws {
         try folder.write("one\n")
         let bench = await bench()

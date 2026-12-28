@@ -128,6 +128,11 @@ final class Changes: ObservableObject {
         case .stopped(again: false):
             bench?.notify(t("El programa que sigue los cambios se cierra una y otra vez. No se siguen hasta que vuelvas a abrir DocDazi."))
         case .unwritten(let error):
+            // That nothing can be followed says it all, and is told once.
+            if let code = (error as? SeenHelper.Failure)?.code, ["stopped", "closed", "locked"].contains(code) {
+                if bench?.workspace != nil { tell(error) }
+                return
+            }
             bench?.notify("\(t(Self.troubles["unwritten"]!)) (\(error.localizedDescription))")
         }
     }

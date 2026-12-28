@@ -84,10 +84,14 @@ enum DocumentActions {
         panel.nameFieldStringValue = title + ".html"
         panel.directoryURL = suggestedFolder
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try pageHTML(source: source, title: title, prefs: prefs).write(to: url, atomically: true, encoding: .utf8); SeenHelper.shared.made(url) } catch { NSAlert(error: error).runModal() }
+    }
+
+    static func pageHTML(source: String, title: String, prefs: AppPreferences) -> String {
         let front = GFM.frontMatter(in: source)
         let body = HTMLFormatter.format(front?.masked ?? source)
         let escapedTitle = title.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-        let page = """
+        return """
         <!doctype html>
         <html lang="\(prefs.resolvedLanguage)">
         <head>
@@ -128,7 +132,6 @@ enum DocumentActions {
         </body>
         </html>
         """
-        do { try page.write(to: url, atomically: true, encoding: .utf8); SeenHelper.shared.made(url) } catch { NSAlert(error: error).runModal() }
     }
 
     /// A paginated, print-ready text view of the document (always light).
@@ -178,6 +181,11 @@ enum DocumentActions {
         panel.nameFieldStringValue = title + ".pdf"
         panel.directoryURL = suggestedFolder
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        if writePDF(source: source, title: title, baseURL: baseURL, to: url, prefs: prefs) { SeenHelper.shared.made(url) }
+    }
+
+    @discardableResult
+    static func writePDF(source: String, title: String, baseURL: URL?, to url: URL, prefs: AppPreferences) -> Bool {
         MDSymbols.rasterized = true
         defer { MDSymbols.rasterized = false }
         let info = printInfo()
@@ -187,7 +195,7 @@ enum DocumentActions {
         operation.showsPrintPanel = false
         operation.showsProgressPanel = false
         operation.jobTitle = title
-        if operation.run() { SeenHelper.shared.made(url) }
+        return operation.run()
     }
 
     static func print(source: String, title: String, baseURL: URL?, prefs: AppPreferences) {

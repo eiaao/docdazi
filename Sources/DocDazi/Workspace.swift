@@ -228,12 +228,13 @@ final class Workbench: ObservableObject {
     weak var window: NSWindow?
     private var observers: [NSObjectProtocol] = []
 
-    init(target: DocumentTarget) {
+    /// `isFirst`: no window was open since the app started; by itself it asks the router.
+    init(target: DocumentTarget, isFirst: Bool? = nil) {
         // A tab dragged out of another window keeps its document, undo history and scroll position.
         let adopted = DocumentRouter.shared.takeAdoption()
         let first = adopted ?? ReaderStore()
         // Only the first window greets with the welcome page; later ones start empty.
-        if adopted == nil, DocumentRouter.shared.hadWindow, target.url == nil { first.makeBlank() }
+        if adopted == nil, !(isFirst ?? !DocumentRouter.shared.hadWindow), target.url == nil { first.makeBlank() }
         let pane = Pane(first)
         panes = [pane]
         focusedPaneID = pane.id

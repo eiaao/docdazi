@@ -276,7 +276,9 @@ final class EditorTests: XCTestCase {
         try "# A".write(to: a, atomically: true, encoding: .utf8)
         try "# B".write(to: b, atomically: true, encoding: .utf8)
 
-        let bench = Workbench(target: DocumentTarget())
+        // Whatever windows other tests had open before.
+        while Session.nextWindow() != nil {}
+        let bench = Workbench(target: DocumentTarget(), isFirst: true)
         XCTAssertTrue(bench.focusedStore.isWelcome)
         bench.open(a)
         XCTAssertEqual(bench.panes[0].tabs.count, 1, "The welcome tab is reused")

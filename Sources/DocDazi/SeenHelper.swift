@@ -15,7 +15,7 @@ final class SeenHelper: @unchecked Sendable {
     enum News {
         /// It stopped by itself and was started again; with `again` false it stopped too often to go on.
         case stopped(again: Bool)
-        /// What the user saved could not be noted as seen.
+        /// What the user saved could not be noted as seen. Told once for each reason, until it works again.
         case unwritten(Error)
     }
 
@@ -61,6 +61,8 @@ final class SeenHelper: @unchecked Sendable {
     /// How many files the app has written, and when each was written last.
     private var writes = 0
     private var lastWrite: [String: Int] = [:]
+    /// Why the last save could not be noted.
+    private var unwritten: String?
 
     init(program: URL, data: URL, isOn: @escaping () -> Bool = { true }) {
         self.program = program
@@ -260,8 +262,13 @@ final class SeenHelper: @unchecked Sendable {
         noting.enter()
         return Task.detached {
             defer { self.noting.leave() }
-            do { return try await note(path) } catch {
-                DispatchQueue.main.async { self.tell(.unwritten(error)) }
+            do {
+                let noted = try await note(path)
+                self.lock.withLock { self.unwritten = nil }
+                return noted
+            } catch {
+                let why = error.localizedDescription
+                if self.lock.withLock({ defer { self.unwritten = why }; return self.unwritten != why }) { DispatchQueue.main.async { self.tell(.unwritten(error)) } }
                 throw error
             }
         }

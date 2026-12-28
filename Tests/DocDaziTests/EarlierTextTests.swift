@@ -1,3 +1,4 @@
+import PDFKit
 import XCTest
 @testable import DocDazi
 
@@ -247,6 +248,67 @@ final class EarlierTextTests: XCTestCase {
         XCTAssertFalse(store.showsOriginals)
         XCTAssertFalse(store.isOpen(line.key))
         XCTAssertEqual(reader.earlier.filter { !$0.isOpen }.map(\.key), [line.key])
+    }
+
+    /// What a click on a bar and on a cell does, sent to the window as the mouse does.
+    func testClicksOnTheBarAndOnACell() async throws {
+        let store = try await open(Self.before, Self.after)
+        let view = store.controller.container
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 900), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = view
+        window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        window.orderBack(nil)
+        settle(store)
+        func click(_ point: NSPoint) throws {
+            let place = reader.convert(point, to: nil)
+            XCTAssertTrue(window.contentView!.hitTest(window.contentView!.superview!.convert(place, from: nil))?.isDescendant(of: reader) == true)
+            let events = try [NSEvent.EventType.leftMouseDown, .leftMouseUp].map { type in
+                try XCTUnwrap(NSEvent.mouseEvent(with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            }
+            // The text view follows the mouse until the button is up.
+            NSApp.postEvent(events[1], atStart: false)
+            window.sendEvent(events[0])
+            // What did not wait for it leaves it there.
+            while NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) != nil {}
+        }
+        let fox = (reader.string as NSString).range(of: "The quick")
+        let key = try XCTUnwrap(reader.pageChanges.groups.first { NSIntersectionRange($0.range, fox).length > 0 }?.key)
+        for open in [true, false] {
+            try click(NSPoint(x: reader.textContainerOrigin.x - 4.5, y: reader.area(of: fox).midY))
+            settle(store)
+            XCTAssertEqual(store.isOpen(key), open)
+            XCTAssertEqual(reader.earlier.contains { $0.key == key && $0.isOpen }, open)
+        }
+        // Words beside the bar are only words.
+        try click(NSPoint(x: reader.area(of: fox).minX + 40, y: reader.area(of: fox).midY))
+        XCTAssertFalse(store.isOpen(key))
+
+        var shown: [String] = []
+        let show = reader.onChangedCell
+        reader.onChangedCell = { cell, rect in shown.append("\(cell.was) \(cell.now)"); show?(cell, rect) }
+        try click(NSPoint(x: reader.area(of: (reader.string as NSString).range(of: "36")).midX, y: reader.area(of: (reader.string as NSString).range(of: "36")).midY))
+        XCTAssertEqual(shown, ["30 36"])
+        XCTAssertTrue(NSApp.windows.contains { $0.isVisible && $0.className.contains("Popover") }, "it says what it was")
+        try click(NSPoint(x: reader.area(of: (reader.string as NSString).range(of: "Tea")).midX, y: reader.area(of: (reader.string as NSString).range(of: "Tea")).midY))
+        XCTAssertEqual(shown.count, 1, "a cell that did not change")
+    }
+
+    /// Printing and exporting take the text as it is, whatever is opened on the page.
+    func testItIsNotPrintedNorExported() async throws {
+        let store = try await open(Self.before, Self.after)
+        showAll(store)
+        let page = DocumentActions.pageHTML(source: store.source, title: store.title, prefs: store.prefs)
+        let folder = folder.root
+        let pdf = folder.appendingPathComponent("page.pdf")
+        DocumentActions.writePDF(source: store.source, title: store.title, baseURL: nil, to: pdf, prefs: store.prefs)
+        let printed = try XCTUnwrap(PDFDocument(url: pdf)?.string)
+        for (kind, text) in [("HTML", page), ("PDF", printed)] {
+            XCTAssertTrue(text.contains("36") && text.contains("Welcome"), kind)
+            for word in ["WENTAWAY", "LASTONE", "Milk", "brown", "oldword", "Hello"] { XCTAssertFalse(text.contains(word), "\(word) in \(kind)") }
+        }
     }
 
     /// What is being read stays where it is on the screen when something opens above it.
