@@ -49,30 +49,30 @@ export function wordsIn(ranges) {
   return words;
 }
 
-/** Which words of each side the other does not have, as stretches `[first, last)`; `pairs` has what stands in the same place, `{ old, now }`. */
-export function wordDiff(old, now) {
+/** What changed, as places `{ old: [first, last), now: [first, last) }` in the words of each side; null when that takes too long. */
+export function wordPairs(old, now) {
   const parts = diffArrays(old, now, { maxEditLength: MOST_WORDS, timeout: 200 });
   if (!parts) return null;
-  const steps = parts.map(({ added, removed, value }) => ({ added, removed, count: value.length }));
-  const stretches = { old: [], now: [], pairs: [] };
-  const add = (list, from, to) => { if (list.at(-1)?.[1] === from) list.at(-1)[1] = to; else if (to > from) list.push([from, to]); };
+  const pairs = [];
   let [a, b, joined] = [0, 0, false];
-  steps.forEach(({ added, removed, count }, i) => {
+  parts.forEach(({ added, removed, value: { length } }, i) => {
     // One or two words that stayed between two changes read better as part of them.
-    const between = !added && !removed && count <= 2 && i > 0 && i < steps.length - 1;
-    if (removed || between) add(stretches.old, a, a + count);
-    if (added || between) add(stretches.now, b, b + count);
-    if (!added && !removed && !between) joined = false;
-    else {
-      if (!joined) stretches.pairs.push({ old: [a, a], now: [b, b] });
-      joined = true;
-      if (!added) stretches.pairs.at(-1).old[1] = a + count;
-      if (!removed) stretches.pairs.at(-1).now[1] = b + count;
-    }
-    if (!added) a += count;
-    if (!removed) b += count;
+    const stayed = !added && !removed && (length > 2 || i === 0 || i === parts.length - 1);
+    if (!stayed && !joined) pairs.push({ old: [a, a], now: [b, b] });
+    joined = !stayed;
+    if (!added) a += length;
+    if (!removed) b += length;
+    if (!stayed) { pairs.at(-1).old[1] = a; pairs.at(-1).now[1] = b; }
   });
-  return stretches;
+  return pairs;
+}
+
+/** Which words of each side the other does not have, as stretches `[first, last)`. */
+export function wordDiff(old, now) {
+  const pairs = wordPairs(old, now);
+  if (!pairs) return null;
+  const side = (name) => pairs.map((pair) => pair[name]).filter(([from, to]) => to > from);
+  return { old: side('old'), now: side('now') };
 }
 
 /** Highlights for the words of stretches: one per text node. */
@@ -109,7 +109,7 @@ function colour() {
 /** Earlier Markdown lines as they read on a page, without anything that leads somewhere or counts for the page. */
 export function earlierMarkdown(lines) {
   const indent = Math.min(...lines.filter((line) => line.trim()).map((line) => /^\s*/.exec(line)[0].length));
-  const { fragment } = renderMarkdown(lines.map((line) => line.slice(indent)).join('\n'));
+  const { fragment } = renderMarkdown(lines.map((line) => `${line.slice(indent)}\n`).join(''));
   for (const node of fragment.querySelectorAll('.codehead')) node.remove();
   for (const node of fragment.querySelectorAll('h1, h2, h3, h4, h5, h6')) { const line = element('p', 'was-heading'); line.append(...node.childNodes); node.replaceWith(line); }
   for (const node of fragment.querySelectorAll('.diagram')) { const box = element('pre', ''); box.append(element('code', '', node.dataset.source)); node.replaceWith(box); }

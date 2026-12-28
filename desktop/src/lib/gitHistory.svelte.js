@@ -118,7 +118,7 @@ export class GitHistory {
 
   // ------------------------------------------------------------ the repository
 
-  /** The branch on screen: `{ name, remote, id }`. Without a name a commit is checked out; without an id there is none yet. */
+  /** The branch on screen: `{ name, remote, id }`; what is checked out when the chosen one was deleted. Without a name a commit is checked out; without an id there is none yet. */
   tip = $derived.by(() => {
     const { repository } = this;
     if (!repository) return null;
@@ -165,11 +165,7 @@ export class GitHistory {
     if (found === LATE) return;
     this.problem = found ? null : t('Esta carpeta no está en un repositorio de Git.');
     const same = JSON.stringify(found) === JSON.stringify(this.repository);
-    if (!same) {
-      this.repository = found;
-      // The one that was looked at was deleted.
-      if (this.#picked && this.tip.name !== this.#picked.name) this.#picked = null;
-    }
+    if (!same) this.repository = found;
     if (!this.tip?.id) {
       this.line = { choice: this.#choice, from: null, commits: [], next: null, cut: false };
       this.selected = null;

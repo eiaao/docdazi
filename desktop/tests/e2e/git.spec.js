@@ -142,6 +142,7 @@ test('nothing on the page can be changed, and no key of a document does anything
   const calls = await page.evaluate(() => window.docdazi.platform.state.calls.map(({ cmd }) => cmd));
   expect(calls.filter((cmd) => /save|write|seen|note|print|export/.test(cmd) && !/^save_session/.test(cmd))).toEqual([]);
   expect(await page.evaluate(() => window.docdazi.workbench.tab.mode)).toBe(before);
+  expect(await page.evaluate(() => window.docdazi.workbench.tab.doc.fixed)).toBe(true);
   for (const gone of ['.p-changebar', '.p-segmented', '.cm-editor:visible', 'dialog[open]']) await expect(page.locator(gone)).toHaveCount(0);
 });
 
@@ -476,16 +477,9 @@ test('in a folder of a larger repository only that folder counts', async ({ page
   await expect(title(page)).toHaveText('plan.md');
 });
 
-test('the tab is there again after a restart, and goes with the folder', async ({ page, app }) => {
+test('the tab goes with the folder', async ({ page, app }) => {
   void app;
   await project(page);
-  const again = await page.evaluate(async () => {
-    const { workbench, platform } = window.docdazi;
-    await workbench.saveSession?.();
-    const { snapshot } = platform.session();
-    return { origins: snapshot.panes.flatMap(({ tabs }) => tabs.map(({ origin }) => origin)), workspace: snapshot.workspace };
-  });
-  expect(again).toEqual({ origins: expect.arrayContaining(['git']), workspace: '/r' });
   await page.locator('#workspace-close').click();
   await expect(page.locator('.git-history')).toHaveCount(0);
 });

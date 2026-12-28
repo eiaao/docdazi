@@ -4,7 +4,7 @@
 import { diffArrays } from 'diff';
 import { renderDiagrams } from '../render.js';
 import { t } from '../i18n.svelte.js';
-import { earlierMarkdown, pairRows, wordDiff, wordsIn } from './changesOnPage.js';
+import { earlierMarkdown, pairRows, wordPairs, wordsIn } from './changesOnPage.js';
 import { delimitedRows } from './fileTypes.js';
 import { groupsOf, oldLines } from './lineChanges.svelte.js';
 import { resolveImages } from './page.js';
@@ -225,14 +225,14 @@ function putBefore(node, next, parent) {
   } else parent.insertBefore(node, next);
 }
 
-/** `{ words, before, found, same }`: which words are others, and how much of both is the same. */
+/** `{ words, before, pairs, same }`: which words are others, and how much of both is the same. */
 function compareWords(old, now) {
   const [before, words] = [wordsIn([rangeOf(old)]), wordsIn([rangeOf(now)])];
-  const found = wordDiff(before.map(({ text }) => text), words.map(({ text }) => text));
-  if (!found) return { same: 0 };
-  const others = (stretches) => stretches.reduce((sum, [from, to]) => sum + to - from, 0);
-  const stayed = before.length - others(found.old);
-  return { before, words, found, same: stayed / Math.max(1, stayed + others(found.old) + others(found.now)) };
+  const pairs = wordPairs(before.map(({ text }) => text), words.map(({ text }) => text));
+  if (!pairs) return { same: 0 };
+  const others = (side) => pairs.reduce((sum, { [side]: [from, to] }) => sum + to - from, 0);
+  const stayed = before.length - others('old');
+  return { before, words, pairs, same: stayed / Math.max(1, stayed + others('old') + others('now')) };
 }
 
 function changeBlock(old, now) {
@@ -244,11 +244,16 @@ function changeBlock(old, now) {
     code.replaceChildren(diffLines(from, to, changesIn(from, to)));
     return;
   }
-  const { before: gone, words, found } = compareWords(old, now);
-  if (!found?.pairs.length) { now.node.classList.add('hit'); return; }
+  const { before: gone, words, pairs } = compareWords(old, now);
+  // Another box ticked, another address behind the same words: both stand there whole.
+  if (!pairs?.length) {
+    putBefore(taken(old.node), outer(now.node), outer(now.node).parentNode);
+    outer(now.node).classList.add('fresh', 'hit');
+    return;
+  }
   now.node.classList.add('hit');
   // From the end: what is put in does not move the places still to come.
-  for (const { old: [from, to], now: [start, end] } of found.pairs.toReversed()) {
+  for (const { old: [from, to], now: [start, end] } of pairs.toReversed()) {
     const text = gone.slice(from, to).map((word) => word.text).join('');
     for (const place of piecesOf(words.slice(start, end)).reverse()) {
       const range = document.createRange();

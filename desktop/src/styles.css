@@ -231,7 +231,7 @@ html { overflow: hidden; }
 .git-reader ins { background: var(--ins); border-radius: 3px; text-decoration: none; }
 .git-reader del { background: var(--del); border-radius: 3px; color: var(--muted); }
 .git-reader .unseen { color: var(--muted); font-size: 0.9em; }
-.git-reader table { width: auto; font-variant-numeric: tabular-nums; }
+#app .git-reader table { width: auto; font-variant-numeric: tabular-nums; }
 #app .git-reader tr.fresh td { background: var(--ins-soft); }
 #app .git-reader :is(tr.taken td, td.taken, th.taken) { background: var(--del-soft); text-decoration: line-through; color: var(--muted); }
 #app .git-reader td.other { background: color-mix(in srgb, #e8a400 14%, transparent); }

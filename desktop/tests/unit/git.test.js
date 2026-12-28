@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import cases from '../git-cases.json';
 import { MemoryGit } from '../../src/platform/git.js';
-import { compareTexts } from '../../src/platform/memory.js';
+import { compareTexts, createMemoryPlatform } from '../../src/platform/memory.js';
+import { Workbench } from '../../src/lib/workbench.svelte.js';
+import { calls, settle } from './helpers.js';
 
 /** Does the steps of a case. `ids`: by what they are of, `@message` for a commit and `=text` for contents. */
 function repository(steps) {
@@ -40,4 +42,48 @@ describe('the stand-in answers about Git as git_log.rs does', () => {
       expect(JSON.parse(text)).toEqual(answer);
     });
   }
+});
+
+describe('the tab with the history', () => {
+  async function start(session = null, files = { '/r/a.md': 'a\n' }) {
+    const platform = createMemoryPlatform({ files, session });
+    const git = platform.git('/r');
+    git.commit('one', { 'a.md': 'a\n' });
+    const workbench = new Workbench(platform);
+    await workbench.init();
+    return { platform, workbench };
+  }
+
+  it('is there once, and again after a restart; not without its folder', async () => {
+    const { platform, workbench } = await start();
+    await workbench.openFolder('/r');
+    await workbench.showGitHistory();
+    await workbench.newTab?.();
+    await workbench.showGitHistory();
+    expect(workbench.tabs.filter((tab) => tab.history)).toHaveLength(1);
+    const { snapshot } = platform.session();
+
+    const again = await start(snapshot);
+    const { tab } = again.workbench;
+    expect(tab.doc.origin).toBe('git');
+    tab.history.shows(true);
+    await settle();
+    expect(tab.history.commits.map(({ subject }) => subject)).toEqual(['one']);
+
+    const without = await start(snapshot, {});
+    await settle(200);
+    expect(without.workbench.tabs.some(({ history }) => history)).toBe(false);
+  });
+
+  it('ends what it asked for when it closes', async () => {
+    const { platform, workbench } = await start();
+    await workbench.openFolder('/r');
+    await workbench.showGitHistory();
+    const { history } = workbench.tab;
+    platform.hold('git_line');
+    history.shows(true);
+    await settle();
+    await workbench.closeTab();
+    expect(calls(platform, 'git_stop').map(({ args }) => args.of)).toEqual([`${history.id}:`]);
+  });
 });
