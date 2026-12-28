@@ -52,7 +52,10 @@ final class SeenFolder {
 extension XCTestCase {
     @MainActor
     func waitUntil(_ condition: () -> Bool, _ what: String = "", file: StaticString = #filePath, line: UInt = #line) async throws {
-        for _ in 0..<300 where !condition() { try await Task.sleep(nanoseconds: 20_000_000) }
+        for _ in 0..<300 {
+            if condition() { return }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
         XCTAssertTrue(condition(), what, file: file, line: line)
     }
 }
