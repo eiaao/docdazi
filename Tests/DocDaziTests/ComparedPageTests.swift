@@ -81,6 +81,26 @@ final class ComparedPageTests: XCTestCase {
         XCTAssertEqual((style?.textBlocks.last as? NSTextTableBlock)?.table.numberOfColumns, 4)
     }
 
+    /// The cases the Windows app keeps to as well. Each row as it reads: `a→b` a changed cell, `+x` and `-x` in what came or went.
+    func testTablesWithRowsOfUnequalLength() throws {
+        struct Case: Decodable { let why: String, old: String, new: String, rows: [String] }
+        let table = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../desktop/tests/table-cases.json")
+        for one in try JSONDecoder().decode([Case].self, from: Data(contentsOf: table)) {
+            let page = page(one.old, one.new, "a.csv"), text = page.text.string as NSString
+            let rows = PageChanges.cells(of: page.text, in: NSRange(location: 0, length: page.text.length)).map { row in
+                row.map { cell -> String in
+                    let says = text.substring(with: cell).trimmingCharacters(in: .newlines)
+                    let kind = page.bands.first { NSIntersectionRange($0.range, cell).length > 0 }?.kind, parts = says.components(separatedBy: "\u{2028}").map { $0.trimmingCharacters(in: .whitespaces) }
+                    if kind == .changed { return (parts.count == 2 ? parts[0] : "") + "→" + parts[parts.count - 1] }
+                    XCTAssertEqual(parts.count, 1, one.why)
+                    return parts[0].isEmpty ? "" : (kind == .new ? "+" : kind == .gone ? "-" : "") + parts[0]
+                }.joined(separator: "|").replacingOccurrences(of: #"\|+$"#, with: "", options: .regularExpression)
+            }
+            XCTAssertEqual(rows, one.rows, one.why)
+            XCTAssertFalse(places(page).contains(""), one.why)
+        }
+    }
+
     func testATableInMarkdown() {
         let text = marked(page("| a | b |\n|---|---|\n| 1 | 2 |\n", "| a | b |\n|---|---|\n| 1 | 3 |\n"))
         XCTAssertTrue(text.contains("[~2/3~]"), text)

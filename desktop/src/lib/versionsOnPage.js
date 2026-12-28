@@ -14,6 +14,8 @@ import { Page } from './parts.js';
 const ALIKE = 0.34;
 /** With more blocks in one place, none are looked for on the other side. */
 const MOST_BLOCKS = 60;
+/** The names of the columns are looked for in as many rows. */
+const NAMES = 30;
 /** Lines that stayed are put on the page in pieces of this many. */
 const LINES = 200;
 
@@ -172,9 +174,12 @@ export class VersionsOnPage {
     const [before, after] = [rows(old), rows(now)];
     const table = element('table');
     // Without a side all of the other is new, or gone.
-    for (const row of after.length ? after : before) {
+    const shown = after.length ? after : before;
+    // Every row has all columns, as on the page of a table (fileTypes.js).
+    const width = shown.reduce((most, row) => Math.max(most, row.length), 0);
+    for (const row of shown) {
       const line = element('tr');
-      line.append(...row.map((cell) => element(table.rows.length ? 'td' : 'th', '', cell)));
+      for (let at = 0; at < width; at++) line.append(element(table.rows.length ? 'td' : 'th', '', row[at] ?? ''));
       table.append(line);
     }
     if (!before.length || !after.length) for (const row of table.rows) row.classList.add(state === 'deleted' ? 'taken' : 'fresh', 'hit');
@@ -325,68 +330,120 @@ function diffLines(old, now, changes) {
 
 const cellsOf = (row) => [...row.cells].map((cell) => cell.textContent);
 
-/** Which column of the old table each of the new one was: by name, and where the names are others by place. */
-function pairColumns(old, now) {
-  const left = new Set(old.keys());
-  const columns = now.map((name) => { const at = [...left].find((i) => old[i] === name); left.delete(at); return at; });
-  if (old.length === now.length) columns.forEach((at, i) => { if (at === undefined && left.delete(i)) columns[i] = i; });
-  return { columns, gone: [...left] };
+/** In the first rows of both, the two that have the most cells in common: mostly the names of the columns, whatever stands above them. */
+function closestRows(old, now) {
+  const kinds = (rows) => rows.slice(0, NAMES).map((row) => new Set(row.filter(Boolean)));
+  const others = kinds(now);
+  let best = { score: 0, old: 0, now: 0 };
+  kinds(old).forEach((cells, i) => others.forEach((other, j) => {
+    const score = cells.intersection(other).size;
+    if (score > best.score || (score && score === best.score && i + j < best.old + best.now)) best = { score, old: i, now: j };
+  }));
+  return best;
+}
+
+/** The columns of both tables beside each other, `{ old, now }`: one that went has no `now`, one that came no `old`. */
+function columnsOf(old, now, closest) {
+  // A blank is like no other.
+  const names = (row, width, side) => Array.from({ length: width }, (_, at) => row[at] || `\0${side}${at}`);
+  const widthOf = (rows) => rows.reduce((most, row) => Math.max(most, row.length), 0);
+  const columns = [];
+  let [a, b, went, came] = [0, 0, [], []];
+  const settle = () => {
+    // As many as before in the same place are those, with other names or cells. Else what they hold has to tell.
+    let from = 0;
+    for (const at of went) {
+      const to = went.length === came.length ? from : came.findIndex((other, i) => i >= from && holdsTheSame(old, at, now, other));
+      if (to < 0) { columns.push({ old: at }); continue; }
+      columns.push(...came.slice(from, to).map((other) => ({ now: other })), { old: at, now: came[to] });
+      from = to + 1;
+    }
+    columns.push(...came.slice(from).map((other) => ({ now: other })));
+    [went, came] = [[], []];
+  };
+  for (const { added, removed, value } of diffArrays(names(old[closest.old], widthOf(old), 'a'), names(now[closest.now], widthOf(now), 'b'))) {
+    if (!added && !removed) settle();
+    for (const _ of value) {
+      if (removed) went.push(a++); else if (added) came.push(b++); else columns.push({ old: a++, now: b++ });
+    }
+  }
+  settle();
+  return columns;
+}
+
+/** Whether most of what stood in a column of the old table stands in one of the new. */
+function holdsTheSame(old, at, now, other) {
+  const left = new Map();
+  let [all, same] = [0, 0];
+  for (const { [other]: cell } of now) if (cell) left.set(cell, (left.get(cell) ?? 0) + 1);
+  for (const { [at]: cell } of old) {
+    if (!cell) continue;
+    all++;
+    if (left.get(cell)) { left.set(cell, left.get(cell) - 1); same++; }
+  }
+  return same * 2 > all;
 }
 
 /** Marks in `table` what differs from the rows it had. Columns and rows that went are put back, struck through. */
 function compareRows(old, table) {
   const rows = [...table.rows];
   const now = rows.map(cellsOf);
-  const { columns, gone } = pairColumns(old[0], now[0]);
-  const keys = (list, cell) => list.map((row) => columns.map((at, i) => (at === undefined ? '' : cell(row, at, i) ?? '')).join('\0'));
-  const parts = diffArrays(keys(old, (row, at) => row[at]), keys(now, (row, _, i) => row[i]), { timeout: 500 }) ?? [{ removed: true, value: old }, { added: true, value: now }];
+  const closest = closestRows(old, now);
+  const columns = columnsOf(old, now, closest);
+  const kept = columns.filter((column) => column.old !== undefined && column.now !== undefined);
+  // Rows are the same or not by the columns both have.
+  const [before, after] = [old.map((row) => kept.map((column) => row[column.old] ?? '')), now.map((row) => kept.map((column) => row[column.now]))];
+  const keys = (list) => list.map((row) => row.join('\0'));
+  const parts = diffArrays(keys(before), keys(after), { timeout: 500 }) ?? [{ removed: true, value: old }, { added: true, value: now }];
   /** `[old, now]`: rows that are the same one; and before which row now those stood that went. */
-  const pairs = [[0, 0]];
+  const pairs = [];
   const cuts = [];
   let [a, b] = [0, 0];
   let place = null;
   const settle = () => {
     if (!place) return;
-    // The head is always the head.
-    const [from, start] = [Math.max(1, place.old), Math.max(1, place.now)];
-    const found = pairRows(old.slice(from, a), now.slice(start, b)).map(([i, j]) => [i + from, j + start]);
+    let { old: from, now: start } = place;
+    // With nothing put above or taken away there, the first row is the first row, whatever it says.
+    if (!from && !start && a && b && closest.old === closest.now) { pairs.push([0, 0]); [from, start] = [1, 1]; }
+    const found = pairRows(before.slice(from, a), after.slice(start, b)).map(([i, j]) => [i + from, j + start]);
     pairs.push(...found);
-    const kept = new Set(found.map(([i]) => i));
-    for (let i = from; i < a; i++) if (!kept.has(i)) cuts.push({ row: old[i], before: found.find(([other]) => other > i)?.[1] ?? b });
+    const same = new Set(found.map(([i]) => i));
+    for (let i = from; i < a; i++) if (!same.has(i)) cuts.push({ row: old[i], before: found.find(([other]) => other > i)?.[1] ?? b });
     place = null;
   };
   for (const { added, removed, value } of parts) {
     if (added || removed) { place ??= { old: a, now: b }; if (removed) a += value.length; else b += value.length; continue; }
     settle();
-    for (const _ of value) { if (a) pairs.push([a, b]); a++; b++; }
+    for (const _ of value) pairs.push([a++, b++]);
   }
   settle();
 
   const was = new Map(pairs.map(([i, j]) => [j, old[i]]));
+  // The columns that went have been stepped to once their first cell was.
+  const seen = new Set();
   rows.forEach((row, i) => {
-    const before = was.get(i);
+    const earlier = was.get(i);
+    if (!earlier) row.classList.add('fresh', 'hit');
     const cells = [...row.cells];
-    if (!before) { row.classList.add('fresh', 'hit'); return; }
-    cells.forEach((cell, column) => {
-      const at = columns[column];
-      const text = at === undefined ? undefined : before[at] ?? '';
-      if (text === (now[i][column] ?? '')) return;
+    row.replaceChildren(...columns.map((column) => {
+      const text = earlier?.[column.old] ?? '';
+      if (column.now === undefined) {
+        const cell = element(i ? 'td' : 'th', text ? 'taken' : '', text);
+        if (text && !seen.has(column)) { seen.add(column); cell.classList.add('hit'); }
+        return cell;
+      }
+      const cell = cells[column.now];
+      const says = now[i][column.now];
+      if (!earlier || says === text) return cell;
       cell.classList.add('hit', 'other');
-      if (text === undefined) { cell.replaceChildren(wrapped('ins', [...cell.childNodes])); return; }
-      if (text) cell.prepend(element('del', '', text));
-    });
+      if (column.old === undefined) cell.replaceChildren(wrapped('ins', [...cell.childNodes])); else if (text) cell.prepend(element('del', '', text));
+      return cell;
+    }));
   });
-  // Columns that went, beside the one they followed. From the end: each moves the ones after it.
-  const places = columns.map((at) => at ?? null);
-  for (const at of gone.toReversed()) {
-    const after = columns.findLastIndex((from) => from !== undefined && from < at) + 1;
-    places.splice(after, 0, at);
-    rows.forEach((row, i) => { row.insertBefore(element(i ? 'td' : 'th', i ? 'taken' : 'taken hit', was.get(i)?.[at] ?? ''), row.cells[after] ?? null); });
-  }
-  for (const { row, before } of cuts) {
+  for (const { row, before: at } of cuts) {
     const line = element('tr', 'taken hit');
-    line.append(...places.map((at) => element('td', '', at === null ? '' : row[at] ?? '')));
-    const next = rows[before];
+    line.append(...columns.map((column) => element('td', '', row[column.old] ?? '')));
+    const next = rows[at];
     (next ?? rows.at(-1)).parentNode.insertBefore(line, next ?? null);
   }
 }

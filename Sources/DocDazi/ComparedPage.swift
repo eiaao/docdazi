@@ -351,31 +351,85 @@ struct ComparedPage {
         }
     }
 
+    /// In the first rows of both, the two that have the most cells in common: mostly the names of the columns, whatever
+    /// stands above them.
+    private static func closestRows(_ old: [[String]], _ new: [[String]]) -> (old: Int, new: Int) {
+        func kinds(_ rows: [[String]]) -> [Set<String>] { rows.prefix(30).map { Set($0.filter { !$0.isEmpty }) } }
+        let others = kinds(new)
+        var best = (old: 0, new: 0), most = 0
+        for (i, cells) in kinds(old).enumerated() {
+            for (j, other) in others.enumerated() {
+                let score = cells.intersection(other).count
+                if score > most || score > 0 && score == most && i + j < best.old + best.new { (best, most) = ((i, j), score) }
+            }
+        }
+        return best
+    }
+
+    /// The columns of both tables in one order. One that both have is `changed`, whether it has the same name or not.
+    private static func columns(_ old: [[String]], _ new: [[String]], _ closest: (old: Int, new: Int)) -> [Step] {
+        /// Whether most of what stood in a column of the old table stands in one of the new.
+        func holdsTheSame(_ a: Int, _ b: Int) -> Bool {
+            let cells = old.map { $0[a] }.filter { !$0.isEmpty }
+            var left = new.reduce(into: [String: Int]()) { $0[$1[b], default: 0] += 1 }
+            let same = cells.filter { cell in
+                guard let count = left[cell], count > 0 else { return false }
+                left[cell] = count - 1
+                return true
+            }
+            return same.count * 2 > cells.count
+        }
+        // A blank is like no other.
+        func names(_ row: [String], _ side: String) -> [String] { row.enumerated().map { $1.isEmpty ? "\0\(side)\($0)" : $1 } }
+        var steps: [Step] = [], went: [Int] = [], came: [Int] = []
+        func settle() {
+            // As many as before in the same place are those, with other names or cells. Else what they hold has to tell.
+            var from = 0
+            for a in went {
+                guard let to = went.count == came.count ? from : came.indices.dropFirst(from).first(where: { holdsTheSame(a, came[$0]) }) else { steps.append(.gone(a)); continue }
+                steps += came[from..<to].map(Step.new) + [.changed(a, came[to])]
+                from = to + 1
+            }
+            steps += came.dropFirst(from).map(Step.new)
+            (went, came) = ([], [])
+        }
+        for step in match(names(old[closest.old], "a"), names(new[closest.new], "b"), isLike: { _, _ in false }) {
+            switch step {
+            case .same(let a, let b), .changed(let a, let b): settle(); steps.append(.changed(a, b))
+            case .gone(let a): went.append(a)
+            case .new(let b): came.append(b)
+            }
+        }
+        settle()
+        return steps
+    }
+
     /// Both in one table: rows and columns that went stay where they were, a cell that says something else has the old above the new.
     private mutating func addTable(_ old: NSAttributedString, _ new: NSAttributedString) {
         let before = PageChanges.cells(of: old, in: NSRange(location: 0, length: old.length)), now = PageChanges.cells(of: new, in: NSRange(location: 0, length: new.length))
         guard let oldHead = before.first, let newHead = now.first else { addWhole(old, .gone); addWhole(new, .new); return }
         func says(_ page: NSAttributedString, _ cell: NSRange) -> String { (page.string as NSString).substring(with: cell).trimmingCharacters(in: .whitespacesAndNewlines) }
         let was = before.map { $0.map { says(old, $0) } }, says = now.map { $0.map { says(new, $0) } }
-        // The head is always the first row.
-        let rows = [Step.changed(0, 0)] + Self.match(was.dropFirst().map { $0.joined(separator: "\t") }, says.dropFirst().map { $0.joined(separator: "\t") }) { a, b in
-            let a = was[a + 1], b = says[b + 1]
+        let closest = Self.closestRows(was, says), columns = Self.columns(was, says, closest)
+        // Rows are the same or not by the columns both have.
+        let both = columns.compactMap { step -> (Int, Int)? in if case .changed(let a, let b) = step { return (a, b) } else { return nil } }
+        let left = was.map { row in both.map { row[$0.0] } }, right = says.map { row in both.map { row[$0.1] } }
+        // With nothing put above or taken away there, the first row is the first row, whatever it says.
+        let first = closest.old == closest.new ? 1 : 0
+        let rows = (first == 1 ? [Step.changed(0, 0)] : []) + Self.match(left.dropFirst(first).map { $0.joined(separator: "\t") }, right.dropFirst(first).map { $0.joined(separator: "\t") }) { a, b in
+            let a = left[a + first], b = right[b + first]
             if let name = a.first, !name.isEmpty, name == b.first { return true }
             // Another name for the same row.
-            return a.count == b.count && a.count > 1 && zip(a, b).filter { $0 == $1 && !$0.isEmpty }.count * 2 >= a.count
+            return a.count > 1 && zip(a, b).filter { $0 == $1 && !$0.isEmpty }.count * 2 >= a.count
         }.map { step in
             switch step {
-            case .same(let a, let b), .changed(let a, let b): return .changed(a + 1, b + 1)
-            case .gone(let a): return .gone(a + 1)
-            case .new(let b): return .new(b + 1)
+            case .same(let a, let b), .changed(let a, let b): return .changed(a + first, b + first)
+            case .gone(let a): return .gone(a + first)
+            case .new(let b): return .new(b + first)
             }
         }
-        let kept = rows.compactMap { step -> (Int, Int)? in if case .changed(let a, let b) = step { return (a, b) } else { return nil } }
-        let columns = Self.match(was[0], says[0]) { a, b in
-            // Another heading over the same column.
-            let body = kept.dropFirst()
-            return body.isEmpty ? oldHead.count == newHead.count && a == b : body.filter { was[$0.0][a] == says[$0.1][b] }.count * 2 > body.count
-        }
+        // A column that went or came is gone to where it first says something.
+        var seen: Set<Int> = []
         let grid = Grid(new, rows: now, columns: columns.count)
         for (row, step) in rows.enumerated() {
             var own: NSRange?
@@ -392,12 +446,17 @@ struct ComparedPage {
                 case (.new(let b), .same(_, let c)), (.new(let b), .changed(_, let c)), (.new(let b), .new(let c)): (cell, kind) = (part(new, now[b][c]), .new)
                 case (.new, .gone): (cell, kind) = (empty(), .new)
                 case (.same(let a, _), .gone(let c)), (.changed(let a, _), .gone(let c)):
-                    (cell, kind) = (part(old, before[a][c]), .gone)
+                    cell = part(old, before[a][c])
+                    // A row that did not go so far, such as a title.
+                    guard !was[a][c].isEmpty else { kind = nil; break }
+                    kind = .gone
                     Self.strike(cell)
-                    isPlace = row == 0
+                    isPlace = seen.insert(column).inserted
                 case (.same(_, let b), .new(let c)), (.changed(_, let b), .new(let c)):
-                    (cell, kind) = (part(new, now[b][c]), .new)
-                    isPlace = row == 0
+                    cell = part(new, now[b][c])
+                    guard !says[b][c].isEmpty else { kind = nil; break }
+                    kind = .new
+                    isPlace = seen.insert(column).inserted
                 case (.same(let a, let b), .same(let c, let d)), (.same(let a, let b), .changed(let c, let d)), (.changed(let a, let b), .same(let c, let d)), (.changed(let a, let b), .changed(let c, let d)):
                     cell = part(new, now[b][d])
                     guard was[a][c] != says[b][d] else { kind = nil; break }

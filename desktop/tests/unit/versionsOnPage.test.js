@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { VersionsOnPage } from '../../src/lib/versionsOnPage.js';
+import tables from '../table-cases.json';
 import { compareTexts } from '../../src/platform/memory.js';
 
 /** The article for two versions of a file. */
@@ -64,6 +65,21 @@ describe('two versions on one page', () => {
     expect([...article.querySelectorAll('tr')].map((row) => [row.className.replace(' hit', ''), [...row.cells].map((cell) => cell.textContent).join('|')])).toEqual([
       ['', 'id|old|n|new'], ['', '1|x|10|p'], ['taken', '2|y|20|'], ['', '3|z|3033|q'], ['fresh', '4||40|r'],
     ]);
+  });
+
+  /** A row as the cases write it: `a→b` a changed cell, `+x` and `-x` in what came or went. */
+  const written = (row) => [...row.cells].map((cell) => {
+    const [old, now] = [cell.querySelector('del')?.textContent ?? '', [...cell.childNodes].filter((node) => node.localName !== 'del').map((node) => node.textContent).join('')];
+    const sign = row.matches('.taken') || cell.matches('.taken') ? '-' : row.matches('.fresh') || cell.querySelector('ins') ? '+' : '';
+    if (cell.matches('.other') && !sign) return `${old}→${now}`;
+    expect(old).toBe('');
+    return now && sign + now;
+  }).join('|').replace(/\|+$/, '');
+  it.each(tables)('$why', ({ old, new: now, rows }) => {
+    const { article, page } = draw(old, now, { kind: 'csv' });
+    expect([...article.querySelectorAll('tr')].map(written)).toEqual(rows);
+    page.step(1);
+    expect(article.querySelector('.current').textContent).not.toBe('');
   });
 
   it('the next place comes round again', () => {
