@@ -865,7 +865,8 @@ private struct OutlineList: View {
             if items.isEmpty {
                 Text(store.t("Los títulos aparecerán aquí.")).font(.system(size: 12)).foregroundStyle(palette.faint).padding(8)
             } else {
-                VStack(alignment: .leading, spacing: 1) {
+                // Only the rows in view: with one for each of a few thousand headings, the whole window slowed down.
+                LazyVStack(alignment: .leading, spacing: 1) {
                     ForEach(visible) { item in
                         row(item, active: active == item.id, parent: parents.contains(item.id), depth: min(4, item.level - minLevel))
                     }
