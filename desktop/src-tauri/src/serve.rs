@@ -4,20 +4,30 @@
 //!
 //! `{"id":1,"command":"seen_size"}` → `{"id":1,"result":0}` or `{"id":1,"error":{"code":"io","message":"…"}}`
 //!
+//! It says by itself `{"event":"notes-changed"}`, and `{"event":"open","name":"…","path":"…","folder":"…"}` when an AI
+//! wants a file shown in the window of that folder, which the app answers with `opened`.
+//!
 //! What notes something is done in the order it was asked for. The rest may take long and runs beside that.
 
+use crate::cli;
+use crate::connect;
+use crate::ear;
 use crate::error::{AppError, AppResult};
 use crate::folder::Names;
+use crate::inbox::{Event, Inbox, Lang, Note};
 use crate::pathkey;
+use crate::place::Place;
 use crate::seen::{Based, Looked, Seen};
 use crate::services::lock_data_dir;
+use crate::session::{SessionData, Snapshot, WindowLayout};
+use crate::store::{self, Prefs};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 #[derive(Deserialize)]
@@ -44,40 +54,169 @@ enum Command {
     Saved { path: String, based: Option<String>, bytes: String },
     /// The app has put a file there that no document holds: a picture, a copy, a page that was exported.
     Made { path: String },
+    /// The working folders of the windows, whenever they change: what an AI may reach, now and while the app is closed.
+    Folders { folders: Vec<String> },
+    /// Whether a file an AI asked for is shown now.
+    Opened { name: String, opened: bool },
+    NotesOverview { lang: Lang },
+    BeginNote { path: String, text: String, place: Place },
+    KeepNoteDraft { words: String },
+    DropNoteDraft,
+    AddNote { words: String },
+    EditNote { id: u32, words: String },
+    AskAgain { id: u32, words: String },
+    SolveNote { id: u32, solved: bool },
+    RemoveNote { id: u32 },
+    RestoreNote { note: Note },
+    ChooseAi { folder: String, session: String },
+    LocateNotes { path: String, text: String },
+    HandOver { ids: Vec<u32>, to: String, lang: Lang },
+    NotesAsText { ids: Vec<u32>, lang: Lang },
+    NotesCopied { ids: Vec<u32> },
+    HowToConnect,
+}
+
+struct Served {
+    data: PathBuf,
+    seen: Seen,
+    inbox: Inbox,
+    folders: Mutex<Vec<String>>,
+}
+
+impl Served {
+    /// For the command line while the app is closed, where the Windows app leaves the same (session.rs).
+    fn keep_folders(&self, folders: Vec<String>) -> AppResult<()> {
+        let mut own = self.folders.lock().expect("folders");
+        let windows = folders.iter().enumerate().map(|(at, folder)| {
+            let rest = serde_json::Map::from_iter([("workspace".to_string(), Value::from(folder.clone()))]);
+            WindowLayout { label: format!("doc-{}", at + 1), seq: 1, snapshot: Snapshot { panes: Vec::new(), rest } }
+        });
+        let path = self.data.join("session.json");
+        store::save_json(&path, &SessionData { windows: windows.collect(), pending_opens: Vec::new() }).map_err(|e| AppError::io_at(e, path.display()))?;
+        *own = folders;
+        Ok(())
+    }
+
+    /// The setting, for the command line as well.
+    fn keep_switch(&self, on: bool) -> AppResult<()> {
+        let path = self.data.join("prefs.json");
+        let mut prefs: Prefs = store::load_json(&path)?;
+        if crate::services::follows_changes(&prefs) != on {
+            prefs.values.insert("trackChanges".into(), on.into());
+            store::save_json(&path, &prefs).map_err(|e| AppError::io_at(e, path.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Takes in what came for the app, and answers what the command line asks.
+    fn hear(self: &Arc<Self>) -> AppResult<ear::News> {
+        for (name, event) in self.inbox.receive()? {
+            let served = self.clone();
+            // A look at a large folder does not hold up the rest.
+            thread::spawn(move || {
+                let folders = served.folders.lock().expect("folders").clone();
+                let answer = match event {
+                    Event::Open { path } => match cli::folder_of(&folders, &path) {
+                        Some(folder) => return say(json!({ "event": "open", "name": name, "path": path, "folder": folder })),
+                        None => json!({ "opened": false }),
+                    },
+                    Event::Changes { folder } => serde_json::to_value(cli::changes(&served.seen, &served.inbox.desk(), &folders, &folder)).expect("a report serializes"),
+                    Event::Got { .. } | Event::Reply { .. } => Value::Null,
+                };
+                if let Err(err) = served.inbox.answer(&name, &answer) {
+                    eprintln!("DocDazi: {name}: {err}");
+                }
+            });
+        }
+        ear::news(&self.inbox)
+    }
+}
+
+fn tell() {
+    say(json!({ "event": "notes-changed" }));
 }
 
 impl Command {
     fn notes(&self) -> bool {
-        matches!(self, Command::MarkSeen { .. } | Command::UndoSeen { .. } | Command::ClearSeen | Command::TrackChanges { .. } | Command::Saved { .. } | Command::Made { .. })
+        !matches!(
+            self,
+            Command::UnseenFiles { .. } | Command::CompareSeen { .. } | Command::SeenSize | Command::Hash { .. } | Command::NotesOverview { .. } | Command::LocateNotes { .. } | Command::NotesAsText { .. } | Command::HowToConnect
+        )
     }
 
-    fn run(self, seen: &Seen) -> AppResult<Value> {
+    fn run(self, served: &Served) -> AppResult<Value> {
         fn of(found: impl Serialize) -> AppResult<Value> {
             serde_json::to_value(found).map_err(|e| AppError::new("io", e.to_string()))
         }
+        /// Every window is told when a remark changes.
+        fn changed(found: AppResult<impl Serialize>) -> AppResult<Value> {
+            let found = found?;
+            tell();
+            of(found)
+        }
         let read = |bytes: String| STANDARD.decode(bytes).map_err(|e| AppError::invalid(e.to_string()));
+        let Served { seen, inbox, .. } = served;
         match self {
-            Command::UnseenFiles { folder, names } => of(seen.unlooked(&folder, &names)?),
+            Command::UnseenFiles { folder, names } => {
+                let found = seen.unlooked(&folder, &names)?;
+                // For `docdazi changes` while the app is closed.
+                inbox.know(|desk| desk.names = Some(names))?;
+                of(found)
+            }
             Command::CompareSeen { folder, path, hash, text } => of(seen.compare(&folder, &path, &hash, text.as_deref())?),
             Command::MarkSeen { folder, files } => of(seen.see(&folder, files)?),
             Command::UndoSeen { folder } => of(seen.unsee(&folder)?),
             Command::SeenSize => of(seen.size()?),
             Command::ClearSeen => of(seen.clear()?),
-            Command::TrackChanges { on } => of(seen.switch(on)?),
+            Command::TrackChanges { on } => {
+                served.keep_switch(on)?;
+                of(seen.switch(on)?)
+            }
             Command::Hash { bytes } => of(crate::disk::hash(&read(bytes)?)),
             Command::Made { path } => of(seen.saving(&pathkey::normalize(&path)?, Based::Own, || Ok(()))?),
             Command::Saved { path, based, bytes } => of(seen.saved(&pathkey::normalize(&path)?, based.as_deref().map_or(Based::Own, Based::On), &read(bytes)?)),
+            Command::Folders { folders } => of(served.keep_folders(folders)?),
+            Command::Opened { name, opened } => of(inbox.answer(&name, &json!({ "opened": opened }))?),
+            Command::NotesOverview { lang } => {
+                inbox.know(|desk| desk.lang = lang)?;
+                of(inbox.overview()?)
+            }
+            Command::BeginNote { path, text, place } => changed(inbox.begin(&path, &text, place)),
+            Command::KeepNoteDraft { words } => of(inbox.keep_draft(Some(&words))?),
+            Command::DropNoteDraft => changed(inbox.keep_draft(None)),
+            Command::AddNote { words } => changed(inbox.add(&words)),
+            Command::EditNote { id, words } => changed(inbox.edit(id, &words)),
+            Command::AskAgain { id, words } => changed(inbox.more(id, &words)),
+            Command::SolveNote { id, solved } => changed(inbox.solve(id, solved)),
+            Command::RemoveNote { id } => changed(inbox.remove(id)),
+            Command::RestoreNote { note } => changed(inbox.restore(note)),
+            Command::ChooseAi { folder, session } => changed(inbox.choose(&folder, &session)),
+            Command::LocateNotes { path, text } => of(inbox.locate(&path, &text)?),
+            Command::HandOver { ids, to, lang } => changed(inbox.hand_over(&ids, &to, lang)),
+            Command::NotesAsText { ids, lang } => of(inbox.clipboard(&ids, lang)?),
+            Command::NotesCopied { ids } => changed(inbox.copied(&ids)),
+            Command::HowToConnect => of(json!({ "command": format!("{} connect", connect::command(&cli::Caller::default())?), "stays": connect::stays()? })),
         }
     }
 }
 
+/// The app is gone when nobody reads: the end of the input says so too.
+fn say(line: Value) {
+    let _ = writeln!(io::stdout().lock(), "{line}");
+}
+
 fn answer(id: u64, result: AppResult<Value>) {
-    let line = match result {
+    say(match result {
         Ok(result) => json!({ "id": id, "result": result }),
         Err(error) => json!({ "id": id, "error": error }),
-    };
-    // The app is gone when nobody reads: the end of the input says so too.
-    let _ = writeln!(io::stdout().lock(), "{line}");
+    });
+}
+
+/// What starts the app: what this program is inside of.
+fn app() -> io::Result<String> {
+    let exe = std::env::current_exe()?;
+    let bundle = exe.ancestors().find(|path| path.extension().is_some_and(|e| e == "app"));
+    Ok(bundle.unwrap_or(&exe).to_string_lossy().into_owned())
 }
 
 pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
@@ -97,20 +236,29 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
 
 fn serve(data: &Path, on: bool) -> AppResult<()> {
     let _lock = lock_data_dir(data)?;
-    let seen = Arc::new(Seen::open(data, on));
-    println!("{}", json!({ "ready": env!("CARGO_PKG_VERSION") }));
+    // Until the app says which are open, those it had last: it decides itself what it can show.
+    let last: SessionData = store::load_json(&data.join("session.json"))?;
+    let served = Arc::new(Served { data: data.into(), seen: Seen::open(data, on), inbox: Inbox::open(data)?, folders: Mutex::new(cli::folders(&last)) });
+    served.keep_switch(on)?;
+    let app = app()?;
+    served.inbox.know(|desk| desk.exe = app)?;
+    say(json!({ "ready": env!("CARGO_PKG_VERSION") }));
+    let hears = served.clone();
+    if let Err(err) = ear::listen(served.inbox.dir(), move || hears.hear(), tell) {
+        eprintln!("DocDazi: inbox: {err}");
+    }
     let (notes, waiting) = channel::<Request>();
     let noting = {
-        let seen = seen.clone();
-        thread::spawn(move || waiting.into_iter().for_each(|request| answer(request.id, request.command.run(&seen))))
+        let served = served.clone();
+        thread::spawn(move || waiting.into_iter().for_each(|request| answer(request.id, request.command.run(&served))))
     };
     for line in io::stdin().lock().lines() {
         let request: Request = serde_json::from_str(&line?).map_err(|e| AppError::invalid(e.to_string()))?;
         if request.command.notes() {
             notes.send(request).expect("the other end lives as long");
         } else {
-            let seen = seen.clone();
-            thread::spawn(move || answer(request.id, request.command.run(&seen)));
+            let served = served.clone();
+            thread::spawn(move || answer(request.id, request.command.run(&served)));
         }
     }
     // The app wrote what it asked to note: that is still done, and nothing else waited for.

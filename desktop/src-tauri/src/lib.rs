@@ -9,6 +9,8 @@ mod commands;
 mod compare;
 mod connect;
 mod disk;
+#[cfg(any(feature = "app", target_os = "macos"))]
+mod ear;
 mod encoding;
 mod error;
 mod folder;
@@ -30,7 +32,7 @@ mod print;
 mod recovery;
 mod registry;
 mod seen;
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 mod serve;
 mod services;
 mod session;

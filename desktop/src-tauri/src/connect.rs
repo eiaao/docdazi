@@ -154,6 +154,11 @@ Rules:
     )
 }
 
+/// The settings from before DocDazi was there.
+fn backup_of(settings: &Path) -> PathBuf {
+    settings.with_extension("json.before-docdazi")
+}
+
 struct Step {
     path: PathBuf,
     /// What to say of it, and the text of it; none: it goes.
@@ -173,6 +178,42 @@ fn current(path: &Path, shown: &str, lang: Lang) -> AppResult<Option<String>> {
     fs::read_to_string(path).map(Some).map_err(|e| AppError::io_at(e, shown))
 }
 
+/// On macOS nothing of the connection stays behind: the settings are the very file they were, where nothing else
+/// changed in them since.
+const LEAVES_NOTHING: bool = cfg!(target_os = "macos");
+
+/// Whether the app runs from where it will not be next time: a disk image, or the read-only place macOS starts a
+/// downloaded app in until it is moved (App Translocation).
+#[cfg(target_os = "macos")]
+fn is_passing(exe: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    /// `struct statvfs` of <sys/statvfs.h>.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Volume {
+        sizes: [u64; 2],
+        counts: [u32; 6],
+        id: u64,
+        flags: u64,
+        name_max: u64,
+    }
+    extern "C" {
+        fn statvfs(path: *const std::ffi::c_char, volume: *mut Volume) -> i32;
+    }
+    const READ_ONLY: u64 = 1; // ST_RDONLY
+    let path = std::ffi::CString::new(exe.as_os_str().as_bytes()).expect("a path has no zero in it");
+    let mut volume = Volume::default();
+    // SAFETY: the path ends in zero and is only read; what is written is as large as it is declared by the system.
+    let read_only = unsafe { statvfs(path.as_ptr(), &mut volume) } == 0 && volume.flags & READ_ONLY != 0;
+    read_only || exe.components().any(|part| part.as_os_str() == "AppTranslocation")
+}
+
+/// Whether the app can be connected from where it is now.
+#[cfg(target_os = "macos")]
+pub fn stays() -> io::Result<bool> {
+    Ok(!is_passing(&std::env::current_exe()?))
+}
+
 fn plan(caller: &Caller, lang: Lang, connect: bool) -> AppResult<Vec<Step>> {
     let home = Path::new(&caller.home);
     let claude = if caller.claude.is_empty() { home.join(".claude") } else { PathBuf::from(&caller.claude) };
@@ -181,6 +222,10 @@ fn plan(caller: &Caller, lang: Lang, connect: bool) -> AppResult<Vec<Step>> {
     let command = command(caller)?;
 
     let exe = std::env::current_exe()?;
+    #[cfg(target_os = "macos")]
+    if connect && is_passing(&exe) {
+        return Err(AppError::new("told", format!("{}{}", lang.pick("文档搭子现在从一个临时位置运行，这个位置以后会失效，所以没有写任何东西。请让用户退出文档搭子，把它移到“应用程序”文件夹，从那里打开，再重新接入。位置：", "DocDazi runs from a place that will not be there later, so nothing was written. Ask the user to quit DocDazi, move it to the Applications folder, open it from there, and connect again. The place: "), exe.display())));
+    }
     let script = home.join(".local").join("bin").join("docdazi");
     let hook = if caller.wsl.is_some() {
         let own = caller.shown(&exe.to_string_lossy()).replace('\'', r"'\''");
@@ -216,7 +261,18 @@ fn plan(caller: &Caller, lang: Lang, connect: bool) -> AppResult<Vec<Step>> {
         let ours = json!({ "hooks": { "SessionStart": [{ "hooks": [hook] }], "Stop": [{ "hooks": [hook] }] }, "permissions": { "allow": rules } });
         let what = if connect { lang.pick("加进去下面这些，别的不变", "these are added, everything else stays") } else { lang.pick("去掉文档搭子的钩子和放行规则，别的不变", "DocDazi's hooks and permissions go, everything else stays") };
         let pretty = |value: &Value| serde_json::to_string_pretty(value).expect("settings serialize") + "\n";
-        steps.push(Step { path, what, shown: if connect { pretty(&ours) } else { String::new() }, text: Some(pretty(&after)) });
+        let kept = backup_of(&path);
+        let was = if !connect && LEAVES_NOTHING { current(&kept, &shown(&kept), lang)? } else { None };
+        let same = was.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok()).is_some_and(|was| was == after);
+        let text = match was {
+            Some(was) if same => Some(was),
+            None if !connect && LEAVES_NOTHING && after == json!({}) => None,
+            _ => Some(pretty(&after)),
+        };
+        steps.push(Step { path, what, shown: if connect { pretty(&ours) } else { String::new() }, text });
+        if same {
+            steps.push(Step { path: kept, what: "", shown: String::new(), text: None });
+        }
     }
 
     let path = claude.join("skills").join("docdazi").join("SKILL.md");
@@ -243,16 +299,21 @@ pub fn run(caller: &Caller, lang: Lang, connect: bool, write: bool) -> AppResult
                 fs::remove_file(&step.path).map_err(|e| AppError::io_at(e, &path))?;
                 // Its own folder goes with it.
                 if step.path.ends_with("docdazi/SKILL.md") {
-                    fs::remove_dir(step.path.parent().expect("in a folder")).map_err(|e| AppError::io_at(e, &path))?;
+                    let own = step.path.parent().expect("in a folder");
+                    fs::remove_dir(own).map_err(|e| AppError::io_at(e, &path))?;
+                    let skills = own.parent().expect("in a folder");
+                    if LEAVES_NOTHING && fs::read_dir(skills).is_ok_and(|mut others| others.next().is_none()) {
+                        fs::remove_dir(skills).map_err(|e| AppError::io_at(e, skills.display()))?;
+                    }
                 }
             }
             out += &format!("{}{path}\n", if write { lang.pick("已删除 ", "Deleted ") } else { lang.pick("会删除 ", "Would delete ") });
             continue;
         };
         if write {
-            if step.path.ends_with("settings.json") {
+            if step.path.ends_with("settings.json") && (connect || !LEAVES_NOTHING) {
                 // Once, from before DocDazi was there.
-                let backup = step.path.with_extension("json.before-docdazi");
+                let backup = backup_of(&step.path);
                 if step.path.exists() && !backup.exists() {
                     fs::copy(&step.path, &backup).map_err(|e| AppError::io_at(e, backup.display()))?;
                     out += &format!("{}{}\n", lang.pick("原来的设置留了一份：", "The settings as they were: "), caller.shown(&backup.to_string_lossy()));
@@ -342,8 +403,90 @@ mod tests {
         run(&caller, Lang::En, false, true).unwrap();
         assert_eq!(fs::read_to_string(&settings).unwrap(), SETTINGS);
         assert!(!home.path().join(".local/bin/docdazi").exists() && !home.path().join(".claude/skills/docdazi").exists());
-        assert_eq!(fs::read_to_string(home.path().join(".claude/settings.json.before-docdazi")).unwrap(), SETTINGS);
+        assert_eq!(fs::read_to_string(home.path().join(".claude/settings.json.before-docdazi")).ok().as_deref(), (!LEAVES_NOTHING).then_some(SETTINGS));
         assert!(run(&caller, Lang::En, false, true).unwrap().contains("nothing"));
+    }
+
+    /// Every file below, with its text.
+    #[cfg(target_os = "macos")]
+    fn all_in(dir: &Path) -> Vec<(String, String)> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            found.push((path.to_string_lossy().into_owned(), if path.is_dir() { String::new() } else { fs::read_to_string(&path).unwrap() }));
+            if path.is_dir() {
+                found.extend(all_in(&path));
+            }
+        }
+        found.sort();
+        found
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn nothing_stays_behind_on_macos() {
+        // Written by hand, with spaces of its own.
+        let own = "{ \"model\":\"opus\",\n\n  \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]}]} }";
+        for settings in [None, Some("{}"), Some(own)] {
+            let home = tempfile::tempdir().unwrap();
+            let caller = Caller { home: home.path().to_string_lossy().into_owned(), ..Caller::default() };
+            fs::create_dir(home.path().join(".claude")).unwrap();
+            if let Some(text) = settings {
+                fs::write(home.path().join(".claude/settings.json"), text).unwrap();
+            }
+            let before = all_in(home.path());
+            let shown = run(&caller, Lang::Zh, true, false).unwrap();
+            assert_eq!(all_in(home.path()), before);
+            run(&caller, Lang::Zh, true, true).unwrap();
+            let written = all_in(home.path());
+            assert_ne!(written, before);
+            // What it said it would write is what it wrote.
+            let value: Value = serde_json::from_str(&fs::read_to_string(home.path().join(".claude/settings.json")).unwrap()).unwrap();
+            let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+            let hook = value["hooks"]["Stop"].as_array().unwrap().last().unwrap()["hooks"][0].clone();
+            assert_eq!(hook, json!({ "type": "command", "command": exe, "args": ["hook"], "asyncRewake": true, "timeout": TIMEOUT }));
+            assert!(shown.contains(&exe) && shown.contains(&skill(&command(&caller).unwrap(), Lang::Zh)), "{shown}");
+            assert!(run(&caller, Lang::Zh, true, true).unwrap().contains("已经接好"));
+            assert_eq!(all_in(home.path()), written, "a second time writes nothing");
+            run(&caller, Lang::Zh, false, false).unwrap();
+            assert_eq!(all_in(home.path()), written);
+            run(&caller, Lang::Zh, false, true).unwrap();
+            assert_eq!(all_in(home.path()), before);
+        }
+    }
+
+    /// What the user changed in the meantime stays, and so does the copy from before.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn other_changes_since_stay() {
+        let home = tempfile::tempdir().unwrap();
+        let caller = Caller { home: home.path().to_string_lossy().into_owned(), ..Caller::default() };
+        let path = home.path().join(".claude/settings.json");
+        inbox::write(&path, br#"{"model":"opus"}"#).unwrap();
+        run(&caller, Lang::Zh, true, true).unwrap();
+        fs::write(&path, fs::read_to_string(&path).unwrap().replace("opus", "sonnet")).unwrap();
+        run(&caller, Lang::Zh, false, true).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&fs::read_to_string(&path).unwrap()).unwrap(), json!({ "model": "sonnet" }));
+        assert_eq!(fs::read_to_string(backup_of(&path)).unwrap(), r#"{"model":"opus"}"#);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_place_that_will_be_gone_is_told_from_one_that_stays() {
+        assert!(!is_passing(&std::env::current_exe().unwrap()));
+        assert!(!is_passing(Path::new("/Applications/not there/Doc Dazi.app/Contents/Helpers/docdazi")));
+        assert!(is_passing(Path::new("/private/var/folders/xy/T/AppTranslocation/0F-1/d/DocDazi.app/Contents/Helpers/docdazi")));
+        // The system's own volume is read only, as a disk image is.
+        assert!(is_passing(Path::new("/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder")));
+    }
+
+    #[test]
+    fn a_path_with_spaces_is_one_word() {
+        let command = quoted("/Applications/Doc Dazi's.app/Contents/Helpers/docdazi");
+        assert_eq!(command, r"'/Applications/Doc Dazi'\''s.app/Contents/Helpers/docdazi'");
+        assert!(rules(&command).iter().all(is_our_rule));
+        #[cfg(unix)]
+        assert_eq!(std::process::Command::new("sh").args(["-c", &format!("printf %s {command}")]).output().unwrap().stdout, b"/Applications/Doc Dazi's.app/Contents/Helpers/docdazi");
     }
 
     #[test]

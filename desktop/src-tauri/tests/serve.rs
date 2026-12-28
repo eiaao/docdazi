@@ -1,10 +1,11 @@
 //! `docdazi serve` as the macOS app runs it: a program of its own, asked in lines of JSON.
-#![cfg(unix)]
+#![cfg(target_os = "macos")]
 
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -12,13 +13,15 @@ struct Served {
     child: Child,
     input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
+    /// What it said by itself while an answer was waited for.
+    news: VecDeque<Value>,
 }
 
 impl Served {
     fn start(data: &Path) -> Served {
         let mut child = Command::new(env!("CARGO_BIN_EXE_docdazi-cli")).arg("serve").arg(data).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (input, output) = (child.stdin.take(), BufReader::new(child.stdout.take().unwrap()));
-        Served { child, input, output }
+        Served { child, input, output, news: VecDeque::new() }
     }
 
     fn read(&mut self) -> Value {
@@ -33,7 +36,50 @@ impl Served {
 
     fn ask(&mut self, request: Value) -> Value {
         self.write(request);
-        self.read()
+        loop {
+            let line = self.read();
+            if line["event"].is_null() {
+                return line;
+            }
+            self.news.push_back(line);
+        }
+    }
+
+    /// Asks for a result that has to be there.
+    fn get(&mut self, command: &str, mut fields: Value) -> Value {
+        fields["id"] = 1.into();
+        fields["command"] = command.into();
+        let mut answer = self.ask(fields);
+        assert!(answer["error"].is_null(), "{command}: {answer}");
+        answer["result"].take()
+    }
+
+    fn hears(&mut self, event: &str) -> Value {
+        loop {
+            let line = match self.news.pop_front() {
+                Some(line) => line,
+                None => self.read(),
+            };
+            if line["event"] == event {
+                return line;
+            }
+        }
+    }
+
+    fn overview(&mut self) -> Value {
+        self.get("notes_overview", json!({ "lang": "en" }))
+    }
+
+    fn until(&mut self, what: &str, test: impl Fn(&Value) -> bool) -> Value {
+        let since = Instant::now();
+        loop {
+            let now = self.overview();
+            if test(&now) {
+                return now;
+            }
+            assert!(since.elapsed() < Duration::from_secs(25), "{what}: {now}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     fn ends(&mut self) -> i32 {
@@ -108,4 +154,166 @@ fn answers_and_ends_with_the_app() {
     let mut last = Served::start(&data);
     last.read();
     assert_eq!(last.ask(list)["result"]["files"][0]["count"], 1);
+}
+
+/// The app with a folder open, and the command line beside it.
+struct Room {
+    dir: tempfile::TempDir,
+    data: PathBuf,
+    work: PathBuf,
+    file: PathBuf,
+}
+
+const TEXT: &str = "# Plan\n\nfirst\n\nTea costs 331\n";
+
+impl Room {
+    fn new() -> Room {
+        let dir = tempfile::tempdir().unwrap();
+        // As the system names it, and as an AI in it does.
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let (data, work) = (root.join("data"), root.join("my work"));
+        fs::create_dir(&work).unwrap();
+        fs::write(work.join("plan.md"), TEXT).unwrap();
+        fs::write(work.join(".env"), "KEY=hush\n").unwrap();
+        fs::write(root.join("other.md"), "x\n").unwrap();
+        Room { file: work.join("plan.md"), dir, data, work }
+    }
+
+    fn app(&self) -> Served {
+        let mut served = Served::start(&self.data);
+        served.read();
+        served.get("folders", json!({ "folders": [self.work] }));
+        served.get("unseen_files", json!({ "folder": self.work, "names": { "extensions": ["md"], "names": [], "prefixes": [".env"], "generated": [] } }));
+        served.overview();
+        served
+    }
+
+    fn cli(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_docdazi-cli"));
+        command.env("DOCDAZI_DATA", &self.data).env_remove("CLAUDE_CODE_ENTRYPOINT").current_dir(&self.work);
+        command
+    }
+
+    fn runs(&self, args: &[&str]) -> Result<String, String> {
+        let done = self.cli().args(args).output().unwrap();
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+        if done.status.success() { Ok(text(done.stdout)) } else { Err(text(done.stderr)) }
+    }
+
+    /// Claude Code runs this when it starts and when it is done.
+    fn hook(&self, id: &str, source: &str) -> Child {
+        let input = json!({ "session_id": id, "cwd": self.work, "hook_event_name": "SessionStart", "source": source });
+        let mut child = self.cli().arg("hook").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+        child
+    }
+
+    fn note(&self, served: &mut Served, words: &str) -> u64 {
+        served.get("begin_note", json!({ "path": self.file, "text": TEXT, "place": { "start": 4, "end": 5, "quote": "331" } }));
+        served.get("add_note", json!({ "words": words }))["id"].as_u64().unwrap()
+    }
+}
+
+fn presence(book: &Value) -> &Value {
+    &book["sessions"][0]["presence"]
+}
+
+/// From the remark to the answer, with the app and the command line as they are.
+#[test]
+fn an_idle_ai_is_woken_and_answers() {
+    let room = Room::new();
+    let mut app = room.app();
+    let hook = room.hook("one", "startup");
+    let book = app.until("it waits", |book| presence(book) == "waiting");
+    let key = book["sessions"][0]["key"].as_str().unwrap().to_string();
+    assert!(key.starts_with(&format!("mac-{}-", std::process::id())), "{key}");
+    assert_eq!(book["sessions"][0]["name"], json!("Claude Code · my work"));
+
+    let ids = [room.note(&mut app, "make it 313"), room.note(&mut app, "in euros")];
+    app.get("hand_over", json!({ "ids": ids, "to": key, "lang": "en" }));
+    let woken = hook.wait_with_output().unwrap();
+    assert_eq!(woken.status.code(), Some(2), "this is what wakes Claude Code");
+    let said = String::from_utf8(woken.stderr).unwrap();
+    assert!(said.contains(r#""user_comment":"make it 313""#) && said.contains(r#""file":"plan.md""#) && said.contains("comments --got 1 2"), "{said}");
+    // It has them and works; that it received them it has not said.
+    let book = app.until("it works", |book| presence(book) == "busy");
+    assert_eq!((&book["notes"][0]["state"], &book["untaken"]), (&json!("sent"), &json!([])));
+
+    assert_eq!(room.runs(&["comments", "--got", "1", "2"]).unwrap(), "Confirmed: 1 2\n");
+    app.until("received", |book| book["notes"][1]["state"] == "got");
+    assert_eq!(room.runs(&["reply", "1", "now <b>313</b>"]).unwrap(), "Answered. Still to answer: 2\n");
+    let book = app.until("answered", |book| book["notes"][0]["state"] == "replied");
+    assert_eq!(book["notes"][0]["messages"][1]["text"], "now <b>313</b>");
+    // Closed in between, it is told of what came meanwhile.
+    drop(app);
+    assert_eq!(room.runs(&["reply", "2", "done"]).unwrap(), "Answered. Nothing is left.\n");
+    let mut app = room.app();
+    app.until("answered while it was closed", |book| book["notes"][1]["state"] == "replied");
+
+    // Done with its work it waits again; after /clear another one waits in its place.
+    let first = room.hook("one", "");
+    app.until("it waits again", |book| presence(book) == "waiting");
+    let mut second = room.hook("two", "clear");
+    assert!(first.wait_with_output().unwrap().status.success(), "the one before ends without a word");
+    let book = app.until("the new conversation", |book| book["sessions"][0]["id"] == "two");
+    assert_eq!((book["sessions"].as_array().unwrap().len(), &book["sessions"][0]["key"]), (1, &json!(key)));
+    // Ended by force it is soon known not to wait any more.
+    second.kill().unwrap();
+    second.wait().unwrap();
+    let id = room.note(&mut app, "one more");
+    app.get("hand_over", json!({ "ids": [id], "to": key, "lang": "en" }));
+    let book = app.until("away", |book| presence(book) == "away");
+    assert_eq!((&book["notes"][2]["state"], book["untaken"].as_array().unwrap().len()), (&json!("sent"), 1), "the remark is still there");
+}
+
+/// What waits ends with the AI it belongs to.
+#[test]
+fn what_waits_ends_with_its_ai() {
+    let room = Room::new();
+    let mut app = room.app();
+    // Not a shell: this is the AI.
+    let mut ai = Command::new("/usr/bin/perl").args(["-e", "system(@ARGV)", env!("CARGO_BIN_EXE_docdazi-cli"), "wait"]).env("DOCDAZI_DATA", &room.data).current_dir(&room.work).spawn().unwrap();
+    let book = app.until("it waits", |book| presence(book) == "waiting");
+    let key = book["sessions"][0]["key"].as_str().unwrap().to_string();
+    assert!(key.starts_with(&format!("mac-{}-", ai.id())), "{key}");
+    let owner = fs::read_to_string(room.data.join("inbox/sessions").join(&key).join("owner")).unwrap();
+    ai.kill().unwrap();
+    ai.wait().unwrap();
+    let since = Instant::now();
+    app.until("it is gone", |book| book["sessions"].as_array().unwrap().is_empty());
+    assert!(since.elapsed() < Duration::from_secs(4), "{:?}", since.elapsed());
+    let there = Command::new("/bin/kill").args(["-0", owner.trim()]).stderr(Stdio::null()).status().unwrap();
+    assert!(!there.success(), "nothing of it is left");
+}
+
+#[test]
+fn an_ai_reaches_only_the_folder_that_is_open() {
+    let room = Room::new();
+    let mut app = room.app();
+    fs::write(&room.file, TEXT.replace("331", "313 whispered")).unwrap();
+    fs::write(room.work.join(".env"), "KEY=hush hush\n").unwrap();
+    let changes = room.runs(&["changes"]).unwrap();
+    assert!(changes.contains("plan.md  1 place(s), line 5") && changes.contains(".env  changed (it may hold keys") && !changes.contains("hush") && !changes.contains("whispered"), "{changes}");
+    assert!(room.runs(&["open", "../other.md"]).unwrap_err().contains("not in the folder"));
+    std::os::unix::fs::symlink(room.dir.path().join("other.md"), room.work.join("link.md")).unwrap();
+    assert!(room.runs(&["open", "link.md"]).unwrap_err().contains("not in the folder"));
+
+    // The app shows it, and says so.
+    let asked = room.cli().args(["open", "plan.md"]).stdout(Stdio::piped()).spawn().unwrap();
+    let open = app.hears("open");
+    assert_eq!((&open["path"], &open["folder"]), (&json!(room.file), &json!(room.work)));
+    app.get("opened", json!({ "name": open["name"], "opened": true }));
+    let done = asked.wait_with_output().unwrap();
+    assert!(String::from_utf8(done.stdout).unwrap().starts_with("Opened in DocDazi: "));
+
+    // Closed: the same folder, and no more.
+    drop(app);
+    assert!(room.runs(&["changes"]).unwrap().contains("plan.md  1 place(s)"));
+    assert!(room.runs(&["open", "../other.md"]).unwrap_err().contains("not in the folder"));
+    // The setting holds there as well.
+    let mut off = Served::start(&room.data);
+    off.read();
+    off.get("track_changes", json!({ "on": false }));
+    drop(off);
+    assert!(room.runs(&["changes"]).unwrap_err().contains("switched off"));
 }

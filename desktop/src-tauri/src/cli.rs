@@ -104,7 +104,7 @@ fn caller(args: &mut std::iter::Peekable<impl Iterator<Item = String>>) -> AppRe
     if caller.claude.is_empty() {
         caller.claude = std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_default();
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if caller.session.is_none() {
         (caller.session, caller.tool) = native::ai()?;
     }
@@ -119,6 +119,10 @@ fn data_dir() -> AppResult<PathBuf> {
     let missing = |name: &str| AppError::invalid(format!("{name} is not set"));
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from).ok_or_else(|| missing("APPDATA"))?
+    } else if cfg!(target_os = "macos") {
+        // Where the macOS app has it (AppData.swift). One built to try things out has a name of its own.
+        let home = std::env::var_os("HOME").ok_or_else(|| missing("HOME"))?;
+        return Ok(Path::new(&home).join("Library/Application Support").join(option_env!("DOCDAZI_FOLDER").unwrap_or("DocDazi")));
     } else {
         match std::env::var_os("XDG_DATA_HOME") {
             Some(dir) => dir.into(),
@@ -130,7 +134,7 @@ fn data_dir() -> AppResult<PathBuf> {
 
 pub fn main() -> i32 {
     let mut args = std::env::args().skip(1).peekable();
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     if args.next_if(|arg| arg == "serve").is_some() {
         return crate::serve::main(args);
     }
@@ -196,7 +200,7 @@ impl Line {
             ["wait"] => self.wait(),
             ["connect"] | ["disconnect"] => connect::run(&self.caller, self.desk.lang, args[0] == "connect", false),
             ["connect", "--yes"] | ["disconnect", "--yes"] => connect::run(&self.caller, self.desk.lang, args[0] == "connect", true),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             ["busy", dir, me, ai] => native::busy(Path::new(dir), me, ai).map(|()| String::new()),
             [] | ["help" | "--help" | "-h"] => Ok(self.say(HELP_ZH, HELP_EN).to_string()),
             _ => Err(told(self.say(HELP_ZH, HELP_EN))),
@@ -263,9 +267,7 @@ impl Line {
         }
         drop(lock);
         // Behind what the user is doing.
-        let mut app = Command::new(&self.desk.exe);
-        app.args(["--background", &path]);
-        start(&mut app).map_err(|e| AppError::io_at(e, &self.desk.exe))?;
+        launch(&self.desk.exe, &path).map_err(|e| AppError::io_at(e, &self.desk.exe))?;
         Ok(format!("{}{shown}", self.say("正在启动文档搭子并打开：", "Starting DocDazi to open ")))
     }
 
@@ -414,7 +416,7 @@ impl Line {
             #[serde(default)]
             source: Option<String>,
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if self.caller.wsl.is_none() && std::env::var("CLAUDE_CODE_ENTRYPOINT").is_ok_and(|entry| entry.starts_with("sdk")) {
             return Ok(String::new());
         }
@@ -429,7 +431,7 @@ impl Line {
         if self.caller.wsl.is_some() {
             return Ok(self.caller.shown(&dir.to_string_lossy()));
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(text) = native::wait(&dir)? {
             eprintln!("{text}");
             // This is what wakes Claude Code.
@@ -443,11 +445,22 @@ impl Line {
         if self.caller.wsl.is_some() {
             return Ok(self.caller.shown(&dir.to_string_lossy()));
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         return Ok(native::wait(&dir)?.unwrap_or_default());
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         Err(told(self.say("这个系统上还不能等。", "Waiting does not work on this system yet.")))
     }
+}
+
+/// Starts the app to show a file.
+fn launch(exe: &str, path: &str) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let done = Command::new("/usr/bin/open").args(["-g", "-a", exe, path, "--args", "--background"]).output()?;
+        return if done.status.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&done.stderr).trim().to_string())) };
+    }
+    #[cfg(not(target_os = "macos"))]
+    start(Command::new(exe).args(["--background", path]))
 }
 
 /// Starts a program that outlives this one. On Windows it would be given this one's own output as well,
@@ -466,6 +479,9 @@ fn start(program: &mut Command) -> io::Result<()> {
         }
         program.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
+    // What ends the AI's own programs does not end it.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(program, 0);
     program.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(drop)
 }
 
@@ -547,69 +563,146 @@ fn changed(seen: &Seen, folder: &str, file: Unseen, brief: bool) -> Changed {
     Changed { path: file.path, state: state.into(), from: file.from, lines, secret }
 }
 
-/// Waiting on Windows itself; docdazi.sh does the same inside WSL.
-#[cfg(windows)]
+/// Waiting on Windows itself and on macOS; docdazi.sh does the same inside WSL.
+#[cfg(any(windows, target_os = "macos"))]
 mod native {
     use super::*;
-    use std::collections::HashMap;
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
-    use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    #[cfg(target_os = "macos")]
+    use mac::{above, started, KIND};
+    #[cfg(windows)]
+    use win::{above, started, KIND};
 
-    const SHELLS: [&str; 9] = ["bash.exe", "sh.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "zsh.exe", "dash.exe", "env.exe", "winpty.exe"];
+    #[cfg(windows)]
+    mod win {
+        use std::collections::HashMap;
+        use std::io;
+        use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+        use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
-    /// Each process with the one that started it and its program.
-    fn processes() -> io::Result<HashMap<u32, (u32, String)>> {
-        let mut found = HashMap::new();
-        // SAFETY: the snapshot is closed below; the entry says its own size, as asked for.
-        unsafe {
-            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-            if snapshot == INVALID_HANDLE_VALUE {
-                return Err(io::Error::last_os_error());
+        pub const KIND: &str = "win";
+        const SHELLS: &[&str] = &["bash.exe", "sh.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "zsh.exe", "dash.exe", "env.exe", "winpty.exe"];
+
+        /// Each process with the one that started it and its program.
+        fn processes() -> io::Result<HashMap<u32, (u32, String)>> {
+            let mut found = HashMap::new();
+            // SAFETY: the snapshot is closed below; the entry says its own size, as asked for.
+            unsafe {
+                let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+                if snapshot == INVALID_HANDLE_VALUE {
+                    return Err(io::Error::last_os_error());
+                }
+                let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..std::mem::zeroed() };
+                let mut more = Process32FirstW(snapshot, &mut entry);
+                while more != 0 {
+                    let end = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                    found.insert(entry.th32ProcessID, (entry.th32ParentProcessID, String::from_utf16_lossy(&entry.szExeFile[..end]).to_lowercase()));
+                    more = Process32NextW(snapshot, &mut entry);
+                }
+                CloseHandle(snapshot);
             }
-            let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..std::mem::zeroed() };
-            let mut more = Process32FirstW(snapshot, &mut entry);
-            while more != 0 {
-                let end = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-                found.insert(entry.th32ProcessID, (entry.th32ParentProcessID, String::from_utf16_lossy(&entry.szExeFile[..end]).to_lowercase()));
-                more = Process32NextW(snapshot, &mut entry);
-            }
-            CloseHandle(snapshot);
+            Ok(found)
         }
-        Ok(found)
+
+        /// When a process started; none when it is gone. Numbers are used again, times are not.
+        pub fn started(pid: u32) -> Option<u64> {
+            // SAFETY: the handle is closed again, and the times are written into places of our own.
+            unsafe {
+                let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                if process.is_null() {
+                    return None;
+                }
+                let (mut start, mut end, mut kernel, mut user): (FILETIME, FILETIME, FILETIME, FILETIME) = std::mem::zeroed();
+                let known = GetProcessTimes(process, &mut start, &mut end, &mut kernel, &mut user) != 0;
+                CloseHandle(process);
+                let ended = end.dwLowDateTime != 0 || end.dwHighDateTime != 0;
+                (known && !ended).then_some((u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime))
+            }
+        }
+
+        /// The nearest program above this one that is not a shell.
+        pub fn above() -> io::Result<Option<(u32, String)>> {
+            let processes = processes()?;
+            let mut pid = std::process::id();
+            while let Some((parent, _)) = processes.get(&pid) {
+                let Some((_, name)) = processes.get(parent) else { break };
+                pid = *parent;
+                if !SHELLS.contains(&name.as_str()) {
+                    return Ok(Some((pid, name.clone())));
+                }
+            }
+            Ok(None)
+        }
     }
 
-    /// When a process started; none when it is gone. Numbers are used again, times are not.
-    fn started(pid: u32) -> Option<u64> {
-        // SAFETY: the handle is closed again, and the times are written into places of our own.
-        unsafe {
-            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if process.is_null() {
-                return None;
+    #[cfg(target_os = "macos")]
+    mod mac {
+        use std::io;
+
+        pub const KIND: &str = "mac";
+        const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "fish", "ksh", "tcsh", "csh", "env"];
+
+        /// `struct proc_bsdinfo` of <sys/proc_info.h>.
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct Info {
+            flags: u32,
+            status: u32,
+            xstatus: u32,
+            pid: u32,
+            ppid: u32,
+            users: [u32; 7],
+            comm: [u8; 16],
+            name: [u8; 32],
+            files: u32,
+            group: [u32; 4],
+            nice: i32,
+            start: [u64; 2],
+        }
+        const ALL: i32 = 3; // PROC_PIDTBSDINFO
+        const ZOMBIE: u32 = 5; // SZOMB
+
+        extern "C" {
+            fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut std::ffi::c_void, size: i32) -> i32;
+        }
+
+        /// None when it is gone, or not ours to ask about.
+        fn info(pid: u32) -> Option<Info> {
+            let mut info = Info::default();
+            let size = size_of::<Info>() as i32;
+            // SAFETY: it writes no more than the size it is told, and says how much that was.
+            let written = unsafe { proc_pidinfo(pid as i32, ALL, 0, (&raw mut info).cast(), size) };
+            (written == size && info.status != ZOMBIE).then_some(info)
+        }
+
+        /// When a process started, in microseconds. Numbers are used again, times are not.
+        pub fn started(pid: u32) -> Option<u64> {
+            info(pid).map(|info| info.start[0] * 1_000_000 + info.start[1])
+        }
+
+        /// The nearest program above this one that is not a shell.
+        pub fn above() -> io::Result<Option<(u32, String)>> {
+            let mut pid = std::os::unix::process::parent_id();
+            while let Some(info) = info(pid).filter(|_| pid > 1) {
+                let name = if info.name[0] == 0 { &info.comm[..] } else { &info.name[..] };
+                let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+                // A login shell has a dash before its name.
+                let name = String::from_utf8_lossy(&name[..end]).trim_start_matches('-').to_lowercase();
+                if !SHELLS.contains(&name.as_str()) {
+                    return Ok(Some((pid, name)));
+                }
+                pid = info.ppid;
             }
-            let (mut start, mut end, mut kernel, mut user): (FILETIME, FILETIME, FILETIME, FILETIME) = std::mem::zeroed();
-            let known = GetProcessTimes(process, &mut start, &mut end, &mut kernel, &mut user) != 0;
-            CloseHandle(process);
-            let ended = end.dwLowDateTime != 0 || end.dwHighDateTime != 0;
-            (known && !ended).then_some((u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime))
+            Ok(None)
         }
     }
 
     /// The nearest program above this one that is not a shell, as a session, and what it is called.
     pub fn ai() -> AppResult<(Option<String>, String)> {
-        let processes = processes()?;
-        let mut pid = std::process::id();
-        while let Some((parent, _)) = processes.get(&pid) {
-            let Some((_, name)) = processes.get(parent) else { break };
-            pid = *parent;
-            if SHELLS.contains(&name.as_str()) {
-                continue;
-            }
-            let claude = std::env::var_os("CLAUDECODE").is_some() || name.contains("claude");
-            let tool = if claude { "Claude Code" } else if name.contains("codex") { "Codex" } else { "AI" };
-            return Ok((started(pid).map(|at| format!("win-{pid}-{at}")), tool.into()));
-        }
-        Ok((None, String::new()))
+        let Some((pid, name)) = above()? else { return Ok((None, String::new())) };
+        let claude = std::env::var_os("CLAUDECODE").is_some() || name.contains("claude");
+        let tool = if claude { "Claude Code" } else if name.contains("codex") { "Codex" } else { "AI" };
+        Ok((started(pid).map(|at| format!("{KIND}-{pid}-{at}")), tool.into()))
     }
 
     fn alive(ai: &str) -> bool {
