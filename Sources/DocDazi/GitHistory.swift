@@ -58,7 +58,7 @@ final class GitHistory: ObservableObject {
         var isChosen = false
         /// How many commits a merge brought in.
         var count: Int?
-        /// The day of the commit is another than the heading says.
+        /// The day of the commit instead of its time: it is older, or another than the heading says.
         var showsDate = true
         /// For a file with the name of another in the list: as much of its folder as tells them apart.
         var folder: String?
@@ -391,7 +391,7 @@ final class GitHistory: ObservableObject {
             guard let part else { continue }
             for (place, commit) in part.commits.enumerated() {
                 let goesOn = place < part.commits.count - 1, isChosen = chosen == .commit(commit)
-                rows.append(Row(what: .commit(commit), wire: .init(inside: true, goesOn: goesOn), isChosen: isChosen))
+                rows.append(Row(what: .commit(commit), wire: .init(inside: true, goesOn: goesOn), isChosen: isChosen, showsDate: day(commit) == .earlier))
                 if isChosen { under(.init(goesOn: goesOn, isBeside: true)) }
             }
         }

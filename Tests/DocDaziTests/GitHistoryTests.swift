@@ -225,6 +225,23 @@ final class GitHistoryListTests: GitHistoryCase {
         }
     }
 
+    /// The time for today and yesterday, the day for what is older, as in the Windows app.
+    func testWhatAMergeBroughtInShowsItsTimeUntilItIsOlder() async throws {
+        try git("init", "-q", "-b", "main")
+        try commit("start", ["a.md": "a\n"])
+        try git("checkout", "-q", "-b", "side")
+        try commit("inner older", ["b.md": "1\n"], at: today - 86_400 - 3600)
+        try commit("inner yesterday", ["b.md": "2\n"], at: today - 3600)
+        try commit("inner today", ["b.md": "3\n"], at: today)
+        try git("checkout", "-q", "main")
+        try git("merge", "-q", "--no-ff", "-m", "merge", "side", at: today)
+        let history = try await open()
+        history.toggle(try found("merge", history))
+        try await waitUntil { history.rows.contains { $0.wire?.inside == true } }
+        let shown = history.rows.compactMap { row in if case .commit(let commit) = row.what, row.wire?.inside == true { return "\(commit.subject): \(row.showsDate ? "day" : "time")" } else { return nil } }
+        XCTAssertEqual(shown, ["inner today: time", "inner yesterday: time", "inner older: day"])
+    }
+
     func testSearch() async throws {
         try makeSmall()
         let history = try await open(), id = try git("rev-parse", "fix")
