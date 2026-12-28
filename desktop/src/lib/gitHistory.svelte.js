@@ -100,7 +100,7 @@ export class GitHistory {
   #name(what) { return `${this.id}:${what}`; }
 
   /** The answer, or LATE when something was asked for in the same place since. */
-  async #ask(what, command, args) {
+  async #ask(command, what, args) {
     const no = ++turns;
     this.#latest.set(what, no);
     const late = () => this.#latest.get(what) !== no;
@@ -154,10 +154,10 @@ export class GitHistory {
 
   async #look() {
     // The first time the line is asked for at once: mostly it is that of what is checked out.
-    const early = this.repository === undefined ? this.#ask('line', 'git_line', { from: null, path: null, count: STRETCH }).catch(() => LATE) : null;
+    const early = this.repository === undefined ? this.#ask('git_line', 'line', { from: null, path: null, count: STRETCH }).catch(() => LATE) : null;
     let found;
     try {
-      found = await this.#ask('repository', 'git_repository', {});
+      found = await this.#ask('git_repository', 'repository', {});
     } catch (error) {
       this.problem = reason(error);
       return;
@@ -179,7 +179,7 @@ export class GitHistory {
   async #askWork() {
     if (!this.#here) return { files: [] };
     try {
-      return await this.#ask('work', 'git_compare', { from: this.repository.head, to: null, own: false });
+      return await this.#ask('git_compare', 'work', { from: this.repository.head, to: null, own: false });
     } catch (error) {
       this.work = [];
       throw error;
@@ -198,7 +198,7 @@ export class GitHistory {
   /** The line of the branch from its latest commit. What was known of it stays, and with it the place. */
   async #loadLine(early) {
     const { id } = this.tip;
-    const answer = early && early !== LATE && early.commits[0]?.id === id ? early : await this.#ask('line', 'git_line', { from: id, path: null, count: STRETCH });
+    const answer = early && early !== LATE && early.commits[0]?.id === id ? early : await this.#ask('git_line', 'line', { from: id, path: null, count: STRETCH });
     if (answer === LATE) return;
     const { commits, next, cut } = answer;
     const { line } = this;
@@ -214,7 +214,7 @@ export class GitHistory {
 
   async #countMerges(commits, next) {
     if (!commits.some(({ parents }) => parents.length > 1)) return;
-    const counts = await this.#ask(`merges:${commits[0].id}`, 'git_merges', { from: commits[0].id, until: next?.from ?? null });
+    const counts = await this.#ask('git_merges', `merges:${commits[0].id}`, { from: commits[0].id, until: next?.from ?? null });
     if (counts !== LATE) this.counts = { ...this.counts, ...counts };
   }
 
@@ -249,16 +249,16 @@ export class GitHistory {
 
   #loading = new Set();
   /** Asks for the stretch that comes after `end`, once. What is shown then may ask for the next at once. */
-  async #next(end, what, command, args) {
+  async #next(end, command, what, args) {
     if (this.#loading.has(end)) return LATE;
     this.#loading.add(end);
-    try { return await this.#ask(what, command, args); } finally { this.#loading.delete(end); }
+    try { return await this.#ask(command, what, args); } finally { this.#loading.delete(end); }
   }
 
   async #moreOfLine() {
     const { next } = this.line;
     if (!next) return;
-    const answer = await this.#next(next, 'more', 'git_line', { ...next, count: STRETCH });
+    const answer = await this.#next(next, 'git_line', 'more', { ...next, count: STRETCH });
     if (answer === LATE || this.line.next !== next) return;
     this.line = { ...this.line, commits: [...this.line.commits, ...answer.commits], next: answer.next, cut: answer.cut };
     await this.#countMerges(answer.commits, answer.next);
@@ -273,7 +273,7 @@ export class GitHistory {
   async moreOfMerge(id) {
     const { commits, next } = this.opened.get(id) ?? { commits: [], next: 0 };
     if (next === null) return;
-    const answer = await this.#next(id, `merged:${id}`, 'git_merged', { commit: id, skip: next, count: STRETCH });
+    const answer = await this.#next(id, 'git_merged', `merged:${id}`, { commit: id, skip: next, count: STRETCH });
     if (answer !== LATE) this.opened.set(id, { commits: [...commits, ...answer.commits], next: answer.next });
   }
 
@@ -298,21 +298,21 @@ export class GitHistory {
   }
 
   async #search(query) {
-    const answer = await this.#ask('search', 'git_search', { from: this.tip.id, query, skip: 0, count: STRETCH });
+    const answer = await this.#ask('git_search', 'search', { from: this.tip.id, query, skip: 0, count: STRETCH });
     if (answer !== LATE) this.found = { query, ...answer };
   }
 
   async #moreFound() {
     const { found } = this;
     if (found.next === null) return;
-    const answer = await this.#next(found, 'search', 'git_search', { from: this.tip.id, query: found.query, skip: found.next, count: STRETCH });
+    const answer = await this.#next(found, 'git_search', 'search', { from: this.tip.id, query: found.query, skip: found.next, count: STRETCH });
     if (answer !== LATE && this.found === found) this.found = { ...found, commits: [...found.commits, ...answer.commits], next: answer.next };
   }
 
   /** Commits to choose from: those of the line, or what is found. */
   async commitsLike(query) {
     if (!query.trim()) return this.line.commits;
-    const answer = await this.#ask('choose', 'git_search', { from: this.tip.id, query, skip: 0, count: STRETCH });
+    const answer = await this.#ask('git_search', 'choose', { from: this.tip.id, query, skip: 0, count: STRETCH });
     return answer === LATE ? null : answer.commits;
   }
 
@@ -341,7 +341,7 @@ export class GitHistory {
     const { only } = this;
     if (!only.next) return;
     if (all) this.#loading.delete(only.next);
-    const answer = await this.#next(only.next, 'only', 'git_line', { ...only.next, count: all ? EVERYTHING : STRETCH });
+    const answer = await this.#next(only.next, 'git_line', 'only', { ...only.next, count: all ? EVERYTHING : STRETCH });
     if (answer !== LATE && this.only?.next === only.next) this.only = { ...only, commits: [...(only.commits ?? []), ...answer.commits], next: answer.next, cut: answer.cut };
   }
 
@@ -435,13 +435,13 @@ export class GitHistory {
         const [from, to] = [this.#idOf(comparison.from), comparison.to.work ? null : this.#idOf(comparison.to)];
         // A branch that was deleted meanwhile.
         if (!from || (!to && !comparison.to.work)) { this.back(); return; }
-        answer = await this.#ask('files', 'git_compare', { from, to, own: this.twoBranches && comparison.own });
+        answer = await this.#ask('git_compare', 'files', { from, to, own: this.twoBranches && comparison.own });
       } else if (selected === WORK) {
         this.#drop('files');
         answer = { files: this.work ?? [] };
         // It is still being looked for, and shows itself.
         if (!this.work) return;
-      } else answer = await this.#ask('files', 'git_commit', { commit: selected });
+      } else answer = await this.#ask('git_commit', 'files', { commit: selected });
     } catch (error) {
       answer = { files: [], problem: reason(error) };
     }
@@ -483,7 +483,7 @@ export class GitHistory {
 
   async #versions(entry) {
     const disk = this.#onDisk() && entry.state !== 'deleted';
-    const versions = await this.#ask('file', 'git_file', { path: entry.path, old: entry.old, new: entry.new, disk });
+    const versions = await this.#ask('git_file', 'file', { path: entry.path, old: entry.old, new: entry.new, disk });
     if (versions === LATE) return LATE;
     if (versions.why) return { entry, note: versions.why === 'large' ? t('Ocupa más de 1 MB. Solo se sabe que cambió.') : t('No es texto. Solo se sabe que cambió.') };
     if (!versions.rewritten && !versions.changes.length) {
@@ -500,7 +500,7 @@ export class GitHistory {
       const { baseline } = await this.#wb.invoke('read_document', { path });
       return { entry, kind, said, url: this.#wb.platform.assetURL(path, baseline.hash) };
     }
-    const bytes = await this.#ask('file', 'git_bytes', { object: entry.new ?? entry.old });
+    const bytes = await this.#ask('git_bytes', 'file', { object: entry.new ?? entry.old });
     if (bytes === LATE) return LATE;
     return { entry, kind, said, bytes };
   }

@@ -1,5 +1,5 @@
 // The Git history of the working folder: only looked at. The stand-in is held to the core by tests/git-cases.json.
-import { test, expect, mod } from './fixtures.js';
+import { test, expect, mod, pdf } from './fixtures.js';
 
 const commits = (page) => page.locator('.git-row');
 const names = (page) => page.locator('.git-row b');
@@ -452,11 +452,13 @@ test('pictures show the new one; other files only that they changed', async ({ p
   void app;
   await project(page);
   const picture = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-  await git(page, "git.commit('Many', { 'a.gif': value, 'b.zip': 'x\\0y', 'c.txt': 'long '.repeat(300000), 'd.md': '' })", picture);
+  await git(page, "git.commit('Many', { 'a.gif': value[0], 'e.pdf': value[1], 'b.zip': 'x\\0y', 'c.txt': 'long '.repeat(300000), 'd.md': '' })", [picture, pdf(2)]);
   await commits(page).filter({ hasText: 'Many' }).click();
   await expect(page.locator('.git-said')).toHaveText('New file');
   await expect(page.locator('.git-picture img')).toHaveJSProperty('naturalWidth', 1);
   await expect(page.locator('.git-next')).toHaveCount(0);
+  await files(page).filter({ hasText: 'e.pdf' }).click();
+  await expect(page.locator('.git-pdf .page canvas').first()).toBeVisible();
   await files(page).filter({ hasText: 'b.zip' }).click();
   await expect(said(page)).toHaveText('It is not text. All that is known is that it changed.');
   await files(page).filter({ hasText: 'c.txt' }).click();

@@ -186,6 +186,27 @@ npx playwright install chromium
 - 一处 = 连续改动的几行，清单和改动条的数字同一来源（`compare.rs`）；表格里相邻几行算一处。
 - 命令：`unseen_files(folder, names)`、`compare_seen(folder, path, hash, text)`、`mark_seen(folder, files)`、`undo_seen(folder)`、`seen_size()`、`clear_seen()`。
 
+## Git 历史（本仓库新增）
+
+只看，不改仓库：没有切换、提交、还原、拉取。它和“版本历史”（应用自己留的旧版本）是两回事，界面上不混用这两个名字。入口是文件树上方的分支图标（在 Git 仓库里才有）和右键菜单的“看 Git 历史”；每个窗口一个标签，重启后还在。
+
+- **左边**是一条分支的主线（第一个父提交），新的在上。合并是空心圆，点“N 个提交”展开它带进来的提交，再点收起；最多两条线。没提交的改动只在当前检出的分支上方出现。
+- **右边**是选中的提交相对第一个父提交改了什么：Markdown 排好版再标出改动，CSV 按单元格，代码按行；“源码”全部按行。图片和 PDF 只显示新的一版。其他二进制和超过 1 MB 的文件只说变了。
+- **文件历史**跟着改名走，也只看主线：合并代表它带进来的改动。
+- **比较**两个分支时，默认只算“到”那边从分开以后自己改的（以合并基点为准）；可以换成全部差别。从当前分支打开比较时，“到”是最近有提交的另一个本地分支。
+- 仓库里的子文件夹：只列动过这个文件夹的提交，路径都从它算起。
+- 每个请求带 `turn { of, no }`：同一个位置问了新的，旧的 git 进程就结束，回 `stale`；标签关掉时 `git_stop` 全部结束。前端另外丢掉迟到的回答。
+- 仓库变化由文件夹监视告诉前端，前端重新问分支和未提交的改动；一次问完要多久，就至少隔多久再问。
+
+**git 怎么调用**（`git_log.rs`）：不读钩子、外部比较、textconv、过滤器、分页和签名设置，不联网、不问密码、不补取缺的对象（`GIT_NO_LAZY_FETCH`），不拿锁。未提交的改动用 `diff-index` 加 `hash-object`，因为 `git diff` 会改写索引。只接受完整的提交编号；用户输入的字从不当作参数。有测试确认全部用一遍后仓库逐字节不变。
+
+**代码**：`gitHistory.svelte.js`（状态和请求）、`versionsOnPage.js`（两个版本画在一页上）、`GitHistory.svelte`、`GitPage.svelte`、`GitChoice.svelte`。浏览器替身是 `platform/git.js`，和 Rust 共用 `tests/git-cases.json`。
+
+- 命令：`git_repository(folder)`、`git_line(folder, from, path, count)`、`git_merges(folder, from, until)`、`git_merged(folder, commit, skip, count)`、`git_search(folder, from, query, skip, count)`、`git_commit(folder, commit)`、`git_compare(folder, from, to, own)`、`git_file(folder, path, old, new, disk)`、`git_bytes(folder, object)`，都带 `turn`；`git_save_version(folder, object, to, windowLabel)`、`git_stop(of)`。
+- 不做：标签上的其他操作、作者统计、逐行追溯（blame）、多条线的分支图。
+
+实测（Apple 芯片的 Mac，Chromium 加真正的 Rust 核心，10 万个提交、1 万个文件，从操作到画出来的 p95）：打开标签 83 ms，点一个提交 54 ms，换分支 66 ms，滚到底再取 200 个 76 ms。真实的 Windows 和 WebView2 还没有测；Windows 上启动 git 进程更慢。
+
 ## 写意见，交给 AI（本仓库新增）
 
 选中文字、点表格格子或停在一处改动上写意见（Ctrl+Alt+M，Ctrl+Enter 加上），攒几条一次交给 AI（Ctrl+Shift+Enter）。右栏“意见”显示谁在等、送到没有、AI 的回复；没有 AI 在等时，按钮是“复制给 AI”。没有改动、没写过意见、没接过 AI 时，除右键菜单外看不到新东西。
