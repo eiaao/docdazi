@@ -9,6 +9,8 @@ enum Session {
         var path: String?
         var link: String?
         var mode: String
+        /// The tab is Git's history.
+        var git: GitHistory.Saved?
     }
 
     struct PaneState: Codable, Equatable {
@@ -57,6 +59,7 @@ enum Session {
                 let tab: Tab
                 if let file = store.fileURL { tab = Tab(path: file.path, link: nil, mode: store.mode.rawValue) }
                 else if let link = store.remoteURL { tab = Tab(path: nil, link: link.absoluteString, mode: store.mode.rawValue) }
+                else if let history = store.gitHistory { tab = Tab(path: nil, link: nil, mode: store.mode.rawValue, git: history.saved) }
                 else { continue }
                 if store.id == pane.selectedID { selected = tabs.count }
                 tabs.append(tab)

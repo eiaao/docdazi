@@ -19,13 +19,67 @@ enum ReaderLanguage {
 
     static func text(_ key: String, language: String) -> String {
         switch language {
-        case "es": return key
+        // Words that are written alike and mean something else have what they mean behind them.
+        case "es": return key.hasSuffix("(día)") || key.hasSuffix("(marca)") ? String(key.prefix { $0 != "(" }.dropLast()) : key
         case "zh-Hans": return simplifiedChinese[key] ?? english[key] ?? key
         default: return english[key] ?? key
         }
     }
 
     static let english: [String: String] = [
+        "Historial de Git": "Git History",
+        "Ver el historial de Git": "View Git History",
+        "No se encontró Git en este equipo.": "Git was not found on this Mac.",
+        "Git no pudo responder: %@": "Git could not answer: %@",
+        "Otra copia de DocDazi lo está usando.": "Another copy of DocDazi is using it.",
+        "No funciona el programa de DocDazi que lee el historial: %@": "The part of DocDazi that reads the history does not work: %@",
+        "Esta carpeta no está en un repositorio de Git.": "This folder is not in a Git repository.",
+        "Todavía no hay ningún commit.": "There are no commits yet.",
+        "No coincide ningún commit.": "No commit matches.",
+        "No hay diferencias.": "There are no differences.",
+        "Los archivos de ahora": "The files now",
+        "Es otro repositorio dentro de este. Solo se sabe que cambió.": "This is another repository inside this one. All that is known is that it changed.",
+        "Archivo nuevo": "New file",
+        "Cambió. Así es ahora": "It changed. This is the new one",
+        "No es texto. Solo se sabe que cambió.": "This is not text. All that is known is that it changed.",
+        "Ocupa más de 1 MB. Solo se sabe que cambió.": "This is over 1 MB. All that is known is that it changed.",
+        "No se puede mostrar este archivo: %@": "This file cannot be shown: %@",
+        "“%@” está abierto. Ciérralo o elige otro nombre.": "“%@” is open. Close it or choose another name.",
+        "Copiado: %@": "Copied: %@",
+        "Comparar con los archivos de ahora": "Compare with the Files Now",
+        "Comparar con otro commit…": "Compare with Another Commit…",
+        "Copiar el identificador del commit": "Copy Commit ID",
+        "Abrir el archivo de ahora": "Open the File as It Is Now",
+        "Historial de este archivo": "History of This File",
+        "Guardar esta versión como…": "Save This Version As…",
+        "1 commit": "1 commit",
+        "%d commits": "%d commits",
+        "Cambios sin commit": "Not committed yet",
+        "Este repositorio solo tiene la parte más reciente de su historial.": "This repository only has the latest part of its history.",
+        "Este repositorio no tiene lo que había antes de este commit, así que no se sabe qué cambió.": "This repository does not have what came before this commit, so what changed is not known.",
+        "Hoy": "Today",
+        "Ayer": "Yesterday",
+        "Antes (día)": "Earlier",
+        "Nuevo (marca)": "new",
+        "Eliminado (marca)": "deleted",
+        "Ver otra rama": "Look at another branch",
+        "Buscar commits": "Search commits",
+        "Comparar dos versiones": "Compare two versions",
+        "Buscar en mensajes o autores": "Search messages or authors",
+        "Historial de %@": "History of %@",
+        "Ver todos los commits": "Show all commits",
+        "Volver": "Back",
+        "Comparar versiones": "Compare",
+        "Desde": "From",
+        "Hasta": "To",
+        "Las dos ramas no tienen un comienzo común. Se ve todo lo que las distingue.": "The two have no common beginning. All that differs is shown.",
+        "Todas las diferencias": "All differences",
+        "Solo lo que cambió %@": "Only what %@ changed itself",
+        "Ver solo lo que cambió": "See only its own",
+        "Ver todas las diferencias": "See all differences",
+        "Comparar línea por línea": "Compare line by line",
+        "Buscar ramas": "Search branches",
+        "¿Con qué commit?": "Compare with which commit?",
         "DocDazi se está ejecutando desde un sitio temporal, y lo que se anotara aquí dejaría de funcionar. Muévelo a la carpeta Aplicaciones, ábrelo desde allí y vuelve aquí.": "DocDazi is running from a temporary place, and a connection made from here would stop working. Move it to the Applications folder, open it from there and come back here.",
         "Conecta DocDazi con este Claude Code. Ejecuta:": "Connect DocDazi to this Claude Code. Run:",
         "Para quitarlo, ejecuta lo mismo con disconnect en vez de connect.": "To undo it, run the same with disconnect instead of connect.",

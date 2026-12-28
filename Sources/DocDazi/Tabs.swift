@@ -51,7 +51,8 @@ extension Workbench {
     func dropTab(_ id: UUID, zone: DropZone, on pane: Pane, before anchor: ReaderStore? = nil) {
         guard let dragged = store(with: id) else { return }
         if dragged.workbench !== self {
-            guard let origin = dragged.workbench else { return }
+            // Git's history is that of the window's folder.
+            guard let origin = dragged.workbench, dragged.gitHistory == nil else { return }
             origin.release(dragged)
             dragged.workbench = self
             pane.tabs.append(dragged)
@@ -258,7 +259,7 @@ private struct TabChip: View {
 
         ZStack {
             HStack(spacing: 5) {
-                Image(systemName: store.isNewNote ? "square.and.pencil" : (store.isWelcome ? "sparkle" : store.kind.symbol))
+                Image(systemName: store.isNewNote ? "square.and.pencil" : (store.isWelcome ? "sparkle" : store.gitHistory != nil ? "arrow.triangle.branch" : store.kind.symbol))
                     .font(.system(size: 10.5)).foregroundStyle(selected ? store.accentColor : Color.secondary)
                 Text(store.title).font(.system(size: 12, weight: selected ? .medium : .regular))
                     .lineLimit(1).truncationMode(.middle)
@@ -300,7 +301,7 @@ private struct TabChip: View {
         .animation(.easeOut(duration: 0.12), value: hovering)
         .onTapGesture {
             // A click on the tab that is already in front shows where the file lives.
-            if selected && paneFocused { showPath = true } else { bench.focus(store) }
+            if selected && paneFocused, store.gitHistory == nil { showPath = true } else { bench.focus(store) }
         }
         .popover(isPresented: $showPath, arrowEdge: .bottom) {
             PathPopover(store: store).onDisappear { showPath = false }
@@ -309,10 +310,12 @@ private struct TabChip: View {
         .onDrop(of: [.docdaziTab, .fileURL, .url], delegate: TabDropDelegate(anchor: store, pane: pane, bench: bench, targeted: $targeted))
         .help(store.fileURL?.path ?? store.remoteURL?.absoluteString ?? store.title)
         .contextMenu {
-            Button(store.t("Guardar")) { store.save() }
-            Button(store.t("Guardar como…")) { store.saveAs() }
-            Button(store.t("Duplicar")) { store.duplicateDocument() }
-            if store.kind.viewer == nil {
+            if store.gitHistory == nil {
+                Button(store.t("Guardar")) { store.save() }
+                Button(store.t("Guardar como…")) { store.saveAs() }
+                Button(store.t("Duplicar")) { store.duplicateDocument() }
+            }
+            if store.kind.viewer == nil, store.gitHistory == nil {
                 Menu(store.t("Exportar")) {
                     Button(store.t("HTML…")) { store.exportHTML() }
                     Button(store.t("PDF…")) { store.exportPDF() }

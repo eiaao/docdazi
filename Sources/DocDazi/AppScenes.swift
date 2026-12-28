@@ -266,7 +266,10 @@ struct AppCommands: Commands {
         }
     }
 
-    private func step(_ by: Int) { if let target { Task { await target.changes.step(by) } } }
+    private func step(_ by: Int) {
+        guard let target else { return }
+        if let history = target.focusedStore.gitHistory { history.page.step(by) } else { Task { await target.changes.step(by) } }
+    }
 
     private func zoom(_ delta: Double) {
         if let document { document.zoom(delta) } else { prefs.fontSize = min(28, max(12, prefs.fontSize + delta)) }

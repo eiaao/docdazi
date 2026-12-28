@@ -327,6 +327,7 @@ struct FileMenu: View {
             }
         }
         Divider()
+        if bench.hasGitHistory(url) { Button(store.t("Ver el historial de Git")) { bench.openGitHistory(of: url) } }
         FileExtras(url: url, store: store)
     }
 
@@ -511,6 +512,10 @@ private struct WorkspaceHeader: View {
             Text(folder.lastPathComponent.uppercased()).font(.system(size: 10.5, weight: .semibold)).tracking(1.1).lineLimit(1)
                 .help(folder.path)
             Spacer(minLength: 0)
+            if bench.gitStatus != nil {
+                Button { bench.openGitHistory() } label: { Image(systemName: "arrow.triangle.branch").font(.system(size: 10.5)).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).tip(store.t("Ver el historial de Git")).accessibilityLabel(store.t("Ver el historial de Git"))
+            }
             Button { files.isMenuOpen.toggle() } label: {
                 Image(systemName: active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                     .font(.system(size: 12)).foregroundStyle(active ? store.accentColor : palette.label)

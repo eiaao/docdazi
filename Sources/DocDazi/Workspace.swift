@@ -490,8 +490,10 @@ final class Workbench: ObservableObject {
             while let change = unread {
                 unread = nil
                 let start = ContinuousClock.now
+                let history = Task { await gitHistory?.gitHistory?.changed() }
                 if change.files { refreshWorkspace(); await scanTask?.value; await changes.refresh(); await notes.locate() } else { refreshGitStatus() }
                 while let gitTask { await gitTask.value }
+                await history.value
                 try? await Task.sleep(for: ContinuousClock.now - start)
             }
             reading = false
@@ -879,6 +881,8 @@ extension Workbench {
                     guard store.fileURL != nil else { continue }
                 } else if let link = tab.link, let url = URL(string: link) {
                     store.openRemote(url)
+                } else if let git = tab.git, let workspace {
+                    store.showGitHistory(GitHistory(workspace, saved: git, in: self))
                 } else {
                     continue
                 }

@@ -183,7 +183,7 @@ struct DocumentColumn: View {
     private var showTabRow: Bool { hasSeveralTabs || !store.isBlank }
     private var isLastPane: Bool { bench.panes.last === pane || store.focusMode }
     /// Markdown outline for rendered views (Reading, Editor, the right half of Split).
-    private var offersOutline: Bool { !store.isBlank && store.kind.isMarkdown && store.mode != .source }
+    private var offersOutline: Bool { !store.isBlank && store.gitHistory == nil && store.kind.isMarkdown && store.mode != .source }
     /// Below 600 pt the text would be squeezed under about 340 pt, so the column steps aside without changing the switch.
     private var showsOutlinePanel: Bool { !showsNotes && outlinePanelVisible && offersOutline && !store.focusMode && columnWidth >= 600 }
 
@@ -200,7 +200,9 @@ struct DocumentColumn: View {
             GeometryReader { geometry in
                 HStack(spacing: 0) {
                     Group {
-                        if store.isBlank {
+                        if let history = store.gitHistory {
+                            GitHistoryView(store: store, history: history).id(store.id).padding(.top, store.topInset)
+                        } else if store.isBlank {
                             EmptyTabView(store: store, bench: bench).padding(.top, store.topInset)
                         } else if store.kind.viewer != nil {
                             ViewerView(store: store).id(store.id).padding(.top, store.topInset)
@@ -250,7 +252,7 @@ struct DocumentColumn: View {
             }
             }
             if !store.focusMode { RunPanelSlot(runner: store.runner, store: store) }
-            if !store.focusMode { footer }
+            if !store.focusMode, store.gitHistory == nil { footer }
         }
         .onChange(of: store.focusMode) { _, focused in if focused { store.topInset = 28 } }
         .onChange(of: store.id) { _, _ in
@@ -406,7 +408,7 @@ struct DocumentColumn: View {
 
     private func actions(compact: Bool) -> some View {
         HStack(spacing: 8) {
-            if !store.isBlank {
+            if !store.isBlank, store.gitHistory == nil {
                 if !store.kind.isReadOnly {
                     modeButtons(labels: !compact && !hasSeveralTabs, currentLabel: !compact)
                         .chromeGlass(cornerRadius: 16)

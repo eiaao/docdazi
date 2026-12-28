@@ -69,6 +69,8 @@ final class ReaderStore: ObservableObject {
     @Published private(set) var changesOffPage = false
     /// The text of a file as it was, in a tab of its own; `gone`: the file was deleted.
     @Published private(set) var earlier: (url: URL, gone: Bool)?
+    /// The tab shows Git's history of the working folder and no document.
+    @Published private(set) var gitHistory: GitHistory?
     /// What names the file on the disk as this document last read or wrote it, once the helper has worked it out.
     private(set) var baseline: Task<String, Error>?
     /// How often the text came from the disk.
@@ -94,7 +96,7 @@ final class ReaderStore: ObservableObject {
     @Published var isNewNote = false
     @Published var showPasteEditor = false
     @Published var pasteDraft = ""
-    var isWelcome: Bool { fileURL == nil && remoteURL == nil && !isPastedDocument && !isNewNote && !isBlank && !isChangelog && earlier == nil }
+    var isWelcome: Bool { fileURL == nil && remoteURL == nil && !isPastedDocument && !isNewNote && !isBlank && !isChangelog && earlier == nil && gitHistory == nil }
     /// Showing the bundled changelog.
     @Published private(set) var isChangelog = false
     /// An empty tab waiting for a document.
@@ -216,6 +218,7 @@ final class ReaderStore: ObservableObject {
             return earlier.gone ? name : "\(name) (\(t("Versión anterior")))"
         }
         if isNewNote { return t("Nueva nota") }
+        if gitHistory != nil { return t("Historial de Git") }
         if isBlank { return t("Nueva pestaña") }
         if isChangelog { return t("Novedades") }
         return t(isPastedDocument ? "Texto pegado" : "Bienvenido")
@@ -233,7 +236,7 @@ final class ReaderStore: ObservableObject {
         return .markdown
     }
     /// Logs, web pages and earlier versions are only read.
-    var isReadOnly: Bool { kind.isReadOnly || remoteURL != nil || earlier != nil }
+    var isReadOnly: Bool { kind.isReadOnly || remoteURL != nil || earlier != nil || gitHistory != nil }
     /// Lines in the source, for the footer of files that are not prose.
     @Published private(set) var lineCount = 0
     /// The document has `---` slide breaks, so the toolbar offers Present.
@@ -251,6 +254,12 @@ final class ReaderStore: ObservableObject {
         source = ""
         contentVersion += 1
         renderNow()
+    }
+
+    func showGitHistory(_ history: GitHistory) {
+        makeBlank()
+        isBlank = false
+        gitHistory = history
     }
 
     init(preferences: AppPreferences? = nil) {
@@ -724,7 +733,7 @@ final class ReaderStore: ObservableObject {
     @Published private(set) var justCopied = false
     private var copiedReset: DispatchWorkItem?
     /// While a link downloads, the tab names the new page but still holds the old text.
-    var canCopyAll: Bool { kind.viewer == nil && !isBlank && !isLoadingRemote }
+    var canCopyAll: Bool { kind.viewer == nil && !isBlank && !isLoadingRemote && gitHistory == nil }
 
     /// Puts the whole source on the clipboard, with unsaved edits, whatever the mode or the selection.
     /// An empty document leaves the clipboard alone.
@@ -871,7 +880,7 @@ final class ReaderStore: ObservableObject {
     @discardableResult
     func save() -> Bool {
         saveWork?.cancel()
-        guard !kind.isReadOnly else { return true }
+        guard !kind.isReadOnly, gitHistory == nil else { return true }
         // A web page is kept by saving a copy of it.
         if remoteURL != nil || earlier != nil { return saveAs() }
         guard let fileURL else { return saveAs() }
@@ -882,6 +891,7 @@ final class ReaderStore: ObservableObject {
 
     @discardableResult
     func saveAs() -> Bool {
+        guard gitHistory == nil else { return true }
         // The whole file is copied: a viewer has no text, and of a long log only the end is here.
         if kind.isReadOnly, let fileURL {
             guard let copy = DocumentActions.saveCopy(of: fileURL, prefs: prefs) else { return false }
@@ -1158,6 +1168,7 @@ final class ReaderStore: ObservableObject {
 
     func setMode(_ new: DocumentMode) {
         var new = new
+        guard gitHistory == nil else { return }
         // Code and data have no live Markdown editor; logs are only read.
         if kind.isReadOnly { new = .read } else if !kind.isMarkdown || remoteURL != nil || earlier != nil, new == .edit { new = .source }
         guard mode != new else { return }
@@ -1178,13 +1189,18 @@ final class ReaderStore: ObservableObject {
     }
 
     func format(_ action: FormatAction) {
-        guard kind.isMarkdown else { return }
+        guard kind.isMarkdown, gitHistory == nil else { return }
         if mode == .read { mode = .edit }
         DispatchQueue.main.async { [weak self] in self?.document?.perform(action) }
     }
 
     func find(_ action: NSTextFinder.Action) {
         guard kind.viewer == nil else { return }
+        if let gitHistory {
+            // The search is for commits; in the page it goes on from what is found there.
+            if action != .showFindInterface || window?.firstResponder === gitHistory.page.text { gitHistory.page.find(action) } else { gitHistory.query = gitHistory.query ?? "" }
+            return
+        }
         if action == .showFindInterface { findRequest += 1 } else { document?.find(action) }
     }
 

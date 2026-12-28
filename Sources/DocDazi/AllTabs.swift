@@ -94,7 +94,7 @@ struct AllTabsView: View {
         let tab = entry.tab
         let current = tab === bench.focusedStore
         return HStack(spacing: 10) {
-            Image(systemName: tab.isNewNote ? "square.and.pencil" : (tab.isWelcome ? "sparkle" : tab.kind.symbol))
+            Image(systemName: tab.isNewNote ? "square.and.pencil" : (tab.isWelcome ? "sparkle" : tab.gitHistory != nil ? "arrow.triangle.branch" : tab.kind.symbol))
                 .foregroundStyle(selected ? Color.white : store.accentColor).frame(width: 18)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
@@ -137,6 +137,7 @@ struct AllTabsView: View {
             return file.deletingLastPathComponent().path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
         }
         if let remote = tab.remoteURL { return remote.absoluteString }
+        if let history = tab.gitHistory { return history.folder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~") }
         return tab.isNewNote ? store.t("Nota sin guardar") : store.t("Pestaña vacía")
     }
 
