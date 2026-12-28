@@ -46,7 +46,7 @@ enum Command {
     UndoSeen { folder: String },
     SeenSize,
     ClearSeen,
-    /// The setting. Switched on again it starts over.
+    /// The setting. Switched on again it goes on from what was seen before.
     TrackChanges { on: bool },
     /// What names a file with these bytes, in base64.
     Hash { bytes: String },
@@ -171,7 +171,8 @@ impl Command {
             Command::ClearSeen => of(seen.clear()?),
             Command::TrackChanges { on } => {
                 served.keep_switch(on)?;
-                of(seen.switch(on)?)
+                seen.switch(on);
+                of(())
             }
             Command::Hash { bytes } => of(crate::disk::hash(&read(bytes)?)),
             Command::Made { path } => of(seen.saving(&pathkey::normalize(&path)?, Based::Own, || Ok(()))?),

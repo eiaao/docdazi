@@ -248,6 +248,33 @@ test('the settings turn it off and forget what was kept', async ({ app, page }) 
   await expect(page.locator('#changes-block')).toHaveCount(0);
 });
 
+test('switched off and on again in the settings, the list comes back with what changed meanwhile', async ({ app, page }) => {
+  await app.changed('/w', { '/w/a.md': ['one\n', 'ONE\n'], '/w/b.md': ['b\n', 'b\n'], '/w/mine.md': ['m\n', 'm\n'] });
+  await app.open('/w/a.md');
+  await expect(page.locator('.p-changebar')).toBeVisible();
+  await page.keyboard.press(`${mod}+,`);
+  const track = page.locator('#track-setting');
+  await track.uncheck();
+  await expect(page.locator('#changes-block')).toHaveCount(0);
+  await expect(page.locator('.p-changebar')).toHaveCount(0);
+  await outside(page, '/w/b.md', 'B\n');
+  await page.evaluate(() => window.docdazi.platform.invoke('write_document', { path: '/w/mine.md', text: 'typed here\n', lineEnding: 'lf', expected: null }));
+  await track.check();
+  await expect.poll(() => rows(page)).toEqual([['a.md', '1 change'], ['b.md', '1 change'], ['mine.md', '1 change']]);
+  await expect(page.locator('.p-changebar')).toBeVisible();
+
+  // What is kept can be deleted while it is off; then it starts from how it is.
+  await track.uncheck();
+  await expect(page.locator('#forget-seen')).toBeEnabled();
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.locator('#forget-seen').click();
+  await expect(page.locator('#forget-seen')).toBeDisabled();
+  await track.check();
+  await expect(track).toBeChecked();
+  await expect(page.locator('#forget-seen')).toBeEnabled();
+  await expect(page.locator('#changes-block')).toHaveCount(0);
+});
+
 test('a failure to keep what was seen is told, and the file stays in the list', async ({ app, page }) => {
   await app.changed('/w', { '/w/a.md': ['one\n', 'ONE\n'] });
   await app.open('/w/a.md');

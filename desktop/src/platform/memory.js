@@ -227,6 +227,7 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
 
   /** `based`: the hash of the text it was made from; undefined when the app made the file. */
   function savedHere(path, based) {
+    if (!tracks()) return;
     for (const [root, { files: known }] of core.seen) {
       if (isWatched(root, path) && (based === undefined || known.get(path)?.hash === based)) known.set(path, entryOf(path, disk.get(path)));
     }

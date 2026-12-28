@@ -323,7 +323,7 @@ final class SeenHelper: @unchecked Sendable {
     func size() async throws -> Int { try await ask("seen_size") }
     func clear() async throws { let _: Nothing? = try await ask("clear_seen") }
 
-    /// Switched on again it starts over, also after it had stopped too often.
+    /// Switched on again it goes on from what was seen before, also after it had stopped too often.
     func track(_ on: Bool) async throws {
         queue.sync { if on, refusal?.code == "stopped" { refusal = nil; stops = [] } }
         let _: Nothing? = try await ask("track_changes", Switch(on: on))

@@ -144,7 +144,7 @@ extension ReaderLanguage {
         "Borrar las copias": "清空留底",
         "Ver los cambios": "看改动",
         "Mostrar lo que cambian otros programas en la carpeta de trabajo": "显示别的程序在工作文件夹里改了什么",
-        "Para comparar se guarda en este equipo una copia de los archivos que has visto. De los que pueden contener claves solo se anota si cambiaron. Si lo apagas, no se guarda nada más; al encenderlo se empieza de nuevo.": "为了对比，会在这台 Mac上留一份你看过的文件。可能含密钥的文件只记有没有变。关掉后不再留底，再打开时从头记。",
+        "Para comparar se guarda en este equipo una copia de los archivos que has visto. De los que pueden contener claves solo se anota si cambiaron. Si lo apagas, no se guardan copias nuevas; las que ya hay se quedan en este equipo hasta que pulses «Borrar las copias». Al encenderlo se compara con ellas, y también aparece lo que hayas guardado aquí mientras tanto.": "为了对比，会在这台 Mac上留一份你看过的文件。可能含密钥的文件只记有没有变。关掉后不再留新的，已经留下的还在这台 Mac 上，点“清空留底”才会删掉。再打开时接着和它们比，关着时你自己在这里存的也会列出来。",
         "Marca en el texto lo que cambiaron otros programas desde la última vez que lo viste. No es lo mismo que el estado de Git.": "在正文里标出上次看过后别的程序改了哪里。这和 Git 状态是两回事。",
         "Marcas de cambios": "改动标记",
         "Puede contener claves, así que no se guarda su texto": "可能含密钥，不留内容",

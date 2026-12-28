@@ -170,7 +170,7 @@ enum ReaderLanguage {
         "Borrar las copias": "Delete copies",
         "Ver los cambios": "Changes",
         "Mostrar lo que cambian otros programas en la carpeta de trabajo": "Show what other programs change in the working folder",
-        "Para comparar se guarda en este equipo una copia de los archivos que has visto. De los que pueden contener claves solo se anota si cambiaron. Si lo apagas, no se guarda nada más; al encenderlo se empieza de nuevo.": "To compare, a copy of the files you have seen is kept on this computer. Of files that may hold keys, only whether they changed is noted. Turned off, nothing more is kept; turned on, it starts anew.",
+        "Para comparar se guarda en este equipo una copia de los archivos que has visto. De los que pueden contener claves solo se anota si cambiaron. Si lo apagas, no se guardan copias nuevas; las que ya hay se quedan en este equipo hasta que pulses «Borrar las copias». Al encenderlo se compara con ellas, y también aparece lo que hayas guardado aquí mientras tanto.": "To compare, a copy of the files you have seen is kept on this computer. Of files that may hold keys, only whether they changed is noted. Turned off, no new copies are kept; those already kept stay on this computer until you press “Delete copies”. Turned on again, files are compared with them, and what you saved here meanwhile is listed too.",
         "Marca en el texto lo que cambiaron otros programas desde la última vez que lo viste. No es lo mismo que el estado de Git.": "Marks in the text what other programs changed since you last looked. This is not the Git status.",
         "Marcas de cambios": "Change marks",
         "Puede contener claves, así que no se guarda su texto": "It may hold keys, so its text is not kept",

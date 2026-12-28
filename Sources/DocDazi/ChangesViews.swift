@@ -309,7 +309,7 @@ struct ChangesSettings: View {
     var body: some View {
         Section {
             Toggle(t("Mostrar lo que cambian otros programas en la carpeta de trabajo"), isOn: Binding(get: { prefs.tracksChanges }, set: { track($0) }))
-            Text(t("Para comparar se guarda en este equipo una copia de los archivos que has visto. De los que pueden contener claves solo se anota si cambiaron. Si lo apagas, no se guarda nada más; al encenderlo se empieza de nuevo."))
+            Text(t("Para comparar se guarda en este equipo una copia de los archivos que has visto. De los que pueden contener claves solo se anota si cambiaron. Si lo apagas, no se guardan copias nuevas; las que ya hay se quedan en este equipo hasta que pulses «Borrar las copias». Al encenderlo se compara con ellas, y también aparece lo que hayas guardado aquí mientras tanto."))
                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button(t("Borrar las copias")) { asks = true }.disabled((kept ?? 0) == 0)

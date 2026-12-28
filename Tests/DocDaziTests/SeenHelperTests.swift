@@ -90,6 +90,26 @@ final class SeenHelperTests: XCTestCase {
         _ = try await helper.size()
     }
 
+    func testSwitchedOffAndOnTheListComesBack() async throws {
+        try folder.write("one\n")
+        _ = try await unseen()
+        try folder.write("two\n")
+        try await helper.track(false)
+        let off = try await unseen()
+        XCTAssertEqual(off, [])
+        try await helper.track(true)
+        let on = try await unseen()
+        XCTAssertEqual(on, ["note.md changed"])
+        // What is kept can be deleted while it is off.
+        try await helper.track(false)
+        try await helper.clear()
+        let size = try await helper.size()
+        XCTAssertEqual(size, 0)
+        try await helper.track(true)
+        let anew = try await unseen()
+        XCTAssertEqual(anew, [])
+    }
+
     /// What cannot be started is said, for a save too: it was written, but not noted.
     @MainActor
     func testAMissingProgramIsSaid() async throws {

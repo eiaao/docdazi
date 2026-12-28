@@ -61,7 +61,7 @@
     <hr>
     <div class="field"><span>{t('Ver los cambios')}</span>
       <label class="toggle"><input type="checkbox" id="track-setting" checked={values.trackChanges} onchange={(event) => wb.act(track(event.target.checked))}><span>{t('Mostrar lo que cambian otros programas en la carpeta de trabajo')}</span></label>
-      <p class="setting-note">{t('Para comparar se guarda en este equipo una copia de los archivos que has visto. De los que pueden contener claves solo se anota si cambiaron. Si lo apagas, no se guarda nada más; al encenderlo se empieza de nuevo.')}</p>
+      <p class="setting-note">{t('Para comparar se guarda en este equipo una copia de los archivos que has visto. De los que pueden contener claves solo se anota si cambiaron. Si lo apagas, no se guardan copias nuevas; las que ya hay se quedan en este equipo hasta que pulses «Borrar las copias». Al encenderlo se compara con ellas, y también aparece lo que hayas guardado aquí mientras tanto.')}</p>
       <div class="setting-line"><button type="button" id="forget-seen" disabled={!kept} onclick={() => wb.act(forget())}>{t('Borrar las copias')}</button>{#if kept !== null}<span class="muted">{fileSize(kept)}</span>{/if}</div>
     </div>
     <div class="field"><span>{t('Notas para la IA')}</span>

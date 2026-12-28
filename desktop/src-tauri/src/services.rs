@@ -307,7 +307,7 @@ impl Services {
 
     pub fn update_prefs(&self, patch: Map<String, Value>) -> AppResult<Prefs> {
         let prefs = self.store.update_prefs(patch).map_err(|e| AppError::io_at(e, "prefs.json"))?;
-        self.seen.switch(follows_changes(&prefs))?;
+        self.seen.switch(follows_changes(&prefs));
         Ok(prefs)
     }
 

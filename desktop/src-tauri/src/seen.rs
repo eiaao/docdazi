@@ -698,12 +698,10 @@ impl Seen {
         self.on.load(Ordering::Relaxed)
     }
 
-    /// Switched on again it starts over: what happened meanwhile was not followed.
-    pub fn switch(&self, on: bool) -> AppResult<()> {
-        if self.on.swap(on, Ordering::Relaxed) != on && on {
-            self.clear()?;
-        }
-        Ok(())
+    /// While it is off nothing is noted. Switched on again it goes on from what was seen before: what
+    /// changed meanwhile shows, also what was saved here, since nobody noted that.
+    pub fn switch(&self, on: bool) {
+        self.on.store(on, Ordering::Relaxed);
     }
 
     fn stripe(&self, path: &Path) -> MutexGuard<'_, ()> {
@@ -1830,7 +1828,7 @@ mod tests {
     }
 
     #[test]
-    fn switched_off_nothing_is_kept_and_on_again_it_starts_over() {
+    fn switched_off_nothing_new_is_kept_and_on_again_it_goes_on_from_what_was_seen() {
         let dir = tempfile::tempdir().unwrap();
         let services = Services::open(&dir.path().join("data")).unwrap();
         let root = dir.path().join("work");
@@ -1850,12 +1848,96 @@ mod tests {
         // Kept across a start.
         assert!(!Services::open(&dir.path().join("data")).unwrap().seen.is_on());
         set(true);
-        assert_eq!(list(), 0);
+        // Another program's, and the one saved here meanwhile.
+        assert_eq!(list(), 2);
+        fs::remove_file(root.join("b.md")).unwrap();
         fs::write(root.join("a.md"), "four\n").unwrap();
         assert_eq!(list(), 1);
         services.seen.clear().unwrap();
         assert_eq!(services.seen.size().unwrap(), 0);
         assert_eq!(list(), 0);
+    }
+
+    #[test]
+    fn what_happened_while_switched_off_shows_when_it_is_on_again() {
+        for restarts in [false, true] {
+            let mut place = Place::new(&[("a.md", "one\n"), ("same.md", "same\n"), ("gone.md", "text of it\n"), ("old.md", "moved\n"), ("waits.md", "w\n")]);
+            place.list();
+            place.write("waits.md", "W\n");
+            assert_eq!(place.list(), ["waits.md changed 1"]);
+            place.seen.switch(false);
+            place.write("a.md", "ONE\n");
+            place.write("new.md", "new\n");
+            fs::remove_file(place.path("gone.md")).unwrap();
+            fs::rename(place.path("old.md"), place.path("other.md")).unwrap();
+            if restarts {
+                place.restart();
+            }
+            place.seen.switch(true);
+            assert_eq!(place.list(), ["a.md changed 1", "gone.md deleted", "new.md new", "other.md renamed", "waits.md changed 1"]);
+            assert_eq!(place.compare("a.md").old.as_deref(), Some("one\n"));
+            // All of a new file is new: no text of it is said to have changed.
+            let new = place.compare("new.md");
+            assert_eq!((new.state, new.old, new.changes), (State::New, None, vec![]));
+        }
+        // A folder opened for the first time while it was off starts from how it is when it is on.
+        let place = Place::new(&[("a.md", "one\n")]);
+        place.seen.switch(false);
+        place.list();
+        place.write("a.md", "two\n");
+        place.seen.switch(true);
+        assert_eq!(place.list(), [""; 0]);
+        // Forgotten while it was off: so it does, too.
+        place.write("a.md", "three\n");
+        place.seen.switch(false);
+        place.seen.clear().unwrap();
+        assert_eq!(place.seen.size().unwrap(), 0);
+        place.seen.switch(true);
+        assert_eq!(place.list(), [""; 0]);
+    }
+
+    #[test]
+    fn on_again_keys_large_files_and_what_is_not_watched_are_left_out_as_before() {
+        let place = Place::with(&[(".env", "PASSWORD=first\n"), ("plain.md", "plain\n"), ("as-is.md", "just words\n"), ("small.md", "s\n"), ("docs/b.md", "b\n")], TINY);
+        place.list();
+        place.seen.switch(false);
+        place.write(".env", "PASSWORD=second\n");
+        // These become files with keys, one of them with the same text.
+        fs::remove_file(place.path("plain.md")).unwrap();
+        place.write("credentials.md", "PASSWORD=third\n");
+        fs::rename(place.path("as-is.md"), place.path("my-secret.md")).unwrap();
+        place.write("small.md", "grown ".repeat(50));
+        place.write("app.log", "log\n");
+        place.write("node_modules/x.md", "x\n");
+        fs::create_dir(place.path(".hidden")).unwrap();
+        fs::rename(place.path("docs/b.md"), place.path(".hidden/b.md")).unwrap();
+        place.seen.switch(true);
+        assert_eq!(place.list(), ["docs/b.md deleted", ".env changed secret", "credentials.md new", "my-secret.md renamed", "plain.md deleted", "small.md changed 1"]);
+        let env = place.compare(".env");
+        assert_eq!((env.why, env.old), (Some(Why::Secret), None));
+        assert_eq!(place.compare("my-secret.md").old, None);
+        for name in [".env", "credentials.md", "my-secret.md", "small.md"] {
+            place.see(name);
+        }
+        let kept = place.kept();
+        assert!(!kept.contains("PASSWORD") && !kept.contains("grown"), "{kept}");
+        place.write("small.md", "short\n");
+        assert_eq!(place.compare("small.md").why, Some(Why::Large));
+
+        // The folder's share: 1000 bytes.
+        place.seen.switch(false);
+        for i in 0..9 {
+            place.write(&format!("n{i}.md"), format!("{i}").repeat(150));
+        }
+        place.seen.switch(true);
+        place.list();
+        for i in 0..9 {
+            place.see(&format!("n{i}.md"));
+        }
+        let store = place.seen.store(&place.path("")).unwrap();
+        let book = store.book.lock().unwrap();
+        assert!(book.kept <= TINY.folder);
+        assert_eq!(book.files["n8.md"].why, Some(Why::Full));
     }
 
     /// Saves and looks at the same time: what is written here never shows, not even for a moment.
