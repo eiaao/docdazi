@@ -106,6 +106,21 @@ test('files of a commit are listed under it; new and deleted ones say so', async
   await expect(reader(page).locator('.version-lines .taken')).toHaveText('x');
 });
 
+test('files of the same name say where they are, and only those', async ({ page, app }) => {
+  void app;
+  await project(page);
+  await git(page, "git.commit('Readmes', { 'README.md': 'x\\n', 'docs/README.md': 'x\\n', 'src/lib/README.md': 'x\\n', 'src/a.js': 'a\\n' })");
+  await commits(page).filter({ hasText: 'Readmes' }).click();
+  await expect(files(page)).toHaveText(['README.md', 'README.mddocsnew', 'a.jsnew', 'README.mdlibnew']);
+  await expect(files(page).locator('small')).toHaveText(['docs', 'lib']);
+  await files(page).nth(1).click();
+  await expect(title(page)).toHaveAttribute('title', 'docs/README.md');
+  // The same in a comparison, whose list is another.
+  await page.locator('.git-compare').click();
+  await page.locator('.git-own button').click();
+  await expect(files(page).locator('small')).toHaveText(['docs', 'lib']);
+});
+
 test('a page, a table and lines show what changed, and F8 goes through it', async ({ page, app }) => {
   void app;
   await project(page);

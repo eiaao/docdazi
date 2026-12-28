@@ -17,6 +17,24 @@ export function folderTitle(path, list) {
   return list.filter((other) => folderName(other) === name).length > 1 ? `${name} — ${parentOf(path)}` : name;
 }
 
+/** For files of one list that have the same name: as much of their folders, from the end, as tells them apart. By path, with `/`; one at the top has none. */
+export function foldersApart(paths) {
+  const result = new Map();
+  for (const group of Map.groupBy(paths, (path) => path.slice(path.lastIndexOf('/') + 1)).values()) {
+    let left = group.length > 1 ? group.map((path) => ({ path, folders: path.split('/').slice(0, -1) })) : [];
+    for (let depth = 1; left.length; depth++) {
+      const tail = ({ folders }) => folders.slice(-depth).join('/');
+      const alike = Map.groupBy(left, tail);
+      left = left.filter((one) => {
+        const apart = alike.get(tail(one)).length === 1 || one.folders.length <= depth;
+        if (apart && one.folders.length) result.set(one.path, tail(one));
+        return !apart;
+      });
+    }
+  }
+  return result;
+}
+
 /** Told to Rust with each list of files, so an answer is never about another one (filter.rs). */
 let lists = 0;
 

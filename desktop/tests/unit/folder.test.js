@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createMemoryPlatform } from '../../src/platform/memory.js';
 import { Workbench } from '../../src/lib/workbench.svelte.js';
-import { Folder, GitStatus, folderTitle, withoutIgnored } from '../../src/lib/folder.svelte.js';
+import { Folder, GitStatus, folderTitle, withoutIgnored, foldersApart } from '../../src/lib/folder.svelte.js';
 import { merged } from '../../src/lib/merged.js';
 import { withSaved, withoutSaved } from '../../src/lib/filters.js';
 import { normalizePrefs } from '../../src/lib/prefs.svelte.js';
@@ -579,5 +579,15 @@ describe('the filter of the tree', () => {
     expect(normalizePrefs({ savedFilters: [good], folderFilters: { '/f': { saved: 'a' }, '/g': own({}) } })).toMatchObject({ savedFilters: [good], folderFilters: { '/f': { saved: 'a' } } });
     for (const bad of [[{ ...good, types: ['films'] }], [{ ...good, rule: null }], [own({})], {}, [null]]) expect(normalizePrefs({ savedFilters: bad }).savedFilters).toEqual([]);
     for (const bad of [{ '/f': null }, { '/f': { saved: 3 } }, { '/f': own({ hidden: [1] }) }, null, 'x']) expect(normalizePrefs({ folderFilters: bad }).folderFilters).toEqual({});
+  });
+});
+
+describe('files of the same name in one list', () => {
+  const apart = (...paths) => Object.fromEntries(foldersApart(paths));
+  it('have as much of their folders as tells them apart, and the others nothing', () => {
+    expect(apart('README.md', 'docs/README.md', 'src/lib/README.md', 'src/a.js')).toEqual({ 'docs/README.md': 'docs', 'src/lib/README.md': 'lib' });
+    expect(apart('a/x/i.md', 'b/x/i.md', 'c/y/i.md')).toEqual({ 'a/x/i.md': 'a/x', 'b/x/i.md': 'b/x', 'c/y/i.md': 'y' });
+    expect(apart('x/i.md', 'a/x/i.md', 'b/a/x/i.md')).toEqual({ 'x/i.md': 'x', 'a/x/i.md': 'a/x', 'b/a/x/i.md': 'b/a/x' });
+    expect(apart('a/i.md', 'b/I.txt')).toEqual({});
   });
 });

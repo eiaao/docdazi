@@ -3,6 +3,7 @@
   import { getContext, onMount, tick, untrack } from 'svelte';
   import { t, currentLanguage } from '../i18n.svelte.js';
   import { fileName } from '../lib/fileTypes.js';
+  import { foldersApart } from '../lib/folder.svelte.js';
   import { nameOf, shortId, WORK } from '../lib/gitHistory.svelte.js';
   import { contextMenu } from '../lib/contextMenu.svelte.js';
   import GitChoice from './GitChoice.svelte';
@@ -40,6 +41,8 @@
     if (age(commit, Date.now()) < 2) return clock.format(date);
     return dates[date.getFullYear() === new Date().getFullYear() ? 0 : 1].format(date);
   }
+
+  const folders = $derived(foldersApart((history.changed?.files ?? []).map(({ path }) => path)));
 
   /** `{ key, kind, height, … }` of everything in the list. */
   const rows = $derived.by(() => {
@@ -255,7 +258,7 @@
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <div class="git-file" class:active={on} class:flat={row.flat} id="git {row.key}" role="treeitem" tabindex="-1" aria-level="3" aria-selected={on && history.onFile} title={row.entry.from ? `${row.entry.from} → ${row.entry.path}` : row.entry.path} style:top="{row.top}px" style:height="{row.height}px"
       onclick={() => choose(row)} oncontextmenu={(event) => menu(event, row)}>
-      {#if !row.flat}{@render wires(row)}{/if}<span>{fileName(row.entry.path)}</span>{#if marks[row.entry.state]}<em class={row.entry.state}>{marks[row.entry.state]()}</em>{/if}
+      {#if !row.flat}{@render wires(row)}{/if}<span>{fileName(row.entry.path)}</span>{#if folders.has(row.entry.path)}<small>{folders.get(row.entry.path)}</small>{/if}{#if marks[row.entry.state]}<em class={row.entry.state}>{marks[row.entry.state]()}</em>{/if}
     </div>
   {:else}
     {const { commit, id } = $derived(row)}
