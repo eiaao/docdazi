@@ -18,8 +18,10 @@ mod filter;
 mod folder;
 #[cfg(feature = "app")]
 mod folder_watch;
-#[cfg(feature = "app")]
+#[cfg(any(feature = "app", target_os = "macos"))]
 mod git;
+#[cfg(any(feature = "app", target_os = "macos"))]
+mod git_log;
 mod history;
 mod inbox;
 mod lifecycle;
@@ -116,6 +118,17 @@ pub fn run() {
             commands::find_files,
             commands::count_files,
             commands::git_status,
+            commands::git_repository,
+            commands::git_line,
+            commands::git_merges,
+            commands::git_merged,
+            commands::git_search,
+            commands::git_commit,
+            commands::git_compare,
+            commands::git_file,
+            commands::git_bytes,
+            commands::git_save_version,
+            commands::git_stop,
             commands::unseen_files,
             commands::compare_seen,
             commands::mark_seen,

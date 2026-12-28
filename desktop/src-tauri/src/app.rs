@@ -3,6 +3,7 @@
 
 use crate::filter::Lists;
 use crate::folder_watch::FolderWatches;
+use crate::git_log::Turns;
 use crate::lifecycle::{Coordinator, Effect};
 use crate::recovery::RecoveryEntry;
 use crate::services::{self, DataLock, FileSink, Services};
@@ -29,6 +30,7 @@ pub struct AppState {
     pub watcher: Watcher,
     pub folder_watches: FolderWatches,
     pub lists: Arc<Lists>,
+    pub git_turns: Arc<Turns>,
     /// What each startup window receives from `get_window_init`, taken once.
     pub init: Mutex<InitShares>,
     pub moves: Moves,
@@ -163,6 +165,7 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         watcher,
         folder_watches: FolderWatches::default(),
         lists: Arc::default(),
+        git_turns: Arc::default(),
         init: Mutex::new(InitShares { snapshots, recovery: shares, adopt: HashMap::new() }),
         moves: Moves::default(),
         runs: Runs::default(),

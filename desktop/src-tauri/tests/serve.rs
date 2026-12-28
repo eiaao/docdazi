@@ -380,3 +380,50 @@ fn the_files_an_app_lists_are_filtered_found_and_counted() {
     let gone = app.ask(json!({ "id": 9, "command": "filter_files", "list": "w", "version": 3, "filter": all }));
     assert_eq!(gone["error"]["code"], "unknown-list");
 }
+
+#[test]
+fn answers_about_git_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, work) = (dir.path().join("data"), dir.path().join("work"));
+    fs::create_dir(&work).unwrap();
+    let git = |args: &[&str]| {
+        let mut command = bare("git", dir.path());
+        command.args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"]).arg(&work).args(args);
+        assert!(command.status().unwrap().success(), "{args:?}");
+    };
+    let mut served = Served::start(&data);
+    served.read();
+    let mut no = 0;
+    let mut ask = |command: &str, mut fields: Value| {
+        no += 1;
+        fields["turn"] = json!({ "of": "tab", "no": no });
+        fields["folder"] = json!(work);
+        served.get(command, fields)
+    };
+    assert_eq!(ask("git_repository", json!({})), Value::Null);
+    git(&["init", "-q"]);
+    fs::write(work.join("a.md"), "one\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "first"]);
+    fs::write(work.join("a.md"), "two\n").unwrap();
+    git(&["commit", "-qam", "second"]);
+    let repository = ask("git_repository", json!({}));
+    let head = &repository["head"];
+    let line = ask("git_line", json!({ "from": null, "path": null, "count": 1 }));
+    assert_eq!((&line["commits"][0]["id"], &line["commits"][0]["subject"], &line["cut"]), (head, &json!("second"), &json!(false)));
+    let first = &ask("git_line", json!({ "from": line["next"]["from"], "path": "a.md", "count": 1 }))["commits"][0]["id"];
+    assert_eq!(ask("git_merges", json!({ "from": head, "until": null })), json!({}));
+    assert_eq!(ask("git_search", json!({ "from": head, "query": "FIRST", "skip": 0, "count": 5 }))["commits"][0]["id"], *first);
+    let file = &ask("git_commit", json!({ "commit": head }))["files"][0];
+    assert_eq!((&file["path"], &file["from"], &file["state"], &file["kind"]), (&json!("a.md"), &Value::Null, &json!("modified"), &json!("file")));
+    let versions = ask("git_file", json!({ "path": "a.md", "old": file["old"], "new": file["new"], "disk": false }));
+    assert_eq!(versions, json!({ "why": null, "old": "one\n", "new": "two\n", "changes": [{ "start": 0, "end": 1, "oldStart": 0, "oldEnd": 1 }], "rewritten": false }));
+    assert_eq!(ask("git_compare", json!({ "from": first, "to": head, "own": true }))["base"], *first);
+    assert_eq!(ask("git_bytes", json!({ "object": file["old"] })), json!("b25lCg=="));
+    let to = dir.path().join("a 1.md");
+    served.get("git_save_version", json!({ "folder": work, "object": file["old"], "to": to }));
+    assert_eq!(fs::read_to_string(&to).unwrap(), "one\n");
+    let late = served.ask(json!({ "id": 5, "command": "git_commit", "turn": { "of": "tab", "no": 1 }, "folder": work, "commit": head }));
+    assert_eq!(late["error"]["code"], "stale");
+    served.get("git_stop", json!({ "of": "tab" }));
+}

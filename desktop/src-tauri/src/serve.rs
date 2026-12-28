@@ -16,6 +16,7 @@ use crate::ear;
 use crate::error::{AppError, AppResult};
 use crate::filter::{FileFilter, Lists};
 use crate::folder::Names;
+use crate::git_log::{self, Id, Turn, Turns};
 use crate::inbox::{Event, Inbox, Lang, Note};
 use crate::pathkey;
 use crate::place::Place;
@@ -83,6 +84,20 @@ enum Command {
     FilterFiles { list: String, version: u64, filter: FileFilter },
     FindFiles { list: String, version: u64, filter: FileFilter, query: String, regex: bool },
     CountFiles { list: String, version: u64, filters: Vec<FileFilter> },
+    /// Git history (git_log.rs), as commands.rs has it.
+    GitRepository { turn: Turn, folder: String },
+    GitLine { turn: Turn, folder: String, from: Option<Id>, path: Option<String>, count: usize },
+    GitMerges { turn: Turn, folder: String, from: Id, until: Option<Id> },
+    GitMerged { turn: Turn, folder: String, commit: Id, skip: usize, count: usize },
+    GitSearch { turn: Turn, folder: String, from: Id, query: String, skip: usize, count: usize },
+    GitCommit { turn: Turn, folder: String, commit: Id },
+    GitCompare { turn: Turn, folder: String, from: Id, to: Option<Id>, own: bool },
+    GitFile { turn: Turn, folder: String, path: String, old: Option<Id>, new: Option<Id>, disk: bool },
+    /// Answers in base64.
+    GitBytes { turn: Turn, folder: String, object: Id },
+    /// Whether it may replace a file, and that this one is not open, is for the app to see to.
+    GitSaveVersion { folder: String, object: Id, to: String },
+    GitStop { of: String },
 }
 
 struct Served {
@@ -91,6 +106,7 @@ struct Served {
     inbox: Inbox,
     folders: Mutex<Vec<String>>,
     lists: Lists,
+    turns: Turns,
 }
 
 impl Served {
@@ -152,6 +168,8 @@ impl Command {
             self,
             Command::UnseenFiles { .. } | Command::CompareSeen { .. } | Command::SeenSize | Command::Hash { .. } | Command::NotesOverview { .. } | Command::LocateNotes { .. } | Command::NotesAsText { .. } | Command::HowToConnect
                 | Command::FilterFiles { .. } | Command::FindFiles { .. } | Command::CountFiles { .. }
+                | Command::GitRepository { .. } | Command::GitLine { .. } | Command::GitMerges { .. } | Command::GitMerged { .. } | Command::GitSearch { .. } | Command::GitCommit { .. }
+                | Command::GitCompare { .. } | Command::GitFile { .. } | Command::GitBytes { .. } | Command::GitStop { .. }
         )
     }
 
@@ -171,7 +189,8 @@ impl Command {
             of(found)
         }
         let read = |bytes: String| STANDARD.decode(bytes).map_err(|e| AppError::invalid(e.to_string()));
-        let Served { seen, inbox, lists, .. } = served;
+        let at = |folder: String| pathkey::normalize(&folder);
+        let Served { seen, inbox, lists, turns, .. } = served;
         match self {
             Command::UnseenFiles { folder, names } => {
                 let found = seen.unlooked(&folder, &names)?;
@@ -218,6 +237,20 @@ impl Command {
             Command::FilterFiles { list, version, filter } => of(lists.get(&list, version)?.filter(&filter)),
             Command::FindFiles { list, version, filter, query, regex } => of(lists.get(&list, version)?.find(&filter, &query, regex)),
             Command::CountFiles { list, version, filters } => of(lists.get(&list, version)?.count(&filters)),
+            Command::GitRepository { turn, folder } => of(git_log::repository(turns, &turn, &at(folder)?)?),
+            Command::GitLine { turn, folder, from, path, count } => of(git_log::line(turns, &turn, &at(folder)?, from.as_ref(), path.as_deref(), count)?),
+            Command::GitMerges { turn, folder, from, until } => of(git_log::merges(turns, &turn, &at(folder)?, &from, until.as_ref())?),
+            Command::GitMerged { turn, folder, commit, skip, count } => of(git_log::merged(turns, &turn, &at(folder)?, &commit, skip, count)?),
+            Command::GitSearch { turn, folder, from, query, skip, count } => of(git_log::search(turns, &turn, &at(folder)?, &from, &query, skip, count)?),
+            Command::GitCommit { turn, folder, commit } => of(git_log::commit(turns, &turn, &at(folder)?, &commit)?),
+            Command::GitCompare { turn, folder, from, to, own } => of(git_log::compare(turns, &turn, &at(folder)?, &from, to.as_ref(), own)?),
+            Command::GitFile { turn, folder, path, old, new, disk } => of(git_log::file(turns, &turn, &at(folder)?, &path, old.as_ref(), new.as_ref(), disk)?),
+            Command::GitBytes { turn, folder, object } => of(STANDARD.encode(git_log::bytes(turns, &turn, &at(folder)?, &object)?)),
+            Command::GitSaveVersion { folder, object, to } => {
+                let to = pathkey::normalize(&to)?;
+                of(seen.saving(&to, Based::Own, || git_log::save(&at(folder)?, &object, &to))?)
+            }
+            Command::GitStop { of: tab } => of(turns.stop(&tab)),
         }
     }
 }
@@ -260,7 +293,7 @@ fn serve(data: &Path, on: bool) -> AppResult<()> {
     let _lock = lock_data_dir(data)?;
     // Until the app says which are open, those it had last: it decides itself what it can show.
     let last: SessionData = store::load_json(&data.join("session.json"))?;
-    let served = Arc::new(Served { data: data.into(), seen: Seen::open(data, on), inbox: Inbox::open(data)?, folders: Mutex::new(cli::folders(&last)), lists: Lists::default() });
+    let served = Arc::new(Served { data: data.into(), seen: Seen::open(data, on), inbox: Inbox::open(data)?, folders: Mutex::new(cli::folders(&last)), lists: Lists::default(), turns: Turns::default() });
     served.keep_switch(on)?;
     let app = app()?;
     served.inbox.know(|desk| desk.exe = app)?;

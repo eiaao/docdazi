@@ -55,7 +55,8 @@ fn is_git_state(path: &Path) -> bool {
     if path.extension().is_some_and(|e| e == "lock") {
         return false;
     }
-    path.starts_with("refs") || ["index", "HEAD", "packed-refs", "info/exclude"].iter().any(|name| path == Path::new(name))
+    // Branches are files, or in tables of their own.
+    path.starts_with("refs") || path.starts_with("reftable") || ["index", "HEAD", "packed-refs", "info/exclude"].iter().any(|name| path == Path::new(name))
 }
 
 impl Places {

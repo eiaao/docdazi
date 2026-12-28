@@ -1,6 +1,7 @@
 //! Read-only Git queries: the state of the files in a folder (macOS GitStatus). The commands are
 //! pinned so that neither the repository nor the user's configuration can start other programs or
-//! change the output. What changed inside a file is not asked of Git (seen.rs).
+//! change the output. What changed inside a file since it was seen is not asked of Git (seen.rs); its history is
+//! looked at in git_log.rs.
 
 use crate::error::{AppError, AppResult};
 use serde::Serialize;
@@ -9,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-fn command(folder: &Path) -> Command {
+pub fn command(folder: &Path) -> Command {
     let mut git = Command::new("git");
     git.args(["-c", "core.fsmonitor=false", "-C"]).arg(folder);
     // Never takes the index lock away from a commit running in a terminal.

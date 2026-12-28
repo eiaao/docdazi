@@ -8,6 +8,7 @@ use crate::error::{AppError, AppResult};
 use crate::filter::{Counts, FileFilter, Filtered, Found as FoundFiles};
 use crate::folder::{self, Filter, Names, Node};
 use crate::git;
+use crate::git_log::{self, Id, Turn, Turns};
 use crate::inbox::{Inbox, Lang, Note, Overview};
 use crate::lifecycle::{QuitReason, Reply};
 use crate::notes::{self, Hit};
@@ -17,7 +18,7 @@ use crate::place::{Found, Place};
 use crate::print;
 use crate::recovery::{self, RecoveryEntry, RecoveryRecord};
 use crate::registry::ClaimResult;
-use crate::seen::{Compared, Looked, Unlooked};
+use crate::seen::{Based, Compared, Looked, Unlooked};
 use crate::services::{SaveAsResult, Services, Versions};
 use crate::session::Snapshot;
 use crate::store::{Prefs, Recent};
@@ -521,6 +522,85 @@ pub async fn count_files(state: State<'_, AppState>, list: String, version: u64,
 #[tauri::command]
 pub async fn git_status(state: State<'_, AppState>, path: String) -> AppResult<Option<git::Status>> {
     blocking(&state.services, move |_| git::status(Path::new(&path))).await
+}
+
+// Git history (git_log.rs). `folder` is the working folder; a later request with the same `turn.of` ends an earlier one.
+
+async fn asking_git<T: Send + 'static>(state: &State<'_, AppState>, folder: String, job: impl FnOnce(&Turns, &Path) -> AppResult<T> + Send + 'static) -> AppResult<T> {
+    let turns = state.git_turns.clone();
+    blocking(&state.services, move |_| job(&turns, &pathkey::normalize(&folder)?)).await
+}
+
+/// `null` outside a repository.
+#[tauri::command]
+pub async fn git_repository(state: State<'_, AppState>, turn: Turn, folder: String) -> AppResult<Option<git_log::Repository>> {
+    asking_git(&state, folder, move |turns, folder| git_log::repository(turns, &turn, folder)).await
+}
+
+/// `from`: a commit, or HEAD when there is none. With `path` the history of that file.
+#[tauri::command]
+pub async fn git_line(state: State<'_, AppState>, turn: Turn, folder: String, from: Option<Id>, path: Option<String>, count: usize) -> AppResult<git_log::Line> {
+    asking_git(&state, folder, move |turns, folder| git_log::line(turns, &turn, folder, from.as_ref(), path.as_deref(), count)).await
+}
+
+/// By the ids of the merges from `from` until before `until`, along the first parents.
+#[tauri::command]
+pub async fn git_merges(state: State<'_, AppState>, turn: Turn, folder: String, from: Id, until: Option<Id>) -> AppResult<HashMap<Id, usize>> {
+    asking_git(&state, folder, move |turns, folder| git_log::merges(turns, &turn, folder, &from, until.as_ref())).await
+}
+
+#[tauri::command]
+pub async fn git_merged(state: State<'_, AppState>, turn: Turn, folder: String, commit: Id, skip: usize, count: usize) -> AppResult<git_log::Part> {
+    asking_git(&state, folder, move |turns, folder| git_log::merged(turns, &turn, folder, &commit, skip, count)).await
+}
+
+#[tauri::command]
+pub async fn git_search(state: State<'_, AppState>, turn: Turn, folder: String, from: Id, query: String, skip: usize, count: usize) -> AppResult<git_log::Part> {
+    asking_git(&state, folder, move |turns, folder| git_log::search(turns, &turn, folder, &from, &query, skip, count)).await
+}
+
+#[tauri::command]
+pub async fn git_commit(state: State<'_, AppState>, turn: Turn, folder: String, commit: Id) -> AppResult<git_log::Changed> {
+    asking_git(&state, folder, move |turns, folder| git_log::commit(turns, &turn, folder, &commit)).await
+}
+
+/// Without `to`: against the files as they are now.
+#[tauri::command]
+pub async fn git_compare(state: State<'_, AppState>, turn: Turn, folder: String, from: Id, to: Option<Id>, own: bool) -> AppResult<git_log::Compared> {
+    asking_git(&state, folder, move |turns, folder| git_log::compare(turns, &turn, folder, &from, to.as_ref(), own)).await
+}
+
+/// `disk`: the new side is the file as it is now.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn git_file(state: State<'_, AppState>, turn: Turn, folder: String, path: String, old: Option<Id>, new: Option<Id>, disk: bool) -> AppResult<git_log::Versions> {
+    asking_git(&state, folder, move |turns, folder| git_log::file(turns, &turn, folder, &path, old.as_ref(), new.as_ref(), disk)).await
+}
+
+/// What a picture or a PDF held.
+#[tauri::command]
+pub async fn git_bytes(state: State<'_, AppState>, turn: Turn, folder: String, object: Id) -> AppResult<tauri::ipc::Response> {
+    asking_git(&state, folder, move |turns, folder| git_log::bytes(turns, &turn, folder, &object)).await.map(tauri::ipc::Response::new)
+}
+
+/// Never over a file that is open in a tab. That another one may be replaced was asked before.
+#[tauri::command]
+pub async fn git_save_version(state: State<'_, AppState>, folder: String, object: Id, to: String, window_label: String) -> AppResult<()> {
+    blocking(&state.services, move |s| {
+        let file = pathkey::resolve(&to)?;
+        let tab = object.to_string();
+        s.registry.begin_save_as(&file, None, &window_label, &tab)?;
+        let written = s.seen.saving(&file.path, Based::Own, || git_log::save(&pathkey::normalize(&folder)?, &object, &file.path));
+        s.registry.abort_save_as(&file.key, &window_label, &tab);
+        written
+    })
+    .await
+}
+
+/// Ends what runs for a tab that closes: every turn whose name begins with `of`.
+#[tauri::command]
+pub fn git_stop(state: State<'_, AppState>, of: String) {
+    state.git_turns.stop(&of);
 }
 
 // What changed since the user saw it last (seen.rs)
