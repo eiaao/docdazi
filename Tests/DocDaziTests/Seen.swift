@@ -1,6 +1,9 @@
 import XCTest
 @testable import DocDazi
 
+/// Git as whoever: how the user has set it up, to sign or to run hooks, is not what the tests are about.
+let anyonesGit = ["user.name=t", "user.email=t@example.com", "commit.gpgsign=false", "core.hooksPath=/dev/null"].flatMap { ["-c", $0] }
+
 /// A folder with real files, and the real helper with data of its own.
 final class SeenFolder {
     let root: URL

@@ -189,7 +189,7 @@ mod tests {
     use std::process::Command;
 
     fn git(folder: &Path, args: &[&str]) {
-        let output = Command::new("git").arg("-C").arg(folder).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false"]).args(args).output().unwrap();
+        let output = Command::new("git").env("GIT_CONFIG_GLOBAL", "/dev/null").arg("-C").arg(folder).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false"]).args(args).output().unwrap();
         assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
     }
 

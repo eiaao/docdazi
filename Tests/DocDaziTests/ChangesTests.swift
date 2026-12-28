@@ -171,7 +171,7 @@ final class ChangesTests: XCTestCase {
 
     func testAnotherBranchIsSaid() async throws {
         func git(_ arguments: String...) throws {
-            _ = try GitStatus.run("/usr/bin/git", ["-C", folder.work.path, "-c", "user.name=t", "-c", "user.email=t@example.com"] + arguments)
+            _ = try GitStatus.run("/usr/bin/git", ["-C", folder.work.path] + anyonesGit + arguments)
         }
         let file = try folder.write("main\n")
         try git("add", "."); try git("commit", "-qm", "one")

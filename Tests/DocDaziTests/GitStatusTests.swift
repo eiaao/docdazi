@@ -92,7 +92,7 @@ final class GitStatusTests: XCTestCase {
         func git(_ args: String...) throws {
             let task = Process()
             task.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-            task.arguments = ["-C", repo.path, "-c", "user.name=t", "-c", "user.email=t@t"] + args
+            task.arguments = ["-C", repo.path] + anyonesGit + args
             try task.run(); task.waitUntilExit()
             XCTAssertEqual(task.terminationStatus, 0, args.joined(separator: " "))
         }

@@ -31,7 +31,7 @@ final class FolderWatchTests: XCTestCase {
 
     @discardableResult
     private func git(_ arguments: String..., in folder: String = "") throws -> String {
-        try XCTUnwrap(GitStatus.run("/usr/bin/git", ["-C", root.appendingPathComponent(folder).path, "-c", "user.name=t", "-c", "user.email=t@t"] + arguments), arguments.joined(separator: " "))
+        try XCTUnwrap(GitStatus.run("/usr/bin/git", ["-C", root.appendingPathComponent(folder).path] + anyonesGit + arguments), arguments.joined(separator: " "))
     }
 
     private func bench(on folder: String = "") async throws -> Workbench {
