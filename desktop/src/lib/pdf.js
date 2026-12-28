@@ -11,14 +11,14 @@ GlobalWorkerOptions.workerSrc = worker;
 const data = new URL(import.meta.env.DEV ? '/node_modules/pdfjs-dist/' : '/pdfjs/', document.baseURI).href;
 const FIT = 'page-width';
 
-/** Shows a file in `container`, from `page` on. `onPage` hears which page is at the top. */
-export async function openPDF(container, url, { page, onPage }) {
+/** Shows a file in `container`, from `page` on; `source` is its address, or its bytes. `onPage` hears which page is at the top. */
+export async function openPDF(container, source, { page, onPage }) {
   const eventBus = new EventBus();
   const linkService = new PDFLinkService({ eventBus });
   const viewer = new PDFViewer({ container, eventBus, linkService, annotationMode: AnnotationMode.ENABLE, annotationEditorMode: -1, removePageBorders: true });
   linkService.setViewer(viewer);
   // The page's security rules do not allow WebAssembly; the decoders are there as scripts too.
-  const loading = getDocument({ url, cMapUrl: `${data}cmaps/`, standardFontDataUrl: `${data}standard_fonts/`, wasmUrl: `${data}wasm/`, useWasm: false });
+  const loading = getDocument({ ...(typeof source === 'string' ? { url: source } : { data: source }), cMapUrl: `${data}cmaps/`, standardFontDataUrl: `${data}standard_fonts/`, wasmUrl: `${data}wasm/`, useWasm: false });
   const file = await loading.promise;
   eventBus.on('pagesinit', () => {
     viewer.currentScaleValue = FIT;

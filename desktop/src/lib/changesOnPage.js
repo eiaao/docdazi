@@ -26,7 +26,7 @@ const following = (node, root) => {
 };
 
 /** The words in some ranges, spaces and Chinese characters one by one, and where each is. A formula is one word. */
-function wordsIn(ranges) {
+export function wordsIn(ranges) {
   const words = [];
   // Line breaks between blocks are written in one place and not in another.
   const add = (word) => { if (word.text !== ' ' || words.at(-1)?.text !== ' ') words.push(word); };
@@ -49,19 +49,26 @@ function wordsIn(ranges) {
   return words;
 }
 
-/** Which words of each side the other does not have, as stretches `[first, last)`. */
+/** Which words of each side the other does not have, as stretches `[first, last)`; `pairs` has what stands in the same place, `{ old, now }`. */
 export function wordDiff(old, now) {
   const parts = diffArrays(old, now, { maxEditLength: MOST_WORDS, timeout: 200 });
   if (!parts) return null;
   const steps = parts.map(({ added, removed, value }) => ({ added, removed, count: value.length }));
-  const stretches = { old: [], now: [] };
+  const stretches = { old: [], now: [], pairs: [] };
   const add = (list, from, to) => { if (list.at(-1)?.[1] === from) list.at(-1)[1] = to; else if (to > from) list.push([from, to]); };
-  let [a, b] = [0, 0];
+  let [a, b, joined] = [0, 0, false];
   steps.forEach(({ added, removed, count }, i) => {
     // One or two words that stayed between two changes read better as part of them.
     const between = !added && !removed && count <= 2 && i > 0 && i < steps.length - 1;
     if (removed || between) add(stretches.old, a, a + count);
     if (added || between) add(stretches.now, b, b + count);
+    if (!added && !removed && !between) joined = false;
+    else {
+      if (!joined) stretches.pairs.push({ old: [a, a], now: [b, b] });
+      joined = true;
+      if (!added) stretches.pairs.at(-1).old[1] = a + count;
+      if (!removed) stretches.pairs.at(-1).now[1] = b + count;
+    }
     if (!added) a += count;
     if (!removed) b += count;
   });
@@ -100,7 +107,7 @@ function colour() {
 // ---------------------------------------------------------------- the earlier text
 
 /** Earlier Markdown lines as they read on a page, without anything that leads somewhere or counts for the page. */
-function earlierMarkdown(lines) {
+export function earlierMarkdown(lines) {
   const indent = Math.min(...lines.filter((line) => line.trim()).map((line) => /^\s*/.exec(line)[0].length));
   const { fragment } = renderMarkdown(lines.map((line) => line.slice(indent)).join('\n'));
   for (const node of fragment.querySelectorAll('.codehead')) node.remove();
@@ -135,14 +142,14 @@ function goneLine(key, text, open) {
 
 /** Rows by their first cell where that names them on both sides, in their order; otherwise one by one when as many came as went. */
 export function pairRows(old, now) {
-  const once = (rows) => { const count = Map.groupBy(rows.keys(), (i) => rows[i][0]); return (i) => count.get(rows[i][0]).length === 1; };
-  const [onceOld, onceNow] = [once(old), once(now)];
+  const places = (rows) => Map.groupBy(rows.keys(), (i) => rows[i][0]);
+  const [inOld, inNow] = [places(old), places(now)];
   const pairs = [];
   let from = 0;
   now.forEach((row, i) => {
-    if (!onceNow(i)) return;
-    const at = old.findIndex((other, j) => j >= from && onceOld(j) && other[0] === row[0]);
-    if (at >= 0) { pairs.push([at, i]); from = at + 1; }
+    if (inNow.get(row[0]).length > 1 || inOld.get(row[0])?.length !== 1) return;
+    const [at] = inOld.get(row[0]);
+    if (at >= from) { pairs.push([at, i]); from = at + 1; }
   });
   if (!pairs.length && old.length === now.length) return now.map((_, i) => [i, i]);
   return pairs;
