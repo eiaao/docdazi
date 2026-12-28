@@ -185,7 +185,8 @@ html { overflow: hidden; }
 .git-count:hover { background: color-mix(in srgb, var(--side) 12%, transparent); }
 .git-file { display: flex; align-items: center; gap: 7px; padding: 0 10px 0 34px; border-radius: 7px; cursor: pointer; }
 .git-file.flat { padding-left: 12px; }
-.git-row.inner + .git-file { padding-left: 52px; }
+/* Under what a merge brought in, or before it: beside the second line. */
+.git-file.beside { padding-left: 52px; }
 .git-file > span:not(.wire) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .git-file small { flex: 0 1000 auto; min-width: 0; font-size: 11.5px; font-weight: 400; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .git-file.active { color: var(--accent); font-weight: 600; }

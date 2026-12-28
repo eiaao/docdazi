@@ -67,11 +67,11 @@
       last = at;
       const inside = flat ? null : history.opened.get(commit.id);
       result.push({ key: commit.id, kind: 'commit', height: 44, id: commit.id, commit, flat, first: !i && !work, last: i === commits.length - 1 && !history.line.next, merge: commit.parents.length > 1, inside: !!inside?.commits.length, count: flat ? 0 : history.counts[commit.id] ?? 0 });
-      under(commit.id, { branch: !!inside?.commits.length });
+      under(commit.id, { branch: !!inside?.commits.length, beside: !!inside?.commits.length });
       inside?.commits.forEach((one, j) => {
         const end = j === inside.commits.length - 1 && inside.next === null;
         result.push({ key: `in ${one.id}`, kind: 'commit', height: 44, id: one.id, commit: one, inner: true, end, more: j === inside.commits.length - 1 && !end ? commit.id : null });
-        under(one.id, { branch: !end });
+        under(one.id, { branch: !end, beside: true });
       });
     });
     if (!commits.length) result.push({ key: 'none', kind: 'none', height: 96, text: t(!flat ? 'Todavía no hay confirmaciones.' : 'Ninguna confirmación coincide.') });
@@ -256,7 +256,7 @@
   {:else if row.kind === 'file'}
     {const on = $derived(history.file === row.entry.path)}
     <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <div class="git-file" class:active={on} class:flat={row.flat} id="git {row.key}" role="treeitem" tabindex="-1" aria-level="3" aria-selected={on && history.onFile} title={row.entry.from ? `${row.entry.from} → ${row.entry.path}` : row.entry.path} style:top="{row.top}px" style:height="{row.height}px"
+    <div class="git-file" class:active={on} class:flat={row.flat} class:beside={row.beside} id="git {row.key}" role="treeitem" tabindex="-1" aria-level="3" aria-selected={on && history.onFile} title={row.entry.from ? `${row.entry.from} → ${row.entry.path}` : row.entry.path} style:top="{row.top}px" style:height="{row.height}px"
       onclick={() => choose(row)} oncontextmenu={(event) => menu(event, row)}>
       {#if !row.flat}{@render wires(row)}{/if}<span>{fileName(row.entry.path)}</span>{#if folders.has(row.entry.path)}<small>{folders.get(row.entry.path)}</small>{/if}{#if marks[row.entry.state]}<em class={row.entry.state}>{marks[row.entry.state]()}</em>{/if}
     </div>

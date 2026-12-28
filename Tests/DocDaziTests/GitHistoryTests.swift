@@ -200,6 +200,31 @@ final class GitHistoryListTests: GitHistoryCase {
         try await waitUntil { self.texts(history) == ["let a = 1\n", "let a = 3\n"] }
     }
 
+    func testTheLineOfAnOpenMergeRunsBesideTheNamesOfItsFiles() async throws {
+        try git("init", "-q", "-b", "main")
+        try commit("start", ["a.md": "a\n"])
+        try git("checkout", "-q", "-b", "side")
+        try commit("inner one", ["b.md": "b\n", "c.md": "c\n"])
+        try commit("inner two", ["d.md": "d\n", "e.md": "e\n"])
+        try git("checkout", "-q", "main")
+        try git("merge", "-q", "--no-ff", "-m", "merge", "side")
+        let history = try await open()
+        func starts() -> [(at: CGFloat, hasLine: Bool)] {
+            history.rows.compactMap { row in if case .file = row.what { return (GitHistoryRow.fileStart(row.wire, isCompared: false), row.wire?.goesOn == true) } else { return nil } }
+        }
+        XCTAssertEqual(starts().map(\.at), [40, 40, 40, 40])
+        history.toggle(try found("merge", history))
+        try await waitUntil { history.rows.contains { $0.wire?.inside == true } }
+        XCTAssertEqual(starts().filter(\.hasLine).count, 4)
+        // A line is two points wide.
+        for start in starts() { XCTAssertGreaterThan(start.at, GitHistoryRow.secondLine + 6) }
+        let beside = starts()[0].at
+        for name in ["inner two", "inner one"] {
+            try await choose(name, history)
+            XCTAssertEqual(starts().map(\.at), [beside, beside], name)
+        }
+    }
+
     func testSearch() async throws {
         try makeSmall()
         let history = try await open(), id = try git("rev-parse", "fix")

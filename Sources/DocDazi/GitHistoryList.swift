@@ -374,6 +374,10 @@ final class GitHistoryRow: NSView {
 
     // MARK: Drawing
 
+    /// Where the line of a merge goes down.
+    static let secondLine: CGFloat = 41
+    static func fileStart(_ wire: GitHistory.Row.Wire?, isCompared: Bool) -> CGFloat { isCompared ? 18 : wire?.isBeside == true ? 58 : 40 }
+
     /// What a merge brought in.
     private static let second = MDColors.warning
     private static let secondWire = MDColors.warning.withAlphaComponent(0.45)
@@ -424,7 +428,7 @@ final class GitHistoryRow: NSView {
                 text(mark, font, color, x: to - width, y: middle - 7, to: to)
                 to -= width + 7
             }
-            let font = NSFont.systemFont(ofSize: 13, weight: row.isChosen ? .semibold : .regular), x: CGFloat = history.comparison == nil ? 40 : 18
+            let font = NSFont.systemFont(ofSize: 13, weight: row.isChosen ? .semibold : .regular), x = Self.fileStart(row.wire, isCompared: history.comparison != nil)
             text(file.name, font, row.isChosen ? look.accent : NSColor(palette.text), x: x, y: middle - 9, to: to)
             if let folder = row.folder {
                 let after = x + ceil((file.name as NSString).size(withAttributes: [.font: font]).width) + 8
@@ -436,7 +440,7 @@ final class GitHistoryRow: NSView {
     }
 
     private func draw(_ wire: GitHistory.Row.Wire, _ middle: CGFloat, _ palette: SidebarPalette) {
-        let first: CGFloat = 23, second: CGFloat = 41, line = NSColor(palette.faint).withAlphaComponent(0.6), dot = NSColor(palette.label)
+        let first: CGFloat = 23, second = Self.secondLine, line = NSColor(palette.faint).withAlphaComponent(0.6), dot = NSColor(palette.label)
         func stroke(_ color: NSColor, _ make: (NSBezierPath) -> Void) {
             let path = NSBezierPath()
             make(path)

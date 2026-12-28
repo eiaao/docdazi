@@ -89,6 +89,33 @@ test('a merge opens what it brought in, and closes', async ({ page, app }) => {
   await expect(page.locator('.git-row.inner')).toHaveCount(0);
 });
 
+test('the line of an open merge runs beside the names of its files, not through them', async ({ page, app }) => {
+  void app;
+  await project(page);
+  await git(page, "git.checkout('two', { from: 'main' }); for (const n of [1, 2]) git.commit(`On the side ${n}`, { [`one-${n}.md`]: '1\\n', [`two-${n}.md`]: '2\\n' }); git.checkout('main'); git.merge(['two'], 'Merge two')");
+  const merge = commits(page).filter({ hasText: 'Merge two' });
+  await merge.click();
+  await expect(files(page)).toHaveText(['one-1.md', 'one-2.md', 'two-1.md', 'two-2.md'].map((name) => `${name}new`));
+  /** From the right edge of the second line to the first letter, of each file. */
+  const room = () => files(page).evaluateAll((rows) => rows.map((row) => { const line = row.querySelector('.wire i.b'); return line && row.querySelector(':scope > span:not(.wire)').getBoundingClientRect().left - line.getBoundingClientRect().right; }));
+  const left = () => files(page).locator('span:not(.wire)').evaluateAll((names) => names.map((name) => Math.round(name.getBoundingClientRect().left)));
+  const closed = await left();
+  await merge.locator('.git-count').click();
+  await expect(page.locator('.git-row.inner')).toHaveCount(2);
+  for (const space of await room()) expect(space).toBeGreaterThan(6);
+  // The same under each of the commits it brought in; the last one has no line below it.
+  const open = await left();
+  for (const at of [0, 1]) {
+    await page.locator('.git-row.inner').nth(at).click();
+    await expect(files(page)).toHaveCount(2);
+    expect(await left()).toEqual(open.slice(0, 2));
+    if (!at) for (const space of await room()) expect(space).toBeGreaterThan(6);
+  }
+  await merge.click();
+  await merge.locator('.git-count').click();
+  expect(await left()).toEqual(closed);
+});
+
 test('files of a commit are listed under it; new and deleted ones say so', async ({ page, app }) => {
   void app;
   await project(page);

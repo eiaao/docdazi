@@ -49,6 +49,8 @@ final class GitHistory: ObservableObject {
             var goesOn = false
             /// A merge that is open: the second line begins here.
             var opens = false
+            /// A file under a merge that is open, or under a commit it brought in: its name stands beside the second line.
+            var isBeside = false
         }
         let what: What
         /// None where commits are listed that do not follow each other.
@@ -385,12 +387,12 @@ final class GitHistory: ObservableObject {
             let isChosen = chosen == .commit(commit)
             rows.append(Row(what: .commit(commit), wire: isFlat ? nil : .init(above: index > 0 || hasWork, below: !isLast, opens: part != nil),
                             isChosen: isChosen, count: isFlat ? nil : counts[commit.id].flatMap { $0 > 0 ? $0 : nil }, showsDate: own.rawValue != place || own == .earlier))
-            if isChosen { under(isFlat ? nil : .init(below: !isLast, goesOn: part != nil)) }
+            if isChosen { under(isFlat ? nil : .init(below: !isLast, goesOn: part != nil, isBeside: part != nil)) }
             guard let part else { continue }
             for (place, commit) in part.commits.enumerated() {
                 let goesOn = place < part.commits.count - 1, isChosen = chosen == .commit(commit)
                 rows.append(Row(what: .commit(commit), wire: .init(inside: true, goesOn: goesOn), isChosen: isChosen))
-                if isChosen { under(.init(goesOn: goesOn)) }
+                if isChosen { under(.init(goesOn: goesOn, isBeside: true)) }
             }
         }
         if found == nil, isEnd { rows.append(Row(what: .end)) }
