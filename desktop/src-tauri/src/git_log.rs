@@ -222,6 +222,8 @@ pub struct Branch {
     pub name: String,
     pub remote: bool,
     pub id: Id,
+    /// When its latest commit was made, in seconds since 1970.
+    pub time: i64,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -246,7 +248,7 @@ pub fn repository(turns: &Turns, turn: &Turn, folder: &Path) -> AppResult<Option
     let (place, refs) = std::thread::scope(|threads| {
         // In English, to tell the one failure that is none.
         let place = threads.spawn(|| git.output(command(folder).env("LC_ALL", "C").args(["rev-parse", "--show-prefix"])));
-        let refs = git.output(command(folder).args(["for-each-ref", "--format=%(HEAD)%00%(refname)%00%(objectname)%00%(symref)", "refs/heads/", "refs/remotes/"]));
+        let refs = git.output(command(folder).args(["for-each-ref", "--format=%(HEAD)%00%(refname)%00%(objectname)%00%(symref)%00%(committerdate:unix)", "refs/heads/", "refs/remotes/"]));
         (place.join().expect("a panic ends the program"), refs)
     });
     let prefix = match place {
@@ -258,8 +260,8 @@ pub fn repository(turns: &Turns, turn: &Turn, folder: &Path) -> AppResult<Option
     for line in lossy(&refs?).lines() {
         let mut fields = line.split('\0');
         let mut field = || fields.next().unwrap_or_default();
-        let (current, name, id, link) = (field() == "*", field(), Id::read(field()), field());
-        let Some(id) = id.filter(|_| link.is_empty()) else { continue };
+        let (current, name, id, link, time) = (field() == "*", field(), Id::read(field()), field(), field().parse());
+        let (Some(id), Ok(time)) = (id.filter(|_| link.is_empty()), time) else { continue };
         let (name, remote) = match name.strip_prefix("refs/heads/") {
             Some(name) => (name, false),
             None => (name.trim_start_matches("refs/remotes/"), true),
@@ -267,7 +269,7 @@ pub fn repository(turns: &Turns, turn: &Turn, folder: &Path) -> AppResult<Option
         if current {
             (branch, head) = (Some(name.to_string()), Some(id.clone()));
         }
-        branches.push(Branch { name: name.into(), remote, id });
+        branches.push(Branch { name: name.into(), remote, id, time });
     }
     if head.is_none() {
         // Quiet about there being none, which is no failure.

@@ -452,7 +452,7 @@ fn how_a_repository_is() {
     repo.git(&["branch", "功能/x"]);
     repo.git(&["update-ref", "refs/remotes/origin/main", &first.0]);
     repo.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
-    let branch = |name: &str, remote| Branch { name: name.into(), remote, id: first.clone() };
+    let branch = |name: &str, remote| Branch { name: name.into(), remote, id: first.clone(), time: repo.git(&["log", "-1", "--format=%ct"]).parse().unwrap() };
     assert_eq!(now(), Repository { branch: Some("main".into()), head: Some(first.clone()), branches: vec![branch("main", false), branch("功能/x", false), branch("origin/main", true)], whole: true });
     repo.git(&["checkout", "-q", "--detach"]);
     assert_eq!((now().branch, now().head), (None, Some(first.clone())));
@@ -712,5 +712,90 @@ fn programs_of_a_request_nobody_waits_for_are_ended() {
         assert!(!Command::new("kill").args(["-0", &id]).stderr(Stdio::null()).status().unwrap().success(), "{id} is still there");
         // What it would start next does not start.
         assert_eq!(running.output(&mut Command::new("true")).unwrap_err().code, "stale");
+    }
+}
+
+/// The browser stand-in answers the same: tests/unit/git.test.js has the other half. Ids are written there as what they are of,
+/// `@message` for a commit and `=text` for contents.
+#[test]
+fn the_cases_the_browser_stand_in_is_held_to() {
+    use serde_json::Value;
+    let cases: Vec<Value> = serde_json::from_str(include_str!("../../tests/git-cases.json")).unwrap();
+    for case in &cases {
+        let repo = Repo::new();
+        let mut names: HashMap<String, String> = HashMap::new();
+        let mut time = 1_700_000_000;
+        let text = |value: &Value| value.as_str().unwrap().to_string();
+        for step in case["do"].as_array().unwrap() {
+            let write = |files: &Value, names: &mut HashMap<String, String>| {
+                for (path, held) in files.as_object().unwrap() {
+                    let Some(held) = held.as_str() else { fs::remove_file(repo.path().join(path)).unwrap(); continue };
+                    repo.write(path, held);
+                    names.insert(repo.git(&["hash-object", "--no-filters", path]), format!("={held}"));
+                }
+            };
+            let mut commit = |args: &[&str], author: &str| {
+                let status = Command::new("git").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_AUTHOR_DATE", format!("@{time} +0000")).env("GIT_COMMITTER_DATE", format!("@{time} +0000"))
+                    .arg("-C").arg(repo.path()).args(["-c", &format!("user.name={author}"), "-c", "user.email=t@t"]).args(args).output().unwrap().status;
+                assert!(status.success(), "{args:?}");
+                time += 60;
+            };
+            let what = |at: usize| text(&step[at]);
+            let mut made = None;
+            match what(0).as_str() {
+                "commit" => {
+                    write(&step[2], &mut names);
+                    repo.git(&["add", "-A"]);
+                    commit(&["commit", "-q", "-m", &what(1)], step[3]["author"].as_str().unwrap_or("你"));
+                    made = Some(what(1));
+                }
+                "merge" => {
+                    let others: Vec<String> = step[1].as_array().unwrap().iter().map(text).collect();
+                    commit(&[vec!["merge", "-q", "--no-ff", "-m", &what(2)], others.iter().map(String::as_str).collect()].concat(), "你");
+                    made = Some(what(2));
+                }
+                "branch" => { repo.git(&["checkout", "-qb", &what(1)]); }
+                "orphan" => { repo.git(&["checkout", "-q", "--orphan", &what(1)]); repo.git(&["rm", "-rqf", "."]); }
+                "checkout" => { repo.git(&["checkout", "-q", &what(1)]); }
+                "tag" => { repo.git(&["tag", &what(1)]); }
+                "remote" => { repo.git(&["update-ref", &format!("refs/remotes/{}", what(1)), "HEAD"]); }
+                "write" => write(&step[1], &mut names),
+                "detach" => { let id = names.iter().find(|(_, name)| **name == what(1)).unwrap().0; repo.git(&["checkout", "-q", id]); }
+                "shallow" => { let id = names.iter().find(|(_, name)| **name == what(1)).unwrap().0; repo.write(".git/shallow", format!("{id}\n")); }
+                other => panic!("{other}"),
+            }
+            if let Some(message) = made { names.insert(repo.id("HEAD").0, format!("@{}", message.lines().next().unwrap())); }
+        }
+        for ask in case["ask"].as_array().unwrap() {
+            let args = &ask["args"];
+            let id = |of: &str| args[of].as_str().map(|name| Id::read(names.iter().find(|(_, known)| *known == name).unwrap().0).unwrap());
+            let count = |of: &str| args[of].as_u64().unwrap() as usize;
+            let (turns, turn, folder) = (&repo.turns, &repo.turn(), &repo.path().join(text(&ask["folder"])));
+            let json = |value: Result<Value, serde_json::Error>| value.unwrap();
+            let answer = match ask["command"].as_str().unwrap() {
+                "git_repository" => json(serde_json::to_value(repository(turns, turn, folder).unwrap())),
+                "git_line" => json(serde_json::to_value(line(turns, turn, folder, id("from").as_ref(), args["path"].as_str(), count("count")).unwrap())),
+                "git_merges" => json(serde_json::to_value(merges(turns, turn, folder, &id("from").unwrap(), id("until").as_ref()).unwrap())),
+                "git_merged" => json(serde_json::to_value(merged(turns, turn, folder, &id("commit").unwrap(), count("skip"), count("count")).unwrap())),
+                "git_search" => json(serde_json::to_value(search(turns, turn, folder, &id("from").unwrap(), &text(&args["query"]), count("skip"), count("count")).unwrap())),
+                "git_commit" => json(serde_json::to_value(super::commit(turns, turn, folder, &id("commit").unwrap()).unwrap())),
+                "git_compare" => json(serde_json::to_value(compare(turns, turn, folder, &id("from").unwrap(), id("to").as_ref(), args["own"].as_bool().unwrap()).unwrap())),
+                "git_file" => json(serde_json::to_value(file(turns, turn, folder, &text(&args["path"]), id("old").as_ref(), id("new").as_ref(), args["disk"].as_bool().unwrap()).unwrap())),
+                other => panic!("{other}"),
+            };
+            assert_eq!(told(answer, &names), ask["answer"], "{}: {ask}", case["why"]);
+        }
+    }
+}
+
+/// With what the ids are of in their place.
+fn told(value: serde_json::Value, names: &HashMap<String, String>) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => Value::String(names.get(&text).cloned().unwrap_or(text)),
+        Value::Array(list) => list.into_iter().map(|one| told(one, names)).collect(),
+        Value::Object(map) => map.into_iter().map(|(key, one)| (names.get(&key).cloned().unwrap_or(key), told(one, names))).collect(),
+        other => other,
     }
 }
