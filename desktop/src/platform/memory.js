@@ -5,6 +5,7 @@
 import { diffArrays } from 'diff';
 import { kindOfName, viewerOf } from '../lib/fileTypes.js';
 import { fold } from '../lib/folder.svelte.js';
+import { MemoryGit } from './git.js';
 import { countsOf, findIn, listOf, shownOf } from './filter.js';
 
 const MAX_SIZE = 5_000_000;
@@ -65,7 +66,7 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
   // What the native side shares between windows; `peer` is the platform of another window.
   const core = peer?.core ?? { clock: 1, ids: 1, disk: new Map(), registry: new Map(), records: new Map(), windows: new Map(), moves: new Map(), openWindow: null,
     recent: { rev: 1, files: [...recent], folders: [...recentFolders], favorites: [] }, folderTabs: new Map(), versions: new Map(), seen: new Map(),
-    notes: { rev: 0, last: 0, connected: false, notes: [], draft: null, targets: {} }, noteTexts: new Map(), sessions: new Map(), untaken: new Set(), lists: new Map() };
+    notes: { rev: 0, last: 0, connected: false, notes: [], draft: null, targets: {} }, noteTexts: new Map(), sessions: new Map(), untaken: new Set(), lists: new Map(), repositories: [] };
   const { disk, registry, records } = core;
   for (const record of recovery) records.set(record.docId, record);
   const watchers = new Map();
@@ -674,10 +675,32 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
     },
   };
 
+  /** The repository around a folder. */
+  const repositoryOf = (folder) => core.repositories.find(({ root }) => folder === root || folder.startsWith(`${root}/`));
+  for (const name of ['repository', 'line', 'merges', 'merged', 'search', 'commit', 'compare', 'file', 'bytes']) {
+    commands[`git_${name}`] = (args) => {
+      const repository = repositoryOf(args.folder);
+      if (!repository) { if (name === 'repository') return null; throw fail('git', { message: 'fatal: not a git repository' }); }
+      return repository.answer(`git_${name}`, args);
+    };
+  }
+  Object.assign(commands, {
+    git_save_version({ folder, object, to }) {
+      if (registry.has(normalize(to))) throw fail('owned');
+      const text = repositoryOf(folder).text(object);
+      if (text.startsWith('data:')) put(to, '', { data: text }); else put(to, text);
+      savedHere(to);
+    },
+    git_stop() {},
+  });
+
   async function invoke(cmd, args = {}) {
     state.calls.push({ cmd, args });
+    if (args.turn) repositoryOf(args.folder)?.take(args.turn);
     const hold = holds.get(cmd);
     if (hold) await hold.promise;
+    // Another was asked for in its place while it was held: Rust ended its programs.
+    if (hold && args.turn && repositoryOf(args.folder)?.isLate(args)) throw fail('stale');
     const failure = failures.get(cmd);
     if (failure) { failures.delete(cmd); throw failure; }
     if (!commands[cmd]) throw fail('unknown-command', { message: cmd });
@@ -753,6 +776,14 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
       takes(key) { for (const { to, batch } of book.notes) if (to === key) core.untaken.delete(batch); core.sessions.get(key).presence = 'busy'; noted(); },
       gets(...ids) { for (const id of ids) go(noteOf(id), 'got'); noted(); },
       replies(id, text) { const note = noteOf(id); note.messages.push({ ai: true, text, at: Date.now() }); go(note, 'replied'); noted(); },
+    },
+
+    /** A Git repository in a folder (git.js), to put commits in. */
+    git(root) {
+      const made = new MemoryGit(root, disk, compareTexts);
+      core.repositories.push(made);
+      state.gitStatus ??= { entries: {}, dirtyFolders: [] };
+      return made;
     },
 
     state,
