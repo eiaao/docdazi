@@ -216,8 +216,13 @@ final class Notes: ObservableObject {
     private struct Places: Equatable { var text: String?, notes: [Int: FoundNote], rev: Int }
     private unowned let bench: Workbench
     private var helper: SeenHelper { .shared }
-    /// What was typed and may not be kept yet: a look at the book in between does not put older words back.
-    private var typed: String?
+    private final class Typed {
+        let words: String
+        var isKept = false
+        init(_ words: String) { self.words = words }
+    }
+    /// What was typed last: a look at the book that began before it was kept does not put older words back.
+    private var typed: Typed?
     private var saving: DispatchWorkItem?
     private var locating: DispatchWorkItem?
     /// Where remarks are copied to.
@@ -283,13 +288,15 @@ final class Notes: ObservableObject {
     private lazy var look = Merged { [weak self] in await self?.lookAtBook() }
 
     private func lookAtBook() async {
+        // What is found from here on has the words that were kept.
+        if typed?.isKept == true { typed = nil }
         var book: NoteBook
         do { book = try await helper.notes(lang: lang) } catch {
             // Asked for by nobody: who writes a remark is told.
             NSLog("DocDazi: notes: %@", error.localizedDescription)
             return
         }
-        if let typed { book.draft?.words = typed }
+        if let typed { book.draft?.words = typed.words }
         for index in book.sessions.indices { book.sessions[index].cwd = Self.real(book.sessions[index].cwd) }
         if book != self.book { self.book = book }
         now = Self.ms
@@ -391,7 +398,7 @@ final class Notes: ObservableObject {
     /// What is typed is kept while it is typed.
     func type(_ words: String) {
         book.draft?.words = words
-        typed = words
+        typed = Typed(words)
         saving?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.keep() }
         saving = work
@@ -400,12 +407,12 @@ final class Notes: ObservableObject {
 
     func keep() {
         saving?.cancel()
-        guard let words = typed else { return }
-        let kept = helper.keepDraft(words)
+        guard let typed, !typed.isKept else { return }
+        let kept = helper.keepDraft(typed.words)
         Task {
             do {
                 try await kept.value
-                if typed == words { typed = nil }
+                typed.isKept = true
             } catch { await act { throw error } }
         }
     }

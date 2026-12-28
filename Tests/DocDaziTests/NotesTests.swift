@@ -317,6 +317,28 @@ final class NotesTests: XCTestCase {
         XCTAssertNil(notes.book.draft)
     }
 
+    /// A look at the remarks that began before the words were kept may be read only after: a long book takes a while.
+    func testALateLookDoesNotPutOlderWordsBack() async throws {
+        show()
+        let helper = SeenHelper.shared
+        for place in ["tea", "cheap", "Plan"] { try await write(String(repeating: "long words ", count: 200_000), on: place) }
+        select("Rice")
+        await notes.write()
+        for round in 1...5 {
+            notes.type("half \(round)")
+            notes.keep()
+            await helper.noted()
+            await notes.refresh()
+            let look = Task { await notes.refresh() }
+            // It has been asked for by now, and not been read.
+            try await Task.sleep(nanoseconds: 3_000_000)
+            notes.type("half \(round) a thought")
+            notes.keep()
+            await look.value
+            XCTAssertEqual(notes.book.draft?.words, "half \(round) a thought")
+        }
+    }
+
     /// It is where its words are after others and the user went on writing, and nowhere when that cannot be told.
     func testItFollowsItsText() async throws {
         show()
