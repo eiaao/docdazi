@@ -53,3 +53,11 @@ extension XCTestCase {
         XCTAssertTrue(condition(), what, file: file, line: line)
     }
 }
+
+extension Workbench {
+    /// A window on a folder. A process of tests that never opened one would get the windows other tests left in the settings.
+    static func fresh(on folder: URL) -> Workbench {
+        while Session.nextWindow() != nil {}
+        return Workbench(target: DocumentTarget(workspace: folder, reopensFolderTabs: false))
+    }
+}

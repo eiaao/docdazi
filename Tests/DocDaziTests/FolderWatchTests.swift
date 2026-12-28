@@ -35,7 +35,7 @@ final class FolderWatchTests: XCTestCase {
     }
 
     private func bench(on folder: String = "") async throws -> Workbench {
-        let bench = Workbench(target: DocumentTarget(workspace: root.appendingPathComponent(folder, isDirectory: true), reopensFolderTabs: false))
+        let bench = Workbench.fresh(on: root.appendingPathComponent(folder, isDirectory: true))
         benches.append(bench)
         try await until("the first scan") { !bench.isScanningWorkspace }
         return bench

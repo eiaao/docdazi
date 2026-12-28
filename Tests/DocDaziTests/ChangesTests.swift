@@ -16,7 +16,7 @@ final class ChangesTests: XCTestCase {
     }
 
     private func bench() async -> Workbench {
-        let bench = Workbench(target: DocumentTarget(workspace: folder.work, reopensFolderTabs: false))
+        let bench = Workbench.fresh(on: folder.work)
         // As a window on the screen is.
         DocumentRouter.shared.register(bench)
         benches.append(bench)

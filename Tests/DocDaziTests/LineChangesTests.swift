@@ -247,7 +247,7 @@ final class LineMarksTests: XCTestCase {
     /// Opens a file that said `seen` when the folder was looked at first, and says `current` now.
     private func open(_ seen: String, _ current: String, name: String = "note.md") async throws -> ReaderStore {
         let file = try folder.write(seen, to: name)
-        bench = Workbench(target: DocumentTarget(workspace: folder.work, reopensFolderTabs: false))
+        bench = Workbench.fresh(on: folder.work)
         await bench.changes.refresh()
         try folder.write(current, to: name)
         await bench.changes.refresh()

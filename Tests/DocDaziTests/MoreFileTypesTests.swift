@@ -383,7 +383,7 @@ final class MoreFileTypesTests: XCTestCase {
         defer { seen.remove() }
         let file = seen.work.appendingPathComponent("a.txt")
         try XCTUnwrap(TextEncoding.gbk.data(for: "一\n二\n三\n")).write(to: file)
-        let bench = Workbench(target: DocumentTarget(workspace: seen.work, reopensFolderTabs: false))
+        let bench = Workbench.fresh(on: seen.work)
         defer { bench.switchFolder(to: nil); AppPreferences.shared.clearRecentFolders() }
         await bench.changes.refresh()
         try Data("一\n二😀\n三\n".utf8).write(to: file)
