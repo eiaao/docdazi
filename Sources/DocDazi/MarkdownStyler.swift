@@ -145,9 +145,17 @@ final class MarkdownStyler {
         return NSRange(location: line.location, length: length)
     }
 
+    /// The patterns written in this file, each compiled once: a list item asks for its own every time.
+    private static var compiled: [String: NSRegularExpression] = [:]
+    private static func regex(_ pattern: String) -> NSRegularExpression {
+        if let known = compiled[pattern] { return known }
+        let regex = try! NSRegularExpression(pattern: pattern)
+        compiled[pattern] = regex
+        return regex
+    }
+
     private func match(_ pattern: String, in range: NSRange) -> NSTextCheckingResult? {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        return regex.firstMatch(in: text as String, options: [.anchored], range: range)
+        Self.regex(pattern).firstMatch(in: text as String, options: [.anchored], range: range)
     }
 
     private func childRange(_ node: Markup) -> NSRange? {
@@ -315,7 +323,7 @@ final class MarkdownStyler {
         if let marker = match(#"[ \t]{0,3}#{1,6}(?:[ \t]+|$)"#, in: body) {
             span(marker.range, [.foregroundColor: markerColor])
             conceal(marker.range, scope: line)
-            if let closing = try? NSRegularExpression(pattern: #"[ \t]+#+[ \t]*$"#).firstMatch(in: text as String, range: body) {
+            if let closing = Self.regex(#"[ \t]+#+[ \t]*$"#).firstMatch(in: text as String, range: body) {
                 span(closing.range, [.foregroundColor: markerColor])
                 conceal(closing.range, scope: line)
             }
@@ -526,10 +534,8 @@ final class MarkdownStyler {
         span(block, [.font: mono])
         let first = text.lineRange(for: NSRange(location: block.location, length: 0))
         span(first, [.font: NSFont.monospacedSystemFont(ofSize: mono.pointSize, weight: .semibold)])
-        if let regex = try? NSRegularExpression(pattern: #"\||(?m)^[ \t|:\-]+$"#) {
-            for found in regex.matches(in: text as String, range: block) {
-                span(found.range, [.foregroundColor: NSColor.tertiaryLabelColor])
-            }
+        for found in Self.regex(#"\||(?m)^[ \t|:\-]+$"#).matches(in: text as String, range: block) {
+            span(found.range, [.foregroundColor: NSColor.tertiaryLabelColor])
         }
     }
 
@@ -539,11 +545,48 @@ final class MarkdownStyler {
         NSIntersectionRange(scope, active).length > 0
     }
 
-    /// Applies the analysis to `storage`, restricted to `range` when given.
-    func apply(_ analysis: Analysis, to storage: NSTextStorage, active: NSRange, range limit: NSRange? = nil) {
+    /// Applies the analysis to all of `storage`, some pages at a time. The storage keeps its runs in one long array,
+    /// so a run put in the middle of a finished document moves everything after it: seconds of it in a long one.
+    /// From front to back, what follows a page is still a single run.
+    func apply(_ analysis: Analysis, to storage: NSTextStorage, active: NSRange) {
+        storage.beginEditing()
+        storage.setAttributes(baseAttributes, range: NSRange(location: 0, length: storage.length))
+        for (page, part) in Self.pages(analysis, in: storage.mutableString) { apply(part, to: storage, active: active, range: page) }
+        storage.endEditing()
+    }
+
+    /// The analysis cut at line starts into pieces of some 30,000 characters, each with what touches it, in the same order.
+    private static func pages(_ analysis: Analysis, in text: NSString) -> [(NSRange, Analysis)] {
+        var pages: [(NSRange, Analysis)] = []
+        var start = 0
+        while start < text.length {
+            let end = NSMaxRange(text.lineRange(for: NSRange(location: min(start + 30_000, text.length - 1), length: 0)))
+            pages.append((NSRange(location: start, length: end - start), Analysis()))
+            start = end
+        }
+        func put(_ range: NSRange, _ add: (inout Analysis) -> Void) {
+            // The last page that starts at or before the range.
+            var low = 0, high = pages.count
+            while low < high {
+                let middle = (low + high) / 2
+                if pages[middle].0.location <= range.location { low = middle + 1 } else { high = middle }
+            }
+            var index = max(0, low - 1)
+            while index < pages.count, pages[index].0.location < NSMaxRange(range) { add(&pages[index].1); index += 1 }
+        }
+        for span in analysis.spans { put(span.0) { $0.spans.append(span) } }
+        for conceal in analysis.conceals { put(conceal.range) { $0.conceals.append(conceal) } }
+        for decoration in analysis.decorations { put(decoration.range) { $0.decorations.append(decoration) } }
+        for bullet in analysis.bullets { put(bullet) { $0.bullets.append(bullet) } }
+        for task in analysis.tasks { put(task.range) { $0.tasks.append(task) } }
+        return pages
+    }
+
+    /// Applies the analysis to `range` of `storage`.
+    func apply(_ analysis: Analysis, to storage: NSTextStorage, active: NSRange, range limit: NSRange) {
         let full = NSRange(location: 0, length: storage.length)
-        let target = limit.map { NSIntersectionRange($0, full) } ?? full
-        guard target.length > 0 || limit == nil else { return }
+        let target = NSIntersectionRange(limit, full)
+        guard target.length > 0 else { return }
         func clip(_ range: NSRange) -> NSRange? {
             let clipped = NSIntersectionRange(range, target)
             return clipped.length > 0 ? clipped : nil
