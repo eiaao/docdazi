@@ -181,9 +181,10 @@ fn as_many_are_counted_as_are_listed() {
 #[test]
 fn names_of_every_kind_and_files_that_moved() {
     let repo = Repo::new();
-    let mut names = vec!["with space.md", "计划 第四季度.md", "a/b/c.md", ":(top)x.md", "-n", "~HEAD"];
+    let mut names = vec!["with space.md", "计划 第四季度.md", "a/b/c.md", "-n", "~HEAD"];
+    // Windows has none of these.
     #[cfg(unix)]
-    names.extend(["quo\"te'.md", "\"all\"", "two\nlines.md", "back\\slash.md", "tab\t.md", "\u{1}x"]);
+    names.extend([":(top)x.md", "quo\"te'.md", "\"all\"", "two\nlines.md", "back\\slash.md", "tab\t.md", "\u{1}x"]);
     names.sort();
     for name in &names {
         repo.write(name, format!("{name}\nsome text that is long enough to be known again\n"));
