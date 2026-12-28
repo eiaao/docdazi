@@ -101,6 +101,48 @@ final class ComparedPageTests: XCTestCase {
         }
     }
 
+    /// Every cell that came or went has its colour behind it when the page is drawn, the last one too.
+    func testTheLastCellIsColouredToo() throws {
+        let small = "a,b\n1,2\n", marks = "| a | b |\n|---|---|\n| 1 | 2 |\n"
+        let cases: [(why: String, page: ComparedPage, rows: [String])] = [
+            ("new", page(nil, small, "a.csv"), ["++", "++"]),
+            ("gone", page(small, nil, "a.csv"), ["--", "--"]),
+            ("new, the last cell empty", page(nil, "a,b\n1,\n", "a.csv"), ["++", "++"]),
+            ("gone, the last row empty but for its start", page("a,b,c\n1,,\n", nil, "a.csv"), ["---", "---"]),
+            ("new in Markdown", page(nil, marks), ["++", "++"]),
+            ("gone in Markdown", page(marks, nil), ["--", "--"]),
+            ("new in Markdown, with text after it", page("end\n", marks + "\nend\n"), ["++", "++"]),
+            ("a new last row", page(small, small + "3,4\n", "a.csv"), ["  ", "  ", "++"]),
+            ("a last row that went", page(small + "3,4\n", small, "a.csv"), ["  ", "  ", "--"]),
+            ("a new last column", page(small, "a,b,c\n1,2,3\n", "a.csv"), ["  +", "  +"]),
+            ("a last column that went", page("a,b,c\n1,2,3\n", small, "a.csv"), ["  -", "  -"]),
+        ]
+        for one in cases {
+            let view = MDTextView.make(), shown = NSRect(x: 0, y: 0, width: 600, height: 400)
+            view.textStorage!.setAttributedString(one.page.text)
+            view.bands = one.page.bands
+            let layout = view.layoutManager!
+            layout.ensureLayout(for: view.textContainer!)
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: shown))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+            view.drawBackground(in: shown)
+            NSGraphicsContext.restoreGraphicsState()
+            let scale = CGFloat(bitmap.pixelsWide) / shown.width
+            let rows = try PageChanges.cells(of: one.page.text, in: NSRange(location: 0, length: one.page.text.length)).map { row in
+                try row.map { cell -> String in
+                    let style = one.page.text.attribute(.paragraphStyle, at: cell.location, effectiveRange: nil) as? NSParagraphStyle
+                    let block = try XCTUnwrap(style?.textBlocks.last)
+                    let area = layout.boundsRect(for: block, glyphRange: layout.glyphRange(forCharacterRange: cell, actualCharacterRange: nil)).offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y)
+                    // The bitmap context is not flipped, so rows count from the bottom.
+                    let color = try XCTUnwrap(bitmap.colorAt(x: Int(area.midX * scale), y: Int((shown.height - area.midY) * scale)))
+                    return color.alphaComponent < 0.02 ? " " : color.greenComponent > color.redComponent ? "+" : "-"
+                }.joined()
+            }
+            XCTAssertEqual(rows, one.rows, one.why)
+        }
+    }
+
     func testATableInMarkdown() {
         let text = marked(page("| a | b |\n|---|---|\n| 1 | 2 |\n", "| a | b |\n|---|---|\n| 1 | 3 |\n"))
         XCTAssertTrue(text.contains("[~2/3~]"), text)

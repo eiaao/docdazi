@@ -145,10 +145,12 @@ struct ComparedPage {
         return NSRange(location: start, length: piece.length)
     }
 
-    /// Without the line break at its end, whose line is the next one.
+    /// Without the line break at its end, whose line is the next one. One that ends a table cell stays: a cell without it
+    /// has no place on the page.
     private func trimmed(_ range: NSRange) -> NSRange {
+        func isCell(_ at: Int) -> Bool { (text.attribute(.paragraphStyle, at: at, effectiveRange: nil) as? NSParagraphStyle)?.textBlocks.last is NSTextTableBlock }
         var range = range
-        while range.length > 1, text.mutableString.character(at: NSMaxRange(range) - 1) == 10 { range.length -= 1 }
+        while range.length > 1, text.mutableString.character(at: NSMaxRange(range) - 1) == 10, !isCell(NSMaxRange(range) - 1) { range.length -= 1 }
         return range
     }
 
