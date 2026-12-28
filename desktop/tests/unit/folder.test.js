@@ -499,6 +499,22 @@ describe('the filter of the tree', () => {
     expect(workbench.message).toBeNull();
   });
 
+  it('an answer that comes after another list was sent is asked for again', async () => {
+    const { platform, workbench } = await open({ folderFilters: { '/f': own({ rule: '*.md' }) } });
+    platform.hold('filter_files');
+    await workbench.folder.change({ rule: '*.md, *.csv' });
+    await until(() => calls(platform, 'filter_files').length === 2, 'the question');
+    for (const name of ['x', 'y', 'z']) platform.writeFile(`/f/zz-${name}.md`, 'x');
+    await workbench.refreshWorkspace();
+    // The menu asks about the new files before the tree does.
+    await workbench.folder.ask('count_files', { filters: [] });
+    platform.resume('filter_files');
+    await settled(workbench);
+    await settle();
+    expect(listed(workbench)).toEqual(['docs/old/plan.md', 'docs/plan.md', 'docs/table.csv', 'readme.md', 'zz-x.md', 'zz-y.md', 'zz-z.md']);
+    expect(workbench.message).toBeNull();
+  });
+
   it('a failure is told, and the next question starts anew', async () => {
     const { platform, workbench } = await open();
     platform.failNext('list_files', 'io');

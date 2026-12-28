@@ -112,7 +112,8 @@
       </div>
     {/each}
     <button type="button" role="menuitem" onclick={() => act(edit(noFilter, null))}><span>{t('Nuevo filtro…')}</span></button>
-    {#if filtered && !saved}<button type="button" role="menuitem" onclick={() => act(edit(filter, null))}><span>{t('Guardar el filtro actual…')}</span></button>{/if}
+    <!-- Always there, so nothing moves under the pointer when a type is chosen. -->
+    <button type="button" role="menuitem" disabled={!filtered || !!saved} onclick={() => act(edit(filter, null))}><span>{t('Guardar el filtro actual…')}</span></button>
     <div class="menu-label">{t('Por tipo')}</div>
     <div class="two">
       {#each Object.entries(typeNames) as [type, text], i (type)}{@render choice(filter.types.includes(type), t(text), number(counts?.types[i][1]), () => act(folder.change({ types: flip(filter.types, type) })))}{/each}

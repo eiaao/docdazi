@@ -19,11 +19,11 @@ function walk(dir, out = []) {
 }
 
 // The front end: the platform layer (src/platform/tauri.js) passes `invoke` through, so the
-// command names appear at every call site as `invoke('name'`.
+// command names appear at every call site as `invoke('name'`, or `ask('name'` (folder.svelte.js).
 const called = new Set();
 for (const file of walk(join(root, 'src'))) {
   if (!/\.(js|svelte)$/.test(file)) continue;
-  for (const match of readFileSync(file, 'utf8').matchAll(/\binvoke\(\s*(['"])([a-z_]+)\1/g)) called.add(match[2]);
+  for (const match of readFileSync(file, 'utf8').matchAll(/\b(?:invoke|ask)\(\s*(['"])([a-z_]+)\1/g)) called.add(match[2]);
 }
 
 // Rust: generate_handler! (through the handlers! macro in lib.rs) registers `commands::name`.

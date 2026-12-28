@@ -80,6 +80,7 @@
     "files": ["notes/Réunion 1.md", "notes/Réunion 22.md", "notes/😀 plan.md", "한글.md", "Dockerfile.dev", ".env.local", "src/Makefile", "LICENSE", "native", "notes.tar.gz", "drawing.svg", "server.log", "work.ipynb", "slides.pptx", "budget.ods", "clip.mkv"],
     "find": [
       {"query": "reunion", "files": ["notes/[Réunion] 1.md", "notes/[Réunion] 22.md"], "why": "however the accent is stored"},
+      {"query": "re", "files": ["notes/[Ré]union 1.md", "notes/[Ré]union 22.md"], "why": "the accent goes with its letter"},
       {"query": "r?union", "files": ["notes/[Réunion] 1.md", "notes/[Réunion] 22.md"], "why": "a letter and its accent are one"},
       {"query": "é", "regex": true, "files": ["notes/R[é]union 1.md", "notes/R[é]union 22.md"]},
       {"query": "r.union", "regex": true, "files": ["notes/[Réunion] 1.md", "notes/[Réunion] 22.md"]},
@@ -97,6 +98,17 @@
       {"types": ["media"], "files": ["clip.mkv"]},
       {"extensions": ["gz"], "files": ["notes.tar.gz"]},
       {"rule": "reunion", "files": ["notes/Réunion 1.md", "notes/Réunion 22.md"]}
+    ]
+  },
+  {
+    "files": ["ΛΌΓΟΣ.md", "İzmir.md", "STRASSE.md"],
+    "find": [
+      {"query": "λογος", "files": ["[ΛΌΓΟΣ].md"], "why": "one letter with two small forms"},
+      {"query": "izm", "files": ["[İzm]ir.md"]},
+      {"query": "asse", "files": ["STR[ASSE].md"]}
+    ],
+    "filter": [
+      {"rule": "λόγος", "files": ["ΛΌΓΟΣ.md"]}
     ]
   }
 ]
