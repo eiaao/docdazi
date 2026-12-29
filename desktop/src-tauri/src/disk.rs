@@ -4,6 +4,7 @@
 use crate::encoding::{self, Encoding};
 use crate::error::{AppError, AppResult};
 use crate::pathkey;
+use crate::replace;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -213,24 +214,29 @@ pub fn read_text(path: &Path) -> AppResult<String> {
 /// The file as it is now, or `None` when it does not exist.
 pub fn stat(path: &Path) -> AppResult<Option<Baseline>> {
     let at = |e| AppError::io_at(e, path.display());
-    let mut file = match File::open(path) {
+    let file = match File::open(path) {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(at(err)),
     };
+    stat_open(file, path).map(Some).map_err(at)
+}
+
+/// The same for an open file, which is or was at `path`.
+pub fn stat_open(mut file: File, path: &Path) -> io::Result<Baseline> {
     if is_viewed(path) {
-        return Ok(Some(viewed_baseline(&file).map_err(at)?));
+        return viewed_baseline(&file);
     }
     // The same bytes `read_document` hashes, or an unchanged long log would look changed.
-    let bytes = match read_log_tail(&mut file, path).map_err(at)? {
+    let bytes = match read_log_tail(&mut file, path)? {
         Some((bytes, _)) => bytes,
         None => {
             let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).map_err(at)?;
+            file.read_to_end(&mut bytes)?;
             bytes
         }
     };
-    Ok(Some(baseline_of(&file, &bytes).map_err(at)?))
+    baseline_of(&file, &bytes)
 }
 
 /// A symbolic link stays a link: the file it points to is the one replaced, even when that
@@ -246,25 +252,16 @@ fn real(path: &Path) -> AppResult<PathBuf> {
     }
 }
 
-/// Puts `bytes` in the place of those with this hash. When there are others at the moment of the change, nothing is written.
+/// Puts `bytes` in the place of those with this hash. When there are others at the moment of the change, nothing is
+/// written and nothing is lost (replace.rs).
 pub fn overwrite(path: &Path, was: &str, bytes: &[u8]) -> AppResult<Baseline> {
-    let at = |e| AppError::io_at(e, path.display());
     let path = &real(path)?;
-    // See `write_document`.
-    OpenOptions::new().write(true).open(path).map_err(at)?;
-    let mut other = None;
-    let written = atomic_replace(path, bytes, || {
-        let (file, now) = (File::open(path)?, fs::read(path)?);
-        if hash(&now) == was {
-            return Ok(());
-        }
-        other = Some(baseline_of(&file, &now)?);
-        Err(io::Error::other("it went on"))
-    });
-    match other {
-        Some(other) => Err(AppError::conflict(Some(other))),
-        None => written.and_then(|()| baseline_of(&File::open(path)?, bytes)).map_err(at),
-    }
+    replace::replace(path, bytes, Some(was))?;
+    written(path, bytes)
+}
+
+fn written(path: &Path, bytes: &[u8]) -> AppResult<Baseline> {
+    File::open(path).and_then(|file| baseline_of(&file, bytes)).map_err(|e| AppError::io_at(e, path.display()))
 }
 
 /// Makes a file with `bytes`; an error when there is one of that name.
@@ -305,8 +302,17 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     {
         use std::os::unix::ffi::OsStrExt;
         let name = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other);
-        let (from, to) = (name(from)?, name(to)?);
-        if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+        if unsafe { libc::renamex_np(name(from)?.as_ptr(), name(to)?.as_ptr(), libc::RENAME_EXCL) } == 0 {
+            return Ok(());
+        }
+        match io::Error::last_os_error() {
+            // exFAT and some network drives cannot do both at once.
+            err if err.raw_os_error() == Some(libc::ENOTSUP) => match to.symlink_metadata() {
+                Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+                Err(_) => fs::rename(from, to),
+            },
+            err => Err(err),
+        }
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -328,37 +334,15 @@ pub fn write_document(path: &Path, text: &str, format: impl Into<Format>, expect
         (Expected::Baseline(base), Some(disk)) if disk.hash != base.hash => return Err(AppError::conflict(Some(disk.clone()))),
         _ => {}
     }
-    // Renaming over a file works wherever its folder is writable, even when this user may not
-    // write the file itself (read-only, someone else's). Opening it for writing asks the OS.
-    if disk.is_some() {
-        OpenOptions::new().write(true).open(path).map_err(|e| AppError::io_at(e, path.display()))?;
-    }
-    atomic_replace(path, &bytes[..], || Ok(())).map_err(|e| AppError::io_at(e, path.display()))?;
-    let file = File::open(path).map_err(|e| AppError::io_at(e, path.display()))?;
-    baseline_of(&file, &bytes).map_err(|e| AppError::io_at(e, path.display()))
+    replace::replace(path, &bytes, disk.as_ref().map(|disk| disk.hash.as_str()))?;
+    written(path, &bytes)
 }
 
-/// Writes `bytes` to a temporary file created with `create_new` beside `target`, copies the
-/// target's permissions (Unix), and renames it over the target. Only that temporary file is
-/// ever removed. `before_replace` runs between writing and renaming (a seam for tests).
-pub fn atomic_replace(target: &Path, mut bytes: impl Read, before_replace: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-    let dir = target.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent folder"))?;
-    // Without the target's name, which may already be as long as the file system allows.
-    let temporary = dir.join(format!(".{}.docdazi-tmp", uuid::Uuid::new_v4().simple()));
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)?;
-    let result = (|| {
-        io::copy(&mut bytes, &mut file)?;
-        #[cfg(unix)]
-        match fs::metadata(target) {
-            Ok(meta) => file.set_permissions(meta.permissions())?,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
-        }
-        file.sync_all()?;
-        drop(file);
-        before_replace()?;
-        fs::rename(&temporary, target)
-    })();
+/// Writes `bytes` to a temporary file and renames it over `target`, for files no other program writes to. Only that
+/// temporary file is ever removed. `before_replace` runs between writing and renaming (a seam for tests).
+pub fn atomic_replace(target: &Path, bytes: impl Read, before_replace: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    let temporary = replace::write_beside(target, bytes)?;
+    let result = before_replace().and_then(|()| fs::rename(&temporary, target));
     if result.is_err() {
         // The write already failed; that error is the one to report.
         let _ = fs::remove_file(&temporary);

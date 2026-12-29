@@ -35,6 +35,7 @@ mod place;
 mod print;
 mod recovery;
 mod registry;
+mod replace;
 mod restore;
 mod seen;
 #[cfg(target_os = "macos")]

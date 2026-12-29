@@ -8,6 +8,7 @@ use super::*;
 use crate::disk::{Baseline, ReadResult};
 use crate::inbox::Inbox;
 use crate::restore::{self, Stored};
+use crate::replace;
 use std::collections::BTreeMap;
 
 /// What to restore in a file.
@@ -383,8 +384,7 @@ impl Seen {
             }
             What::Made { path, hash, folders } => {
                 let _turn = self.stripe(path);
-                bytes_of(path, hash)?;
-                fs::remove_file(path).map_err(|e| AppError::io_at(e, path.display()))?;
+                replace::remove(path, hash)?;
                 remove_empty(folders);
             }
             What::Renamed { from, to, hash, folders, notes } => {

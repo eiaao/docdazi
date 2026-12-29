@@ -21,6 +21,7 @@ mod shell {
     use super::*;
     use std::cell::RefCell;
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::path::{Component, Prefix};
     use std::rc::Rc;
     use windows::core::{implement, Error, Ref, Result, HRESULT, PCWSTR};
@@ -76,11 +77,23 @@ mod shell {
         if outcome.refused {
             return Err(none());
         }
-        done.map_err(|err| AppError::new(if err.code() == HRESULT(0x80070005u32 as i32) { "permission-denied" } else { "io" }, format!("{}: {err}", path.display())))?;
-        if path.exists() {
-            return Err(AppError::new("io", format!("{}: it could not be moved to the recycle bin", path.display())));
+        match done {
+            Ok(()) if !path.exists() => {}
+            // The shell says little about why: "aborted" for a file that is locked.
+            other => return Err(why_not(path, other)),
         }
         Ok(outcome.bin)
+    }
+
+    fn why_not(path: &Path, done: Result<()>) -> AppError {
+        // DELETE: what the shell wanted as well.
+        if let Err(err) = std::fs::OpenOptions::new().access_mode(0x0001_0000).open(path) {
+            if AppError::is_in_use(&err) || err.kind() == std::io::ErrorKind::PermissionDenied {
+                return AppError::io_at(err, path.display());
+            }
+        }
+        eprintln!("DocDazi: not in the recycle bin: {}: {done:?}", path.display());
+        AppError::new("not-trashed", path.display().to_string())
     }
 
     unsafe fn delete(path: &Path, outcome: Rc<RefCell<Outcome>>) -> Result<()> {

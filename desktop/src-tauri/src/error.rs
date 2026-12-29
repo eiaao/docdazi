@@ -21,7 +21,9 @@ pub type AppResult<T> = Result<T, AppError>;
 
 impl AppError {
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
-        AppError { code, message: message.into(), disk: None, encodings: None }
+        // Windows' other spelling of long paths says nothing to people.
+        let message = message.into().replace(r"\\?\UNC\", r"\\").replace(r"\\?\", "");
+        AppError { code, message, disk: None, encodings: None }
     }
 
     pub fn conflict(disk: Option<Baseline>) -> Self {
@@ -40,17 +42,23 @@ impl AppError {
         Self::new("invalid-argument", message)
     }
 
+    /// Another program has the file open in a way that rules this out: ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION,
+    /// ERROR_USER_MAPPED_FILE. Elsewhere the system does not say so.
+    pub fn is_in_use(err: &io::Error) -> bool {
+        cfg!(windows) && matches!(err.raw_os_error(), Some(32 | 33 | 1224))
+    }
+
     /// Adds the path or step to an I/O failure, keeping the code the kind maps to.
     pub fn io_at(err: io::Error, context: impl std::fmt::Display) -> Self {
-        let mut error = AppError::from(err);
-        error.message = format!("{context}: {}", error.message);
-        error
+        let error = AppError::from(err);
+        AppError::new(error.code, format!("{context}: {}", error.message))
     }
 }
 
 impl From<io::Error> for AppError {
     fn from(err: io::Error) -> Self {
         let code = match err.kind() {
+            _ if AppError::is_in_use(&err) => "in-use",
             io::ErrorKind::NotFound => "not-found",
             io::ErrorKind::PermissionDenied => "permission-denied",
             io::ErrorKind::AlreadyExists => "already-exists",
@@ -63,5 +71,17 @@ impl From<io::Error> for AppError {
 impl std::fmt::Display for AppError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_in_messages_are_spelled_as_people_know_them() {
+        assert_eq!(AppError::new("io", r"\\?\C:\Users\a b\计划.md: no").message, r"C:\Users\a b\计划.md: no");
+        assert_eq!(AppError::io_at(io::Error::other("no"), r"\\?\UNC\server\share\a.md").message, r"\\server\share\a.md: no");
+        assert_eq!(AppError::new("io", r"\\server\share\a.md").message, r"\\server\share\a.md");
     }
 }
