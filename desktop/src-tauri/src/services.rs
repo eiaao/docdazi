@@ -420,6 +420,26 @@ mod tests {
         let services = Arc::new(Services::open(&dir.path().join("data")).unwrap());
         let target = dir.path().join("w.md");
         let (first, second) = ("a".repeat(3_000_000), "b".repeat(3_000_000));
+        // One after the other: the later one wins, and all that is ever read is whole.
+        let started = Arc::new(std::sync::Barrier::new(2));
+        let reader = {
+            let (target, texts, started) = (target.clone(), [first.clone(), second.clone()], started.clone());
+            std::thread::spawn(move || {
+                started.wait();
+                loop {
+                    match disk::read_document(&target, None) {
+                        Ok(read) => {
+                            assert!(texts.contains(&read.text), "{} long, not whole", read.text.len());
+                            if read.text == texts[1] {
+                                return;
+                            }
+                        }
+                        Err(err) => assert_eq!(err.code, "not-found"),
+                    }
+                }
+            })
+        };
+        started.wait();
         let t1 = {
             let (services, target, text) = (services.clone(), p(&target), first.clone());
             std::thread::spawn(move || services.write_document(&target, &text, LineEnding::Lf, &Expected::Any).unwrap())
@@ -430,8 +450,9 @@ mod tests {
             std::thread::spawn(move || services.write_document(&target, &text, LineEnding::Lf, &Expected::Any).unwrap())
         };
         let (b1, b2) = (t1.join().unwrap(), t2.join().unwrap());
+        reader.join().unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), second);
-        assert_ne!(b1.file_id, b2.file_id);
+        assert_eq!((b1.hash, b2.hash), (disk::hash(first.as_bytes()), disk::hash(second.as_bytes())));
         let leftovers: Vec<_> = fs::read_dir(dir.path()).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".docdazi-tmp")).collect();
         assert!(leftovers.is_empty());
 

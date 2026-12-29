@@ -1,9 +1,10 @@
 //! Other programs write to a file while the app does: no line of theirs may be lost. Runs on macOS and Windows.
 
 use crate::disk::{self, Expected, LineEnding};
+use crate::replace::in_place::{write_at, write_into};
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -205,67 +206,124 @@ fn a_file_that_is_read_only_is_said_to_be() {
 }
 
 /// What a disk that is full or fails leaves: the old text, or the new one beside the file and an error that names it.
-/// `fill` is what fails here.
+/// `write` is what fails here.
 #[test]
 fn an_error_while_writing_leaves_no_mixed_file() {
-    use crate::replace::in_place::{fill, write_into};
-    use std::io;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.md");
     let old = "the old text, all of it\n";
-    for new in ["new\n", "a new text that is longer than the old one\n"] {
+    for (new, by_name) in ["new\n", "a new text that is longer than the old one\n"].into_iter().flat_map(|new| [(new, false), (new, true)]) {
         fs::write(&path, old).unwrap();
         let open = || OpenOptions::new().read(true).write(true).open(&path).unwrap();
         let was = disk::hash(old.as_bytes());
-        // Half of it is written, `times` times.
-        let failing = |times: usize| {
-            let left = std::cell::Cell::new(times);
-            move |file: &mut fs::File, bytes: &[u8]| {
-                if left.get() == 0 {
-                    return fill(file, bytes);
+        // Half of it is written, `times` times, after `first` that go well.
+        let failing = |first: usize, times: usize| {
+            let count = std::cell::Cell::new(0);
+            move |file: &mut fs::File, from: u64, bytes: &[u8]| {
+                let at = count.replace(count.get() + 1);
+                if at < first || at >= first + times {
+                    return write_at(file, from, bytes);
                 }
-                left.set(left.get() - 1);
-                fill(file, &bytes[..bytes.len() / 2])?;
+                write_at(file, from, &bytes[..bytes.len() / 2])?;
                 Err(io::ErrorKind::StorageFull.into())
             }
         };
-        assert_eq!(write_into(open(), &path, new.as_bytes(), &was, failing(1)).unwrap_err().code, "io");
-        assert_eq!(everything(dir.path()), old);
-        let err = write_into(open(), &path, new.as_bytes(), &was, failing(2)).unwrap_err();
+        for first in 0..if new.len() > old.len() { 2 } else { 1 } {
+            assert_eq!(write_into(open(), &path, new.as_bytes(), &was, by_name, failing(first, 1), fs::File::set_len).unwrap_err().code, "io");
+            assert_eq!(everything(dir.path()), old);
+        }
+        let err = write_into(open(), &path, new.as_bytes(), &was, by_name, failing(0, 2), fs::File::set_len).unwrap_err();
         assert_eq!((err.code, err.message.as_str()), ("half-written", "a (2).md"));
         assert_eq!(fs::read_to_string(dir.path().join("a (2).md")).unwrap(), new);
         fs::remove_file(dir.path().join("a (2).md")).unwrap();
         fs::write(&path, old).unwrap();
-        write_into(open(), &path, new.as_bytes(), &was, fill).unwrap();
+        write_into(open(), &path, new.as_bytes(), &was, by_name, write_at, fs::File::set_len).unwrap();
         assert_eq!(everything(dir.path()), new);
         // Another text than was meant.
-        assert_eq!(write_into(open(), &path, b"x", &was, fill).unwrap_err().code, "conflict");
+        assert_eq!(write_into(open(), &path, b"x", &was, by_name, write_at, fs::File::set_len).unwrap_err().code, "conflict");
         assert_eq!(everything(dir.path()), new);
     }
 }
 
-/// As a program inside WSL can: the text went into a file without a name, and theirs is untouched.
-#[cfg(unix)]
+/// Whenever the process ends, there is only text of the two in the file, and only a shorter one needs it cut.
 #[test]
-fn a_file_that_is_renamed_over_while_it_is_written_is_a_conflict() {
-    use crate::replace::in_place::{fill, write_into};
+fn a_file_that_grows_never_has_anything_but_text_in_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.md");
-    fs::write(&path, "old\n").unwrap();
-    let file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
-    let done = write_into(file, &path, b"new\n", &disk::hash(b"old\n"), |file, bytes| {
-        fs::write(dir.path().join("theirs"), "theirs\n")?;
-        fs::rename(dir.path().join("theirs"), &path)?;
-        fill(file, bytes)
-    });
-    assert_eq!(done.unwrap_err().code, "conflict");
+    let old = "old\n".repeat(1000);
+    for new in ["new\n".repeat(5000), "new\n".repeat(1000), "new\n".repeat(10)] {
+        fs::write(&path, &old).unwrap();
+        let file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let cuts = std::cell::Cell::new(0);
+        // Not locked, to look into it.
+        write_into(file, &path, new.as_bytes(), &disk::hash(old.as_bytes()), true, |file, from, bytes| {
+            for (index, piece) in bytes.chunks(512).enumerate() {
+                write_at(file, from + index as u64 * 512, piece)?;
+                let text = fs::read_to_string(&path)?;
+                assert!(text.lines().all(|line| ["old", "new"].contains(&line)));
+            }
+            Ok(())
+        }, |file, size| {
+            cuts.set(cuts.get() + 1);
+            file.set_len(size)
+        }).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), new);
+        assert_eq!(cuts.get(), usize::from(new.len() < old.len()));
+    }
+}
+
+/// As a program inside WSL can, on a disk that cuts what has the name: theirs is untouched, and it is a conflict.
+#[cfg(unix)]
+#[test]
+fn what_comes_to_the_name_while_the_file_is_written_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.md");
+    let old = "old\n".repeat(10);
+    let renamed = |text: &str| {
+        fs::write(dir.path().join("theirs"), text).unwrap();
+        fs::rename(dir.path().join("theirs"), &path).unwrap();
+    };
+    let append = |text: &str| OpenOptions::new().append(true).open(&path).unwrap().write_all(text.as_bytes()).unwrap();
+    let write = |new: &str, before: &dyn Fn(), after: &dyn Fn()| {
+        fs::write(&path, &old).unwrap();
+        let file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let rounds = std::cell::Cell::new(0);
+        write_into(file, &path, new.as_bytes(), &disk::hash(old.as_bytes()), true, |file, from, bytes| {
+            let first = rounds.replace(rounds.get() + 1) == 0;
+            if first {
+                before();
+            }
+            write_at(file, from, bytes)?;
+            if first {
+                after();
+            }
+            Ok(())
+        }, |_, size| OpenOptions::new().write(true).open(&path)?.set_len(size)).map_err(|err| err.code)
+    };
+    let nothing = || {};
+    for new in ["new\n".repeat(3), "new\n".repeat(10), "new\n".repeat(30)] {
+        for theirs in ["theirs\n".repeat(100), "theirs\n".to_string()] {
+            let rename = || renamed(&theirs);
+            assert_eq!(write(&new, &rename, &nothing), Err("conflict"));
+            assert_eq!(everything(dir.path()), theirs);
+            assert_eq!(write(&new, &nothing, &rename), Err("conflict"));
+            assert_eq!(everything(dir.path()), theirs);
+        }
+        assert_eq!(write(&new, &nothing, &nothing), Ok(()));
+        assert_eq!(everything(dir.path()), new);
+    }
+    // More in the same file: the old text is back in front of it.
+    assert_eq!(write("new\n", &nothing, &|| append("theirs\n")), Err("conflict"));
+    assert_eq!(everything(dir.path()), old.clone() + "theirs\n");
+    // Written anew there.
+    assert_eq!(write("new\n", &nothing, &|| fs::write(&path, "theirs\n").unwrap()), Err("conflict"));
     assert_eq!(everything(dir.path()), "theirs\n");
 }
 
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use crate::replace::{in_place::{fill, write_into}, remove};
+    use crate::replace::remove;
     use std::os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle};
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
@@ -357,10 +415,10 @@ mod windows {
         });
         // Not while it is in the middle of it.
         let file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
-        write_into(file, &path, b"new\n", &disk::hash(one.as_bytes()), |file, bytes| {
+        write_into(file, &path, b"new\n", &disk::hash(one.as_bytes()), false, |file, from, bytes| {
             assert_eq!(fs::read(&path).unwrap_err().raw_os_error(), Some(33));
-            fill(file, bytes)
-        }).unwrap();
+            write_at(file, from, bytes)
+        }, fs::File::set_len).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new\n");
     }
 }

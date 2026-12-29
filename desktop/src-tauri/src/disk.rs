@@ -14,10 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub const MAX_TEXT: u64 = 5_000_000;
-/// How long a read waits for a DocDazi that is writing into the file.
-const PATIENCE: Duration = Duration::from_millis(250);
-/// The pieces of one write come closer together than this.
-const SETTLED: Duration = Duration::from_millis(50);
+/// How long a read tries again while others write to the file.
+const PATIENCE: Duration = Duration::from_secs(1);
 /// A log can grow without limit; what matters is its end.
 pub const LOG_TAIL: u64 = 2_000_000;
 
@@ -136,10 +134,14 @@ fn baseline_of(file: &File, bytes: &[u8]) -> io::Result<Baseline> {
     Ok(Baseline { file_id: pathkey::file_id(file)?, size: meta.len(), mtime_ns: mtime.to_string(), hash: hash(bytes) })
 }
 
-/// Reads at most `MAX_TEXT` bytes; `None` when the file is larger.
+/// Reads at most `MAX_TEXT` bytes; `None` when the file is larger. In one go: in pieces there is more time for another
+/// text to come between them.
 fn read_limited(file: &mut File) -> io::Result<Option<Vec<u8>>> {
+    if file.metadata()?.len() > MAX_TEXT {
+        return Ok(None);
+    }
     let mut bytes = Vec::new();
-    file.take(MAX_TEXT + 1).read_to_end(&mut bytes)?;
+    file.read_to_end(&mut bytes)?;
     Ok((bytes.len() as u64 <= MAX_TEXT).then_some(bytes))
 }
 
@@ -147,29 +149,24 @@ pub fn is_log(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("log"))
 }
 
-/// Reads a file of the user's. On Windows a DocDazi that writes into it (replace.rs) refuses this for a moment; on
-/// `\\wsl$` it cannot, and the file is read once nothing has been written to it for a moment.
+/// Reads a file of the user's, and again when it was written to meanwhile: that could be half of each text. One that is
+/// written to all the time, as a log can be, is taken as it is in the end.
 pub fn reading<T>(path: &Path, read: impl Fn(File) -> io::Result<T>) -> io::Result<T> {
-    if cfg!(windows) { read_whole(path, pathkey::is_in_wsl(path), read) } else { read(File::open(path)?) }
-}
-
-fn read_whole<T>(path: &Path, waits: bool, read: impl Fn(File) -> io::Result<T>) -> io::Result<T> {
     let since = Instant::now();
-    // ERROR_LOCK_VIOLATION.
-    let is_locked = |err: &io::Error| cfg!(windows) && err.raw_os_error() == Some(33);
+    let state = |file: &File| file.metadata().and_then(|meta| Ok((meta.len(), meta.modified()?)));
     loop {
         let file = File::open(path)?;
-        let written = file.metadata()?.modified()?;
-        let settled = !waits || written.elapsed().is_ok_and(|age| age >= SETTLED);
-        if settled || since.elapsed() >= PATIENCE {
-            let looked = file.try_clone()?;
-            match read(file) {
-                Err(err) if is_locked(&err) && since.elapsed() < PATIENCE => {}
-                Ok(_) if waits && since.elapsed() < PATIENCE && looked.metadata()?.modified()? != written => {}
-                done => return done,
-            }
+        let looked = file.try_clone()?;
+        let before = state(&looked)?;
+        let done = read(file);
+        // ERROR_LOCK_VIOLATION: a DocDazi is writing into it (replace.rs).
+        let locked = cfg!(windows) && done.as_ref().is_err_and(|err| err.raw_os_error() == Some(33));
+        if since.elapsed() >= PATIENCE || !locked && (done.is_err() || state(&looked)? == before) {
+            return done;
         }
-        std::thread::sleep(Duration::from_millis(5));
+        if locked {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -429,44 +426,35 @@ mod tests {
         assert_eq!(names(dir.path()), [".x.md.docdazi-tmp", "notes.txt", "x.md"]);
     }
 
-    // On `\\wsl$` nothing keeps a reader out while another DocDazi writes into the file.
+    // Whatever the clock of the disk says.
     #[test]
-    fn a_file_that_is_being_written_is_read_whole() {
+    fn a_file_that_is_written_to_while_it_is_read_is_read_again() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.md");
-        fs::write(&path, "old old ").unwrap();
-        let mut halves = 0;
-        std::thread::scope(|scope| {
-            let writer = scope.spawn(|| for _ in 0..10 {
-                for text in ["new new ", "old old "] {
-                    let mut file = OpenOptions::new().write(true).open(&path).unwrap();
-                    file.write_all(&text.as_bytes()[..4]).unwrap();
-                    std::thread::sleep(Duration::from_millis(15));
-                    file.write_all(&text.as_bytes()[4..]).unwrap();
-                    drop(file);
-                    std::thread::sleep(Duration::from_millis(100));
+        for (old, new) in [("old old ", "new new "), ("old old ", "a longer one"), ("old old ", "new")] {
+            fs::write(&path, old).unwrap();
+            let ahead = std::time::SystemTime::now() + Duration::from_secs(5);
+            File::options().write(true).open(&path).unwrap().set_modified(ahead).unwrap();
+            let rounds = std::cell::Cell::new(0);
+            let since = Instant::now();
+            let text = reading(&path, |mut file| {
+                let mut bytes = vec![0; 3];
+                file.read_exact(&mut bytes)?;
+                if rounds.replace(rounds.get() + 1) == 0 {
+                    fs::write(&path, new)?;
                 }
-            });
-            let plain = scope.spawn(|| (0..500).filter(|_| {
-                std::thread::sleep(Duration::from_millis(2));
-                ["new old ", "old new "].contains(&fs::read_to_string(&path).unwrap().as_str())
-            }).count());
-            while !writer.is_finished() {
-                let text = read_whole(&path, true, |mut file| {
-                    let mut text = String::new();
-                    file.read_to_string(&mut text)?;
-                    Ok(text)
-                }).unwrap();
-                assert!(["new new ", "old old "].contains(&text.as_str()), "{text}");
-                std::thread::sleep(Duration::from_millis(3));
-            }
-            halves = plain.join().unwrap();
+                file.read_to_end(&mut bytes)?;
+                Ok(String::from_utf8(bytes).unwrap())
+            }).unwrap();
+            assert_eq!((text.as_str(), rounds.get()), (new, 2));
+            assert!(since.elapsed() < Duration::from_millis(100));
+        }
+        // One that never rests is read all the same.
+        let read = reading(&path, |file| {
+            OpenOptions::new().append(true).open(&path)?.write_all(b"more\n")?;
+            file.metadata().map(|meta| meta.len())
         });
-        // Without waiting there is half of each to be read.
-        assert!(halves > 0);
-        let since = Instant::now();
-        read_whole(&path, true, |_| Ok(())).unwrap();
-        assert!(since.elapsed() < Duration::from_millis(100));
+        assert!(read.unwrap() > 3);
     }
 
     // 1.6: a long log shows its last 2 MB from the start of a line, whatever its size, and the

@@ -6,8 +6,10 @@
 //!   it open for writing. Who reads it in the moment of writing is refused (`disk::reading` tries again). An error while
 //!   writing brings the old text back; what a crash or a power cut leaves half done is in the version history, which
 //!   gets the old text before (services.rs). Files with keys have no history, and what is not text has none.
-//!   Programs inside WSL do not know of all this for files on `\\wsl$`: what one writes there between the comparison and
-//!   the writing, about a millisecond, is lost, and one that reads just then can get half of each.
+//!   Programs inside WSL do not know of all this for files on `\\wsl$`, and a file is cut there by its name, not by the
+//!   handle. So before it is cut, and once it is written, what has the name is read again: anything else is a conflict
+//!   and stays. What one writes there in the milliseconds between a comparison and the writing or cutting after it is
+//!   lost, and one that reads just then can get half of each.
 //! - macOS: the two files are swapped, and the one that was displaced is looked at afterwards, once no program has it
 //!   open for writing any more. When it is not the one that was meant, they are swapped back; at once when another
 //!   file had been renamed over it, or a program that reads the file meanwhile goes on without what was in that one.
@@ -123,6 +125,7 @@ fn keep_beside(file: &Path, target: &Path) -> AppResult<PathBuf> {
 }
 
 /// Whether the file at `path` is this one, and not one that was renamed over it.
+#[cfg(unix)]
 fn is_at(file: &File, path: &Path) -> io::Result<bool> {
     match File::open(path) {
         Ok(there) => Ok(pathkey::file_id(&there)? == pathkey::file_id(file)?),
@@ -135,44 +138,79 @@ fn is_at(file: &File, path: &Path) -> io::Result<bool> {
 mod in_place {
     use super::*;
     use std::fs::TryLockError;
-    use std::io::Seek;
+    use std::io::{Seek, SeekFrom};
 
-    /// Writes `bytes` over the text with the hash `was` in the open file, which is or was at `target`. All that can fail
-    /// is `fill`, and then the old text is written back.
-    pub fn write_into(mut file: File, target: &Path, bytes: &[u8], was: &str, fill: impl Fn(&mut File, &[u8]) -> io::Result<()>) -> AppResult<()> {
+    /// Writes `bytes` over the text with the hash `was` in the open file, which is or was at `target`. When that fails
+    /// the old text is written back. `by_name`: the disk cuts and locks what has the name now, whatever is open.
+    /// `write` and `cut` are `write_at` and `File::set_len`.
+    pub fn write_into(
+        mut file: File,
+        target: &Path,
+        bytes: &[u8],
+        was: &str,
+        by_name: bool,
+        write: impl Fn(&mut File, u64, &[u8]) -> io::Result<()>,
+        cut: impl Fn(&File, u64) -> io::Result<()>,
+    ) -> AppResult<()> {
         let at = |e| AppError::io_at(e, target.display());
         // Who reads it now is refused for a moment instead of getting half of each. Not every disk can do it.
-        if let Err(TryLockError::WouldBlock) = file.try_lock() {
+        if !by_name && matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
             return Err(AppError::new("in-use", target.display().to_string()));
         }
         let mut old = Vec::new();
         file.read_to_end(&mut old).map_err(at)?;
         file.rewind().map_err(at)?;
         same(file.try_clone().map_err(at)?, target, was)?;
-        let written = fill(&mut file, bytes).and_then(|()| {
+        // `text` in the place of `other`. What is longer goes in first: that makes the room, and is text if it ends there.
+        let lay = |file: &mut File, text: &[u8], other: &[u8]| {
+            let both = text.len().min(other.len());
+            if text.len() > both {
+                write(file, both as u64, &text[both..]).map_err(at)?;
+            }
+            write(file, 0, &text[..both]).map_err(at)?;
+            if other.len() > both {
+                if by_name {
+                    let there = named(target)?;
+                    if !there.strip_prefix(text).is_some_and(|rest| other[both..].starts_with(rest)) {
+                        // Another program wrote more to this file: it gets its beginning back. Or it is another file.
+                        if there.starts_with(text) {
+                            write(file, 0, &other[..both]).map_err(at)?;
+                        }
+                        return Err(AppError::conflict(disk::stat(target)?));
+                    }
+                }
+                cut(file, both as u64).map_err(at)?;
+            }
+            Ok(())
+        };
+        let written = lay(&mut file, bytes, &old).and_then(|()| {
             // The text is whole again; it is not on the disk yet. Where there was no lock this fails.
             let _ = file.unlock();
-            file.sync_all()
+            file.sync_all().map_err(at)
         });
-        if let Err(err) = written {
-            return Err(match fill(&mut file, &old).and_then(|()| file.sync_all()) {
-                Ok(()) => at(err),
-                Err(_) => half_written(target, bytes),
-            });
+        match written {
+            Ok(()) => {}
+            Err(err) if err.code == "conflict" => return Err(err),
+            Err(err) => {
+                return Err(match lay(&mut file, &old, bytes).and_then(|()| file.sync_all().map_err(at)) {
+                    Ok(()) => err,
+                    Err(conflict) if conflict.code == "conflict" => conflict,
+                    Err(_) => half_written(target, bytes),
+                })
+            }
         }
-        // One was renamed over it all the same (WSL): this text went into a file without a name.
-        if is_at(&file, target).map_err(at)? { Ok(()) } else { Err(AppError::conflict(disk::stat(target)?)) }
+        // Another was renamed over it all the same (WSL): this text went into a file without a name.
+        if named(target)? == bytes { Ok(()) } else { Err(AppError::conflict(disk::stat(target)?)) }
     }
 
-    /// Makes room first, while the old text is whole, and lets go of it last: then there is room for going back too.
-    pub fn fill(file: &mut File, bytes: &[u8]) -> io::Result<()> {
-        let size = bytes.len() as u64;
-        if size > file.metadata()?.len() {
-            file.set_len(size)?;
-        }
-        file.rewind()?;
-        file.write_all(bytes)?;
-        file.set_len(size)
+    pub fn write_at(file: &mut File, from: u64, bytes: &[u8]) -> io::Result<()> {
+        file.seek(SeekFrom::Start(from))?;
+        file.write_all(bytes)
+    }
+
+    /// What is in the file that has the name now.
+    fn named(target: &Path) -> AppResult<Vec<u8>> {
+        fs::read(target).map_err(|err| if err.kind() == io::ErrorKind::NotFound { AppError::conflict(None) } else { AppError::io_at(err, target.display()) })
     }
 
     /// Neither text is whole in the file. The new one gets a name beside it, which is the message.
@@ -548,7 +586,7 @@ mod system {
     }
 
     pub fn put(target: &Path, bytes: &[u8], was: &str) -> AppResult<()> {
-        in_place::write_into(hold(target, GENERIC_READ | GENERIC_WRITE)?, target, bytes, was, in_place::fill)
+        in_place::write_into(hold(target, GENERIC_READ | GENERIC_WRITE)?, target, bytes, was, pathkey::is_in_wsl(target), in_place::write_at, File::set_len)
     }
 
     pub fn remove(path: &Path, was: &str) -> AppResult<()> {

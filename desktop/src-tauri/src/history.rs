@@ -2,11 +2,12 @@
 //! disk is kept, at most every few minutes, the last 50 per file. They stay on this computer.
 //! Of files with passwords and keys (seen.rs) none is kept; services.rs decides which those are.
 
+use crate::disk;
 use crate::error::{AppError, AppResult};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -144,7 +145,8 @@ impl History {
         fs::create_dir_all(self.folder(key)).map_err(at)?;
         // Later than the last one even when both are kept within a millisecond.
         let time = moment(now).max(latest.map_or(0, |time| time + 1));
-        fs::File::create(self.file(key, time)).and_then(|mut file| file.write_all(text.as_bytes()).and_then(|()| file.sync_all())).map_err(at)?;
+        // Under a name that is not listed until it is whole.
+        disk::atomic_replace(&self.file(key, time), text.as_bytes(), || Ok(())).map_err(at)?;
         Ok(Some(time))
     }
 
@@ -183,5 +185,27 @@ mod tests {
         assert_eq!(versions.len(), KEEP);
         assert_eq!(history.text("k", versions[0].time).unwrap(), "v59");
         assert_eq!(history.versions("other").unwrap(), []);
+    }
+
+    /// Whenever the process ends, what is listed is whole.
+    #[test]
+    fn a_version_is_listed_once_it_is_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = History::open(dir.path());
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for round in 0..30 {
+                    history.add("k", &round.to_string().repeat(500_000), SystemTime::now()).unwrap();
+                }
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Some(version) = history.versions("k").unwrap().first() {
+                    assert!(history.text("k", version.time).unwrap().len() >= 500_000);
+                }
+            }
+        });
+        assert_eq!(history.versions("k").unwrap().len(), 30);
     }
 }
