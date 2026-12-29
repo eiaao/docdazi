@@ -593,7 +593,7 @@ pub async fn git_save_version(state: State<'_, AppState>, folder: String, object
         let file = pathkey::resolve(&to)?;
         let tab = object.to_string();
         s.registry.begin_save_as(&file, None, &window_label, &tab)?;
-        let written = s.seen.saving(&file.path, Based::Own, || git_log::save(&pathkey::normalize(&folder)?, &object, &file.path));
+        let written = s.seen.saving(&file.path, Based::Own, None, || git_log::save(&pathkey::normalize(&folder)?, &object, &file.path));
         s.registry.abort_save_as(&file.key, &window_label, &tab);
         written
     })

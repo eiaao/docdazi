@@ -362,10 +362,13 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Writes `text` in `format` after checking the disk against `expected`. The caller holds the path
-/// key's lock.
+#[cfg(test)]
 pub fn write_document(path: &Path, text: &str, format: impl Into<Format>, expected: &Expected) -> AppResult<Baseline> {
-    let bytes = format.into().encode(text)?;
+    write(path, &format.into().encode(text)?, expected)
+}
+
+/// Writes a document's `bytes` after checking the disk against `expected`. The caller holds the path key's lock.
+pub fn write(path: &Path, bytes: &[u8], expected: &Expected) -> AppResult<Baseline> {
     let path = &real(path)?;
     let disk = stat(path)?;
     match (expected, &disk) {
@@ -375,8 +378,8 @@ pub fn write_document(path: &Path, text: &str, format: impl Into<Format>, expect
         (Expected::Baseline(base), Some(disk)) if disk.hash != base.hash => return Err(AppError::conflict(Some(disk.clone()))),
         _ => {}
     }
-    replace::replace(path, &bytes, disk.as_ref().map(|disk| disk.hash.as_str()))?;
-    written(path, &bytes)
+    replace::replace(path, bytes, disk.as_ref().map(|disk| disk.hash.as_str()))?;
+    written(path, bytes)
 }
 
 /// Writes `bytes` to a temporary file and renames it over `target`, for files no other program writes to. Only that

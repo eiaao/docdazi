@@ -247,7 +247,7 @@ impl Seen {
         let written = encoding.encode(&text).ok_or_else(|| AppError::unencodable(vec![Encoding::Utf8, Encoding::Gb18030]))?;
         keep(&now.replace("\r\n", "\n"))?;
         let baseline = disk::overwrite(&path, hash, &written)?;
-        let after = Look { mtime: time_ns(&baseline), ..read_as(&path, &written, 0) };
+        let after = wrote(&path, &written);
         let plain = restore::plain(&text);
         let mut compared = Compared::of(&path, baseline.hash.clone(), old, &plain);
         // Blank space alone is no place: there is nothing left to put back.
@@ -319,7 +319,7 @@ impl Seen {
         // How it was stored was not written down in the past: then as new files are.
         let bytes = mixed.or_else(stored).unwrap_or_else(|| old.into_bytes());
         let (baseline, folders) = in_folder(&path, || disk::create(&path, &bytes))?;
-        let after = Look { mtime: time_ns(&baseline), ..read_as(&path, &bytes, 0) };
+        let after = wrote(&path, &bytes);
         let noted = self.follow(&path, None, Some(&after), Some(store));
         let step = self.keep_step(noted, What::Made { path: path.clone(), hash: baseline.hash.clone(), folders });
         Ok(Restored { step, path: Some(text_of(&path)), document: document_of(&bytes, None, baseline), compared: None })
@@ -420,10 +420,6 @@ fn forget_in_bin(bin: &Path) {
             eprintln!("DocDazi: {}: {err}", bin.display());
         }
     }
-}
-
-fn time_ns(baseline: &Baseline) -> u64 {
-    baseline.mtime_ns.parse().expect("written as a number")
 }
 
 fn document_of(bytes: &[u8], encoding: Option<Encoding>, baseline: Baseline) -> Option<ReadResult> {
@@ -557,7 +553,7 @@ mod tests {
         // Typed here and taken back again; every save drops the text of the one before.
         for text in ["mine\n", "mine too\n", "one\n\ntwo\n"] {
             let base = place.hash("a.md");
-            place.seen.saving(&place.path("a.md"), Based::On(&base), || Ok(place.write("a.md", text))).unwrap();
+            place.seen.saving(&place.path("a.md"), Based::On(&base), None, || Ok(place.write("a.md", text))).unwrap();
         }
         assert_eq!(place.list(), [""; 0]);
         place.undo(last.step).unwrap();
@@ -618,6 +614,32 @@ mod tests {
         place.write("other.md", "went on\n");
         assert_eq!(place.seen.restore_file(&asked, &place.inbox, kept, |_| Ok(None)).unwrap_err().code, "conflict");
         assert_eq!(bytes(&place, "other.md"), b"went on\n");
+    }
+
+    /// Another program writes the file the moment the app has, as long as ours. Theirs is to be looked at.
+    #[test]
+    fn what_comes_right_after_a_restore_is_a_change() {
+        for round in 0..40 {
+            let place = Place::new(&[("a.md", "one\n")]);
+            place.list();
+            place.write("a.md", "ONE\n");
+            let asked = ask(&place, "a.md");
+            let path = place.path("a.md");
+            let theirs = place.path("theirs");
+            fs::write(&theirs, "two\n").unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let since = std::time::Instant::now();
+                    while fs::read(&path).unwrap_or_default() != b"one\n" {
+                        assert!(since.elapsed().as_secs() < 10);
+                    }
+                    // On Windows it can be refused for a moment.
+                    while fs::rename(&theirs, &path).is_err() {}
+                });
+                place.seen.restore_file(&asked, &place.inbox, |_| Ok(()), |_| Ok(None)).unwrap();
+            });
+            assert_eq!((bytes(&place, "a.md"), place.list()), (b"two\n".to_vec(), vec!["a.md changed 1".to_string()]), "round {round}");
+        }
     }
 
     #[test]

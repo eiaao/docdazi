@@ -229,6 +229,7 @@ impl Services {
     /// half of each (replace.rs). When the last version is too recent, this one goes again after the save. A version
     /// that cannot be kept does not stop a save.
     fn write_keeping(&self, file: &pathkey::Resolved, text: &str, format: Format, expected: &Expected, based: Based) -> AppResult<Baseline> {
+        let bytes = format.encode(text)?;
         let now = SystemTime::now();
         let report = |err: AppError| eprintln!("DocDazi: no version kept of {}: {err}", file.path.display());
         let secret = holds_keys(file);
@@ -248,7 +249,7 @@ impl Services {
                 None
             })
         });
-        let written = self.seen.saving(&file.path, based, || disk::write_document(&file.path, text, format, expected));
+        let written = self.seen.saving(&file.path, based, Some(&bytes), || disk::write(&file.path, &bytes, expected));
         if let Some(time) = kept {
             let stays = match &written {
                 Ok(_) => due,
@@ -371,7 +372,7 @@ impl Services {
 
     /// Files the app makes besides documents are nobody's changes either.
     pub fn made(&self, path: &Path) -> AppResult<()> {
-        self.seen.saving(path, Based::Own, || Ok(()))
+        self.seen.saving(path, Based::Own, None, || Ok(()))
     }
 
     /// The same for an image in `place`, from the document's folder.
@@ -439,6 +440,7 @@ mod tests {
         let started = Arc::new(std::sync::Barrier::new(2));
         let reader = {
             let (target, texts, started) = (target.clone(), [first.clone(), second.clone()], started.clone());
+            // On a busy machine all tries of a read can meet the lock of a write (Windows).
             std::thread::spawn(move || {
                 started.wait();
                 loop {
@@ -449,7 +451,7 @@ mod tests {
                                 return;
                             }
                         }
-                        Err(err) => assert_eq!(err.code, "not-found"),
+                        Err(err) => assert!(["not-found", "in-use"].contains(&err.code), "{err}"),
                     }
                 }
             })

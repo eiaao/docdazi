@@ -249,6 +249,14 @@ fn read_as(path: &Path, bytes: &[u8], mtime: u64) -> Look {
     Look { size, mtime, hash: Some(disk::hash(bytes)), text: text.map(|(text, _)| restore::plain(&text)), mixed }
 }
 
+/// A file these bytes were just written to by the app: not what another program put there since.
+fn wrote(path: &Path, bytes: &[u8]) -> Look {
+    match look(path) {
+        Ok(now) if now.hash.as_ref() == Some(&disk::hash(bytes)) => now,
+        _ => read_as(path, bytes, 0),
+    }
+}
+
 impl Look {
     fn times(&self) -> String {
         format!("{}-{}", self.size, self.mtime)
@@ -1033,15 +1041,16 @@ impl Seen {
     }
 
     /// Runs a write of the app's own. What the user wrote is seen, unless what it is based on was not.
-    /// A write that went well stays so when that cannot be written down: then the next look says it.
-    pub fn saving<T>(&self, path: &Path, based: Based, write: impl FnOnce() -> AppResult<T>) -> AppResult<T> {
+    /// A write that went well stays so when that cannot be written down: then the next look says it. `bytes`: what it
+    /// writes, where that is known; if the file went on by now, that is a change.
+    pub fn saving<T>(&self, path: &Path, based: Based, bytes: Option<&[u8]>, write: impl FnOnce() -> AppResult<T>) -> AppResult<T> {
         if !self.is_on() {
             return write();
         }
         let _turn = self.stripe(path);
         let follows = self.following(path, &based);
         let written = write()?;
-        self.note(follows, || look(path));
+        self.note(follows, || bytes.map_or_else(|| look(path), |bytes| Ok(wrote(path, bytes))));
         Ok(written)
     }
 
@@ -1053,10 +1062,7 @@ impl Seen {
         if self.is_on() {
             let _turn = self.stripe(path);
             let follows = self.following(path, &based);
-            self.note(follows, || match look(path) {
-                Ok(now) if now.hash.as_ref() == Some(&hash) => Ok(now),
-                _ => Ok(read_as(path, bytes, 0)),
-            });
+            self.note(follows, || Ok(wrote(path, bytes)));
         }
         hash
     }
@@ -1377,6 +1383,26 @@ mod tests {
         assert_eq!(place.list(), ["docs/new.md new", "gone.md deleted"]);
     }
 
+    /// Another program writes right after the app did: only what the app wrote is seen.
+    #[test]
+    fn what_comes_right_after_a_save_is_a_change() {
+        let place = Place::new(&[("a.md", "one\n"), ("b.md", "one\n")]);
+        place.list();
+        for (name, theirs, listed) in [("a.md", Some("them\n"), "a.md changed 1"), ("b.md", None, "b.md deleted")] {
+            let base = place.hash(name);
+            place.seen.saving(&place.path(name), Based::On(&base), Some(b"mine\n"), || {
+                place.write(name, "mine\n");
+                match theirs {
+                    Some(text) => place.write(name, text),
+                    None => fs::remove_file(place.path(name)).unwrap(),
+                }
+                Ok(())
+            }).unwrap();
+            assert!(place.list().contains(&listed.to_string()), "{:?}", place.list());
+        }
+        assert_eq!(place.compare("a.md").old.as_deref(), Some("mine\n"));
+    }
+
     #[test]
     fn seen_goes_as_far_as_what_was_on_screen() {
         let mut place = Place::new(&[("a.md", "one\n")]);
@@ -1509,7 +1535,7 @@ mod tests {
         place.seen.unlooked(&place.path("docs").to_string_lossy(), &names()).unwrap();
         place.restart();
         let base = place.hash("docs/a.md");
-        place.seen.saving(&place.path("docs/a.md"), Based::On(&base), || Ok(place.write("docs/a.md", "mine\n"))).unwrap();
+        place.seen.saving(&place.path("docs/a.md"), Based::On(&base), None, || Ok(place.write("docs/a.md", "mine\n"))).unwrap();
         assert_eq!(place.list(), [""; 0]);
         assert_eq!(place.seen.unlooked(&place.path("docs").to_string_lossy(), &names()).unwrap().files, []);
         // Seen in one, seen in the other.
@@ -1647,7 +1673,7 @@ mod tests {
         // Seen with the text at hand, and saved here.
         for name in files {
             place.see(name);
-            place.seen.saving(&place.path(name), Based::Own, || Ok(place.write(name, "PASSWORD=hunter5\n"))).unwrap();
+            place.seen.saving(&place.path(name), Based::Own, None, || Ok(place.write(name, "PASSWORD=hunter5\n"))).unwrap();
         }
         assert_eq!(place.list(), [""; 0]);
         fs::remove_file(place.path(".env")).unwrap();
@@ -1812,7 +1838,7 @@ mod tests {
         assert_eq!(place.list(), [""; 0]);
         // A save is done all the same; that it was not noted is said, and it shows as a change.
         let base = place.hash("a.md");
-        blocked(&place, &|place| place.seen.saving(&place.path("a.md"), Based::On(&base), || Ok(place.write("a.md", "mine\n"))).unwrap());
+        blocked(&place, &|place| place.seen.saving(&place.path("a.md"), Based::On(&base), None, || Ok(place.write("a.md", "mine\n"))).unwrap());
         assert_eq!(fs::read_to_string(place.path("a.md")).unwrap(), "mine\n");
         let found = place.unlooked();
         assert_eq!((found.files.len(), found.trouble.unwrap().code), (1, "unwritten"));
@@ -1847,14 +1873,14 @@ mod tests {
         for i in 0..30 {
             let base = place.hash("a.md");
             text += &i.to_string();
-            place.seen.saving(&place.path("a.md"), Based::On(&base), || Ok(place.write("a.md", &text))).unwrap();
+            place.seen.saving(&place.path("a.md"), Based::On(&base), None, || Ok(place.write("a.md", &text))).unwrap();
         }
         assert!(place.seen.size().unwrap() < 250_000, "{}", place.seen.size().unwrap());
         // Many lines about few files are written anew at the next start, with nothing lost.
         for _ in 0..40 {
             for name in ["a.md", "a.md"] {
                 let base = place.hash(name);
-                place.seen.saving(&place.path(name), Based::On(&base), || Ok(place.write(name, "short\n"))).unwrap();
+                place.seen.saving(&place.path(name), Based::On(&base), None, || Ok(place.write(name, "short\n"))).unwrap();
             }
         }
         place.write("a.md", "theirs\n");
@@ -2004,7 +2030,7 @@ mod tests {
             let writer = scope.spawn(|| {
                 for i in 1..60 {
                     let base = place.hash("a.md");
-                    place.seen.saving(&place.path("a.md"), Based::On(&base), || Ok(place.write("a.md", format!("{i}\n")))).unwrap();
+                    place.seen.saving(&place.path("a.md"), Based::On(&base), None, || Ok(place.write("a.md", format!("{i}\n")))).unwrap();
                 }
             });
             while !writer.is_finished() {

@@ -233,7 +233,7 @@ impl Command {
                 of(())
             }
             Command::Hash { bytes } => of(crate::disk::hash(&read(bytes)?)),
-            Command::Made { path } => of(seen.saving(&pathkey::normalize(&path)?, Based::Own, || Ok(()))?),
+            Command::Made { path } => of(seen.saving(&pathkey::normalize(&path)?, Based::Own, None, || Ok(()))?),
             Command::Saved { path, based, bytes } => of(seen.saved(&pathkey::normalize(&path)?, based.as_deref().map_or(Based::Own, Based::On), &read(bytes)?)),
             Command::Folders { folders } => of(served.keep_folders(folders)?),
             Command::Opened { name, opened } => of(inbox.answer(&name, &json!({ "opened": opened }))?),
@@ -272,7 +272,7 @@ impl Command {
             Command::GitBytes { turn, folder, object } => of(STANDARD.encode(git_log::bytes(turns, &turn, &at(folder)?, &object)?)),
             Command::GitSaveVersion { folder, object, to } => {
                 let to = pathkey::normalize(&to)?;
-                of(seen.saving(&to, Based::Own, || git_log::save(&at(folder)?, &object, &to))?)
+                of(seen.saving(&to, Based::Own, None, || git_log::save(&at(folder)?, &object, &to))?)
             }
             Command::GitStop { of: tab } => of(turns.stop(&tab)),
         }
