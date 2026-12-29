@@ -208,7 +208,7 @@ fn a_file_that_is_read_only_is_said_to_be() {
 /// `fill` is what fails here.
 #[test]
 fn an_error_while_writing_leaves_no_mixed_file() {
-    use crate::replace::{fill, write_into};
+    use crate::replace::in_place::{fill, write_into};
     use std::io;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.md");
@@ -248,7 +248,7 @@ fn an_error_while_writing_leaves_no_mixed_file() {
 #[cfg(unix)]
 #[test]
 fn a_file_that_is_renamed_over_while_it_is_written_is_a_conflict() {
-    use crate::replace::{fill, write_into};
+    use crate::replace::in_place::{fill, write_into};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.md");
     fs::write(&path, "old\n").unwrap();
@@ -265,7 +265,7 @@ fn a_file_that_is_renamed_over_while_it_is_written_is_a_conflict() {
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use crate::replace::{remove, write_into};
+    use crate::replace::{in_place::{fill, write_into}, remove};
     use std::os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle};
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
@@ -359,7 +359,7 @@ mod windows {
         let file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
         write_into(file, &path, b"new\n", &disk::hash(one.as_bytes()), |file, bytes| {
             assert_eq!(fs::read(&path).unwrap_err().raw_os_error(), Some(33));
-            crate::replace::fill(file, bytes)
+            fill(file, bytes)
         }).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new\n");
     }

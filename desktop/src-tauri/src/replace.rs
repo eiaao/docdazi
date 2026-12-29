@@ -20,8 +20,8 @@ use crate::disk;
 use crate::error::{AppError, AppResult};
 use crate::pathkey;
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, Read, Seek, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -131,55 +131,59 @@ fn is_at(file: &File, path: &Path) -> io::Result<bool> {
     }
 }
 
-/// Writes `bytes` over the text with the hash `was` in the open file, which is or was at `target`. All that can fail
-/// is `fill`, and then the old text is written back.
 #[cfg(any(windows, test))]
-fn write_into(mut file: File, target: &Path, bytes: &[u8], was: &str, fill: impl Fn(&mut File, &[u8]) -> io::Result<()>) -> AppResult<()> {
-    let at = |e| AppError::io_at(e, target.display());
-    // Who reads it now is refused for a moment instead of getting half of each. Not every disk can do it.
-    if let Err(TryLockError::WouldBlock) = file.try_lock() {
-        return Err(AppError::new("in-use", target.display().to_string()));
-    }
-    let mut old = Vec::new();
-    file.read_to_end(&mut old).map_err(at)?;
-    file.rewind().map_err(at)?;
-    same(file.try_clone().map_err(at)?, target, was)?;
-    let written = fill(&mut file, bytes).and_then(|()| {
-        // The text is whole again; it is not on the disk yet. Where there was no lock this fails.
-        let _ = file.unlock();
-        file.sync_all()
-    });
-    if let Err(err) = written {
-        return Err(match fill(&mut file, &old).and_then(|()| file.sync_all()) {
-            Ok(()) => at(err),
-            Err(_) => half_written(target, bytes),
+mod in_place {
+    use super::*;
+    use std::fs::TryLockError;
+    use std::io::Seek;
+
+    /// Writes `bytes` over the text with the hash `was` in the open file, which is or was at `target`. All that can fail
+    /// is `fill`, and then the old text is written back.
+    pub fn write_into(mut file: File, target: &Path, bytes: &[u8], was: &str, fill: impl Fn(&mut File, &[u8]) -> io::Result<()>) -> AppResult<()> {
+        let at = |e| AppError::io_at(e, target.display());
+        // Who reads it now is refused for a moment instead of getting half of each. Not every disk can do it.
+        if let Err(TryLockError::WouldBlock) = file.try_lock() {
+            return Err(AppError::new("in-use", target.display().to_string()));
+        }
+        let mut old = Vec::new();
+        file.read_to_end(&mut old).map_err(at)?;
+        file.rewind().map_err(at)?;
+        same(file.try_clone().map_err(at)?, target, was)?;
+        let written = fill(&mut file, bytes).and_then(|()| {
+            // The text is whole again; it is not on the disk yet. Where there was no lock this fails.
+            let _ = file.unlock();
+            file.sync_all()
         });
+        if let Err(err) = written {
+            return Err(match fill(&mut file, &old).and_then(|()| file.sync_all()) {
+                Ok(()) => at(err),
+                Err(_) => half_written(target, bytes),
+            });
+        }
+        // One was renamed over it all the same (WSL): this text went into a file without a name.
+        if is_at(&file, target).map_err(at)? { Ok(()) } else { Err(AppError::conflict(disk::stat(target)?)) }
     }
-    // One was renamed over it all the same (WSL): this text went into a file without a name.
-    if is_at(&file, target).map_err(at)? { Ok(()) } else { Err(AppError::conflict(disk::stat(target)?)) }
-}
 
-/// Makes room first, while the old text is whole, and lets go of it last: then there is room for going back too.
-#[cfg(any(windows, test))]
-fn fill(file: &mut File, bytes: &[u8]) -> io::Result<()> {
-    let size = bytes.len() as u64;
-    if size > file.metadata()?.len() {
-        file.set_len(size)?;
+    /// Makes room first, while the old text is whole, and lets go of it last: then there is room for going back too.
+    pub fn fill(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+        let size = bytes.len() as u64;
+        if size > file.metadata()?.len() {
+            file.set_len(size)?;
+        }
+        file.rewind()?;
+        file.write_all(bytes)?;
+        file.set_len(size)
     }
-    file.rewind()?;
-    file.write_all(bytes)?;
-    file.set_len(size)
-}
 
-/// Neither text is whole in the file. The new one gets a name beside it, which is the message.
-#[cfg(any(windows, test))]
-fn half_written(target: &Path, bytes: &[u8]) -> AppError {
-    let beside = write_beside(target, bytes).map_err(AppError::from).and_then(|file| keep_beside(&file, target));
-    let name = beside.map(|path| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
-    AppError::new("half-written", name.unwrap_or_else(|err| {
-        eprintln!("DocDazi: {}: {err}", target.display());
-        String::new()
-    }))
+    /// Neither text is whole in the file. The new one gets a name beside it, which is the message.
+    fn half_written(target: &Path, bytes: &[u8]) -> AppError {
+        let beside = write_beside(target, bytes).map_err(AppError::from).and_then(|file| keep_beside(&file, target));
+        let name = beside.map(|path| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        AppError::new("half-written", name.unwrap_or_else(|err| {
+            eprintln!("DocDazi: {}: {err}", target.display());
+            String::new()
+        }))
+    }
 }
 
 /// The file at `target` when it has the content with this hash, and is still there after that was read.
@@ -544,7 +548,7 @@ mod system {
     }
 
     pub fn put(target: &Path, bytes: &[u8], was: &str) -> AppResult<()> {
-        write_into(hold(target, GENERIC_READ | GENERIC_WRITE)?, target, bytes, was, fill)
+        in_place::write_into(hold(target, GENERIC_READ | GENERIC_WRITE)?, target, bytes, was, in_place::fill)
     }
 
     pub fn remove(path: &Path, was: &str) -> AppResult<()> {
