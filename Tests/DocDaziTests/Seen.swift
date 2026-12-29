@@ -40,12 +40,11 @@ final class SeenFolder {
         let file = try write(base)
         _ = try await helper.unseenFiles(in: work)
         let name = try await helper.hash(Data(base.utf8)).value
-        try await helper.see([.init(path: file.path, hash: name, text: nil)], in: work)
+        try await helper.see([.init(path: file.path, hash: name, text: nil)])
         try write(current)
         let found = try await helper.compare(file, in: work, hash: helper.hash(Data(current.utf8)).value, text: nil)
         XCTAssertFalse(found.moved)
-        return LineResult(textVersion: 0, reads: 0, state: found.state, from: found.from, why: found.why, old: found.old,
-                          changes: found.changes.map { LineChange(lines: $0.start..<$0.end, old: $0.oldStart..<$0.oldEnd) }, rewritten: found.rewritten)
+        return LineResult(found, textVersion: 0, reads: 0) ?? LineResult(textVersion: 0, reads: 0, state: found.state, from: nil, why: nil, old: found.old, changes: [], rewritten: false)
     }
 }
 

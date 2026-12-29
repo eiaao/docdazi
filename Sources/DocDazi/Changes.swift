@@ -41,25 +41,38 @@ struct Notice: Identifiable {
 @MainActor
 final class Changes: ObservableObject {
     /// In the tree's order.
-    @Published private(set) var files: [UnseenFile] = [] {
+    @Published var files: [UnseenFile] = [] {
         didSet { byPath = Dictionary(files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first }) }
     }
     /// Another branch was checked out since everything was seen.
     @Published private(set) var switched = false
     /// The last of them was seen just now.
-    @Published private(set) var finished = false
+    @Published var finished = false
     private var byPath: [String: UnseenFile] = [:]
     /// The last failure shown: a full disk is not told again with every change.
     private var told: String?
-    private weak var bench: Workbench?
-    private var helper: SeenHelper { .shared }
-    private func t(_ key: String) -> String { AppPreferences.shared.t(key) }
+    weak var bench: Workbench?
+    /// What the window says of the last step, with the way back.
+    var said: Notice?
+    var typing: NSObjectProtocol?
+    /// Where it is there. Throws where there is none.
+    var toTrash: (URL) throws -> URL = { url in
+        var bin: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &bin)
+        guard let bin = bin as URL? else { throw CocoaError(.featureUnsupported) }
+        return bin
+    }
+    var helper: SeenHelper { .shared }
+    func t(_ key: String) -> String { AppPreferences.shared.t(key) }
 
     init(_ bench: Workbench) { self.bench = bench }
+    deinit { if let typing { NotificationCenter.default.removeObserver(typing) } }
 
     func of(_ url: URL?) -> UnseenFile? { url.flatMap { byPath[$0.standardizedFileURL.path] } }
 
+    /// Another folder is opened: what was done in this one stays.
     func reset() {
+        bench?.undoManager.removeAllActions(withTarget: self)
         if !files.isEmpty { files = [] }
         if switched { switched = false }
         if finished { finished = false }
@@ -149,15 +162,15 @@ final class Changes: ObservableObject {
 
     static func subject(of store: ReaderStore) -> URL? { store.fileURL ?? store.earlier?.url }
 
-    private func tab(of file: UnseenFile) -> ReaderStore? {
+    func tab(of file: UnseenFile) -> ReaderStore? {
         bench?.allStores.first { store in
             if let earlier = store.earlier { return earlier.gone && earlier.url.standardizedFileURL.path == file.path }
             return store.fileURL?.standardizedFileURL.path == file.path
         }
     }
 
-    /// Shows a file at its first change, or its last. One that is gone shows what it was.
-    func open(_ file: UnseenFile, last: Bool = false) async {
+    /// Shows a file at its first change, or its last, or the one that begins at a line of the earlier text. One that is gone shows what it was.
+    func open(_ file: UnseenFile, last: Bool = false, at line: Int? = nil) async {
         guard let bench else { return }
         if file.state != .deleted {
             DocumentRouter.shared.open(file.url, from: bench.focusedStore)
@@ -172,7 +185,8 @@ final class Changes: ObservableObject {
         // Open in another window, or it could not be read: that was said.
         guard let tab = tab(of: file), tab === bench.focusedStore else { return }
         await tab.refreshLineChanges()
-        if let count = tab.lineChanges?.changes.count { tab.goToChange(last ? max(0, count - 1) : 0) }
+        guard let changes = tab.lineChanges?.changes else { return }
+        if let line { tab.goToChange(changes.lastIndex { $0.old.lowerBound <= line } ?? 0, quietly: true) } else { tab.goToChange(last ? max(0, changes.count - 1) : 0) }
     }
 
     private func showEarlier(_ text: String, of url: URL, gone: Bool) {
@@ -213,37 +227,24 @@ final class Changes: ObservableObject {
         let next = beside(subject)
         do {
             guard let looked = try await store.looked() else { return }
-            try await mark([looked])
+            try await mark([looked], subject)
         } catch { tell(error); return }
-        let text = finished ? t("Ya viste todos los cambios") : String(format: t("Visto: %@"), subject.lastPathComponent)
-        bench?.notify(text, action: (t("Deshacer"), { [weak self] in Task { await self?.undo(subject) } }))
+        say(finished ? t("Ya viste todos los cambios") : String(format: t("Visto: %@"), subject.lastPathComponent))
         if let next { await open(next) }
     }
 
     /// All files in the list, as they are listed.
     func seeAll() async {
         let count = files.count
-        do { try await mark(files.map { SeenHelper.Looked(path: $0.path, hash: $0.hash, text: nil) }) } catch { tell(error); return }
-        bench?.notify(count == 1 ? t("1 archivo marcado como visto") : String(format: t("%d archivos marcados como vistos"), count),
-                     action: (t("Deshacer"), { [weak self] in Task { await self?.undo(nil) } }))
+        do { try await mark(files.map { SeenHelper.Looked(path: $0.path, hash: $0.hash, text: nil) }, nil) } catch { tell(error); return }
+        say(count == 1 ? t("1 archivo marcado como visto") : String(format: t("%d archivos marcados como vistos"), count))
     }
 
-    private func mark(_ looked: [SeenHelper.Looked]) async throws {
-        guard let bench, let folder = bench.workspace else { return }
+    private func mark(_ looked: [SeenHelper.Looked], _ subject: URL?) async throws {
         // Of many, some may have been noted when it fails.
         defer { Task { await refresh() } }
-        try await helper.see(looked, in: folder)
-        let seen = Set(looked.map(\.path))
-        files.removeAll { seen.contains($0.path) }
-        finished = files.isEmpty
-        for store in bench.allStores where Self.subject(of: store).map({ seen.contains($0.standardizedFileURL.path) }) == true { store.clearChanges() }
-    }
-
-    private func undo(_ subject: URL?) async {
-        guard let folder = bench?.workspace else { return }
-        do { try await helper.undo(in: folder) } catch { tell(error); return }
-        await refresh()
-        if let back = of(subject) { await open(back) }
+        remember(Step(what: .seen(looked), file: subject, id: try await helper.see(looked)))
+        forget(Set(looked.map(\.path)))
     }
 
     /// All that was seen, in every folder, was forgotten. This one starts again from how it is now.

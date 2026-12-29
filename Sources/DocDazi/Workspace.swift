@@ -263,11 +263,18 @@ final class Workbench: ObservableObject {
     }
 
     /// Says something at the lower edge of the window for a moment.
-    func notify(_ text: String, action: (label: String, run: () -> Void)? = nil) {
+    @discardableResult
+    func notify(_ text: String, action: (label: String, run: () -> Void)? = nil) -> Notice {
         let notice = Notice(text: text, action: action)
         self.notice = notice
         DispatchQueue.main.asyncAfter(deadline: .now() + (action == nil ? 4.5 : 8)) { [weak self] in self?.dismiss(notice) }
+        return notice
     }
+
+    /// Of the window, with what is typed in it: so what was done last is taken back first, whatever it was. Before the
+    /// window is there, one of its own.
+    var undoManager: UndoManager { window?.undoManager ?? ownUndo }
+    private let ownUndo = UndoManager()
 
     func dismiss(_ notice: Notice) { if self.notice?.id == notice.id { self.notice = nil } }
 

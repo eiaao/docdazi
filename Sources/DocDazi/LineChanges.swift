@@ -13,11 +13,18 @@ struct LineChange: Equatable {
     let kind: LineChangeKind
     let lines: Range<Int>
     let old: Range<Int>
+    /// The rows of a table it is made of, when each can go back by itself.
+    var rows: [LineChange] = []
 
     init(lines: Range<Int>, old: Range<Int>) {
         kind = lines.isEmpty ? .deleted : old.isEmpty ? .added : .modified
         self.lines = lines
         self.old = old
+    }
+
+    init(_ change: Compared.Change) {
+        self.init(lines: change.start..<change.end, old: change.oldStart..<change.oldEnd)
+        rows = change.rows?.map(LineChange.init) ?? []
     }
 }
 
@@ -33,6 +40,15 @@ struct LineResult: Equatable {
     var old: String?
     var changes: [LineChange] = []
     var rewritten = false
+}
+
+extension LineResult {
+    /// Nil when there is nothing to look at.
+    init?(_ found: Compared, textVersion: Int, reads: Int) {
+        guard found.state != .same, found.state != .unknown else { return nil }
+        self.init(textVersion: textVersion, reads: reads, state: found.state, from: found.from, why: found.why, old: found.old,
+                  changes: found.changes.map(LineChange.init), rewritten: found.rewritten)
+    }
 }
 
 /// A change placed in a text view: the characters of its lines, or where a deletion was.
@@ -109,7 +125,19 @@ struct PageChanges {
     /// Table rows that went, before what is at `location` now: the row with these cells, or what comes after the table.
     struct Cut: Equatable { let location: Int, cells: [NSRange], rows: [[String]], place: Int, key: Int }
 
+    /// What goes back by itself: a place, or a row of a table.
+    struct Spot: Equatable {
+        /// What is pointed at. Empty where something was taken out: there the line that says so stands for it.
+        let range: NSRange
+        /// The change it is of, as an index.
+        let place: Int
+        /// The lines, and what stood there.
+        let change: LineChange
+    }
+
     private(set) var groups: [Group] = []
+    /// In the order of the page.
+    private(set) var spots: [Spot] = []
     private(set) var newRows: [NSRange] = []
     private(set) var cells: [Cell] = []
     private(set) var cuts: [Cut] = []
@@ -140,6 +168,17 @@ struct PageChanges {
         default: drawLines(result.changes, page, kind: kind)
         }
         for group in groups { for place in group.places where targets[place] == nil { targets[place] = group.range } }
+        // Several in one paragraph go back one after the other.
+        let known = Set(spots.map(\.place))
+        for group in groups { for place in group.places where !known.contains(place) { spots.append(Spot(range: group.range, place: place, change: result.changes[place])) } }
+        spots.sort { ($0.range.location, $0.place) < ($1.range.location, $1.place) }
+    }
+
+    /// What goes back at a place that was gone to: of a table the row it was gone to by.
+    func spot(of place: Int) -> Spot? {
+        let own = spots.filter { $0.place == place }
+        guard let target = targets[place] else { return own.first }
+        return own.first { $0.range == target || NSIntersectionRange($0.range, target).length > 0 } ?? own.first
     }
 
     func group(of place: Int) -> Group? { groups.first { $0.places.contains(place) } }
@@ -184,6 +223,7 @@ struct PageChanges {
         let text = TextLines(page.source)
         let blocks = page.blocks.filter { $0.source.length > 0 }.sorted { $0.source.location < $1.source.location }
         let spans = blocks.map { text.line(at: $0.source.location)..<text.line(at: NSMaxRange($0.source) - 1) + 1 }
+        let pageLines = PageLines(page, .markdown)
         for group in Self.groups(changes, blocks: spans) {
             let key = changes[group.places[0]].old.lowerBound
             guard !group.blocks.isEmpty else {
@@ -200,6 +240,16 @@ struct PageChanges {
             if group.kind != .added {
                 drawn.old = Self.oldLines(changes, group.places, lines)
                 drawn.hasWords = !(group.blocks.count == 1 && drawRows(changes, group.places, page, covered, text, from: lines.lowerBound, old: old, key: key))
+                // In a box of code each stretch of lines.
+                if group.blocks.count == 1, let box = pageLines?.code(blocks[group.blocks.lowerBound]) {
+                    let shown = TextLines((page.text.string as NSString).substring(with: box.range))
+                    for place in group.places {
+                        let own = changes[place].lines
+                        guard !own.isEmpty, own.lowerBound >= box.first, own.upperBound - box.first <= shown.count else { continue }
+                        let range = shown.characters(of: own.lowerBound - box.first..<own.upperBound - box.first)
+                        spots.append(Spot(range: NSRange(location: box.range.location + range.location, length: range.length), place: place, change: changes[place]))
+                    }
+                }
             }
             groups.append(drawn)
         }
@@ -269,6 +319,7 @@ struct PageChanges {
             let rows = min(change.lines.lowerBound - start - 1, table.count)..<min(change.lines.upperBound - start - 1, table.count)
             let now = source.substring(with: text.characters(of: change.lines)).replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
             compareRows(place, key, old: Self.rows(old[change.old], columns: columns), now: Self.rows(now[...], columns: columns), rows: rows, table)
+            addRows(change, place, rows, table) { $0 - start - 1 }
         }
         return true
     }
@@ -292,6 +343,7 @@ struct PageChanges {
             let key = change.old.lowerBound
             let known = cuts.count
             compareRows(place, key, old: old[earlier].map(\.cells), now: now[rows].map(\.cells), rows: rows, table)
+            addRows(change, place, rows, table) { line in now.firstIndex { $0.line >= line } ?? now.count }
             let own = rows.compactMap { Self.span(of: table[$0]) }
             let range = own.dropFirst().reduce(own.first ?? NSRange(location: cuts.count > known ? cuts[known].location : 0, length: 0), NSUnionRange)
             groups.append(Group(kind: change.kind, places: [place], range: range, old: change.old, lines: change.lines, hasWords: false, key: key))
@@ -331,6 +383,18 @@ struct PageChanges {
             cuts.append(Cut(location: location, cells: row < table.count ? table[row] : [], rows: lost, place: place, key: key))
             target(NSRange(location: location, length: 0))
         }
+    }
+
+    /// What goes back by itself of a place in a table. `row`: the one that begins at a line, or after it.
+    private mutating func addRows(_ change: LineChange, _ place: Int, _ rows: Range<Int>, _ table: [[NSRange]], row: (Int) -> Int) {
+        func range(_ change: LineChange, _ first: Int, _ end: Int) -> NSRange {
+            let own = table[min(first, table.count)..<min(max(first, end), table.count)].compactMap(Self.span)
+            // Where rows went the line that says so stands above the next one, or after the last.
+            return change.lines.isEmpty || own.isEmpty ? NSRange(location: max(1, first) < table.count ? table[max(1, first)][0].location : NSMaxRange(table[table.count - 1].last!), length: 0)
+                : own.dropFirst().reduce(own[0], NSUnionRange)
+        }
+        guard !change.rows.isEmpty else { spots.append(Spot(range: range(change, rows.lowerBound, rows.upperBound), place: place, change: change)); return }
+        for own in change.rows { spots.append(Spot(range: range(own, row(own.lines.lowerBound), row(own.lines.upperBound)), place: place, change: own)) }
     }
 
     // MARK: Plain text and code

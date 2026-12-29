@@ -58,6 +58,7 @@ enum MDColors {
     static let pin = hex(0xE8B400)
     /// The page itself, behind the text.
     static let paper = dynamic(NSColor(red: 0.985, green: 0.981, blue: 0.967, alpha: 1), NSColor(red: 0.085, green: 0.095, blue: 0.11, alpha: 1))
+    static let button = dynamic(.white, NSColor(white: 0.2, alpha: 1))
     static let changedSoft = hex(0x0A84FF).withAlphaComponent(0.08)
     static let changedCell = hex(0x0A84FF).withAlphaComponent(0.13)
 }
@@ -445,6 +446,8 @@ final class MDTextView: NSTextView {
     var here: NSRange? { didSet { if here != oldValue { needsDisplay = true } } }
     /// What stood on the page before, and is shown there without being part of its text.
     var earlier: [EarlierText] = [] { didSet { placeEarlier(old: oldValue) } }
+    /// The way back beside changed places, on the reading page.
+    private(set) lazy var back = BackButtons(self)
     /// A click on the bar beside a change.
     var onChangeBar: ((PageChanges.Group) -> Void)?
     /// Return, on the reading page; false when it means nothing there.
@@ -570,8 +573,14 @@ final class MDTextView: NSTextView {
             MDColors.changedCell.setFill()
             rects(ofCellsIn: cell.range).forEach { $0.fill() }
         }
+        let accent = mdLayoutManager?.accent ?? .controlAccentColor
         if let here, here.length > 0, let area = lines(here) {
-            (mdLayoutManager?.accent ?? .controlAccentColor).withAlphaComponent(0.08).setFill()
+            accent.withAlphaComponent(0.08).setFill()
+            NSRect(x: left - 6, y: area.minY, width: width + 12, height: area.height).fill()
+        }
+        // What would go back.
+        if let pointed = back.pointed, pointed.range.length > 0, NSIntersectionRange(pointed.range, here ?? NSRange()).length == 0, let area = lines(pointed.range) {
+            accent.withAlphaComponent(0.05).setFill()
             NSRect(x: left - 6, y: area.minY, width: width + 12, height: area.height).fill()
         }
         let x = origin.x - 6
@@ -653,6 +662,15 @@ final class MDTextView: NSTextView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = super.menu(for: event)
+        // By the keyboard it is for the place gone to.
+        let spot = event.type == .rightMouseDown || event.type == .leftMouseDown ? back.spot(at: convert(event.locationInWindow, from: nil)) : back.here
+        if let menu, let spot {
+            let item = NSMenuItem(title: localize("Restaurar este cambio"), action: #selector(putBack), keyEquivalent: "")
+            item.target = self
+            item.representedObject = spot
+            menu.insertItem(item, at: 0)
+            menu.insertItem(.separator(), at: 1)
+        }
         guard let menu, onWriteNote != nil, selectedRange().length > 0 else { return menu }
         let item = NSMenuItem(title: localize("Escribir una nota…"), action: #selector(writeNote), keyEquivalent: "m")
         item.keyEquivalentModifierMask = [.control, .command]
@@ -663,6 +681,7 @@ final class MDTextView: NSTextView {
     }
 
     @objc private func writeNote() { onWriteNote?() }
+    @objc private func putBack(_ item: NSMenuItem) { if let spot = item.representedObject as? PageChanges.Spot { back.onBack(spot) } }
 
     /// The characters laid out at the height of `rect`, which may be only the margin, outside every line.
     func characters(in rect: NSRect) -> NSRange {
@@ -672,7 +691,7 @@ final class MDTextView: NSTextView {
     }
 
     /// Where the table cells of a range are drawn.
-    private func rects(ofCellsIn range: NSRange) -> [NSRect] {
+    func rects(ofCellsIn range: NSRange) -> [NSRect] {
         guard let layout = layoutManager, let storage = textStorage else { return [] }
         var rects: [NSRect] = []
         storage.enumerateAttribute(.paragraphStyle, in: range) { value, cell, _ in
@@ -710,7 +729,7 @@ final class MDTextView: NSTextView {
     }
 
     /// The character drawn nearest to a point.
-    private func characterIndex(near point: NSPoint) -> Int? {
+    func characterIndex(near point: NSPoint) -> Int? {
         guard let layout = layoutManager, let container = textContainer, let length = textStorage?.length, length > 0 else { return nil }
         let local = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
         return min(length - 1, layout.characterIndexForGlyph(at: layout.glyphIndex(for: local, in: container)))
@@ -737,10 +756,21 @@ final class MDTextView: NSTextView {
     }
 
     func updateInsets() {
-        let horizontal = max(minimumInset, floor((bounds.width - columnWidth) / 2))
-        let inset = NSSize(width: horizontal, height: verticalInset)
+        let inset = NSSize(width: side + extraRight / 2, height: verticalInset)
         if textContainerInset != inset { textContainerInset = inset }
     }
+
+    private var side: CGFloat { max(minimumInset, floor((bounds.width - columnWidth) / 2)) }
+    /// In a narrow window more is left on the right, where the way back stands beside the text.
+    private var extraRight: CGFloat { max(0, back.room - side) }
+
+    override var textContainerOrigin: NSPoint {
+        let origin = super.textContainerOrigin
+        return NSPoint(x: origin.x - extraRight / 2, y: origin.y)
+    }
+
+    /// Of the text of the page.
+    var lineHeight: CGFloat = 27
 
     // MARK: Earlier text
 
@@ -765,12 +795,7 @@ final class MDTextView: NSTextView {
         let origin = textContainerOrigin, left = origin.x + container.lineFragmentPadding
         let width = container.size.width - container.lineFragmentPadding * 2
         for item in earlier {
-            let anchor: Int
-            switch item.place {
-            case .above(let character): anchor = character
-            case .cell(let cell, _): anchor = cell.location
-            case .row(let cells): anchor = cells[0].location
-            }
+            let anchor = item.start
             // The page can be another by now, until the changes on it are known.
             guard anchor >= near.location, anchor <= NSMaxRange(near), anchor <= storage.length else { item.view.removeFromSuperview(); continue }
             let height = item.height(width)
@@ -807,6 +832,7 @@ final class MDTextView: NSTextView {
         super.viewWillDraw()
         showEarlier()
         placePins()
+        back.place()
     }
 
     /// Does something that moves the text; what is being read stays where it is. At the very top what comes in above is to be seen.
@@ -822,6 +848,7 @@ final class MDTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if !isEditable, event.keyCode == 48, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty, back.focus() { return }
         if !isEditable, event.charactersIgnoringModifiers == "\r", event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty, onReturn?() == true { return }
         super.keyDown(with: event)
     }

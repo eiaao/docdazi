@@ -43,14 +43,28 @@ enum History {
         for version in existing.dropFirst(keep - 1) { try? FileManager.default.removeItem(at: version.url) }
     }
 
+    /// Keeps `text` before something else takes its place, however short ago the last version was; not when that is the same.
+    /// Throws when it cannot be kept: then nothing may take its place.
+    static func keep(_ text: String, of file: URL) throws {
+        let existing = versions(of: file)
+        guard !text.isEmpty, existing.first.flatMap({ try? String(contentsOf: $0.url, encoding: .utf8) }) != text else { return }
+        try write(text, to: file)
+        for version in existing.dropFirst(keep - 1) { try? FileManager.default.removeItem(at: version.url) }
+    }
+
     /// Adds `text` to the versions of `file`. Every version is written here.
-    static func add(_ text: String, to file: URL) {
+    static func add(_ text: String, to file: URL) { try? write(text, to: file) }
+
+    private static func write(_ text: String, to file: URL) throws {
         guard !isKeyFile(file) else { return }
         let folder = folder(for: file)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let name = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-") + ".snapshot"
-        try? text.write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8)
-        try? (file.path as NSString).write(to: folder.appendingPathComponent(pathNote), atomically: true, encoding: String.Encoding.utf8.rawValue)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let time = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        // Several within a second are all kept.
+        var name = time, number = 1
+        while FileManager.default.fileExists(atPath: folder.appendingPathComponent(name + ".snapshot").path) { number += 1; name = "\(time)-\(number)" }
+        try text.write(to: folder.appendingPathComponent(name + ".snapshot"), atomically: true, encoding: .utf8)
+        try (file.path as NSString).write(to: folder.appendingPathComponent(pathNote), atomically: true, encoding: String.Encoding.utf8.rawValue)
     }
 
     // MARK: Files with passwords or keys

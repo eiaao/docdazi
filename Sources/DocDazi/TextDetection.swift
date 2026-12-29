@@ -113,8 +113,19 @@ extension FileTypes {
 }
 
 /// How a text file is stored. It is saved the way it was found.
-enum TextEncoding {
+enum TextEncoding: CaseIterable {
     case utf8, utf16LittleEndian, utf16BigEndian, gbk, gb18030
+
+    /// As the helper calls it.
+    var name: String {
+        switch self {
+        case .utf8: return "utf-8"
+        case .utf16LittleEndian: return "utf-16le"
+        case .utf16BigEndian: return "utf-16be"
+        case .gbk: return "gbk"
+        case .gb18030: return "gb18030"
+        }
+    }
 
     var label: String {
         switch self {
@@ -147,6 +158,9 @@ enum TextEncoding {
         default: return Data()
         }
     }
+
+    /// Nil when the bytes are not in this encoding.
+    func text(of data: Data) -> String? { data.starts(with: mark) ? String(data: data.dropFirst(mark.count), encoding: encoding) : nil }
 
     /// Nil when the text has characters this encoding does not.
     func data(for text: String) -> Data? {

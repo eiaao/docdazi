@@ -78,6 +78,13 @@ struct ChangesSection: View {
             .padding(.horizontal, 8).padding(.vertical, 6).contentShape(Rectangle())
         }
         .buttonStyle(SidebarRowStyle(palette: palette, selected: selected, accent: store.accentColor))
+        .contextMenu {
+            if let whole = WholeFile(file.state, file.why) {
+                Button(store.t(whole.label)) { changes.putBack(file) }
+                Divider()
+            }
+            Button(store.t("Marcar todo como visto")) { Task { await changes.seeAll() } }
+        }
         .help([file.path, file.from.map { "← " + $0 }, file.why.map { store.t($0.reason) }].compactMap { $0 }.joined(separator: "\n"))
     }
 
@@ -189,6 +196,9 @@ struct ChangeBar: View {
                 .tip(store.t("Muestra u oculta el texto anterior de todos los cambios"))
         }
         Spacer(minLength: 0)
+        if let file = changes.of(Changes.subject(of: store)), let whole = WholeFile(result.state, result.why) {
+            Button(store.t(whole.label)) { changes.putBack(file) }.fixedSize()
+        }
         Button { Task { await changes.see(store) } } label: { Label(store.t("Visto"), systemImage: "checkmark").fixedSize() }
             .buttonStyle(ChangeButtonStyle(prominent: true))
             .tip(store.t("Quita el archivo de la lista. Si vuelve a cambiar, aparece otra vez") + " · ⌘D")

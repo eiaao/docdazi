@@ -112,7 +112,10 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
     lazy var container = DocumentContainerView(editor: editorScroll, reader: readerScroll)
 
     private var renderVersion = -1
+    /// The render whose page is in the reading view.
+    private var shownRender = -1
     private var contentVersion = -1
+    private var typingVersion = -1
     private var scrollRequest = 0
     private var findRequest = 0
     private var styleKey = ""
@@ -169,6 +172,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
             text.onChangedCell = { [weak self] cell, rect in self?.show(cell, at: rect) }
             text.onChangeBar = { [weak self] group in self?.toggle(group.key) }
             text.onSelected = { [weak self] point in self?.offerNote(at: point) }
+            text.back.onBack = { [weak self] spot in self.map { $0.store.workbench?.changes.putBack(spot, on: $0.store) } }
             text.onReturn = { [weak self] in self?.openChange() ?? false }
             text.localize = { [weak store] key in store?.t(key) ?? key }
             text.onFocus = { [weak self] in
@@ -212,6 +216,8 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
         editor.minimumInset = compact
         reader.updateInsets()
         editor.updateInsets()
+        reader.lineHeight = store.fontSize * 1.6
+        reader.back.name(store.t("Restaurar"), store.t("Restaurar este cambio"), store.t("Deja este lugar como estaba"))
         reader.mdLayoutManager?.accent = store.accentNSColor
         editor.mdLayoutManager?.accent = store.accentNSColor
         for view in [reader, editor] {
@@ -223,9 +229,15 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
         if contentVersion != store.contentVersion {
             contentVersion = store.contentVersion
             applying = true
-            editor.string = store.source
-            editor.undoManager?.removeAllActions(withTarget: editor.textStorage as Any)
-            editor.undoManager?.removeAllActions(withTarget: editor)
+            if typingVersion == store.typingVersion, let storage = editor.textStorage {
+                // Around it the text is the same, so what was typed there can be undone once this was.
+                if let (own, other) = storage.string.stretch(differingFrom: store.source) { storage.replaceCharacters(in: own, with: (store.source as NSString).substring(with: other)) }
+            } else {
+                editor.string = store.source
+                editor.undoManager?.removeAllActions(withTarget: editor.textStorage as Any)
+                editor.undoManager?.removeAllActions(withTarget: editor)
+                typingVersion = store.typingVersion
+            }
             applying = false
             editor.setSelectedRange(NSRange(location: 0, length: 0))
             styleKey = ""
@@ -248,7 +260,9 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
             let selection = reader.selectedRange()
             // What was put on another document's page is nothing to this one.
             if !sameDocument { reader.earlier = [] }
-            show(store.rendered.text)
+            if sameDocument, let (render, patch) = store.pagePatch, render == renderVersion, shownRender == render - 1, let storage = reader.textStorage { patch.apply(to: storage) }
+            else { show(store.rendered.text) }
+            shownRender = renderVersion
             // Replacing the text leaves the selection at its end, and NSTextView scrolls the selection
             // back into view whenever it resizes, so put it back (or at the top for a new document).
             let length = reader.textStorage?.length ?? 0
@@ -461,12 +475,20 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
                 }
             }
         }
-        reader.here = store.changeAt.flatMap { reader.pageChanges.group(of: $0)?.range }
+        showHere()
         showEarlier()
         goToRequestedChange()
     }
 
     // MARK: Changes on the page
+
+    /// The place gone to last. While the source is beside the page only that is worked on.
+    private func showHere() {
+        let page = reader.pageChanges
+        reader.here = store.changeAt.flatMap { page.group(of: $0)?.range }
+        reader.back.spots = store.mode == .read ? page.spots : []
+        reader.back.here = store.mode == .read ? store.changeAt.flatMap(page.spot(of:)) : nil
+    }
 
     private func mark(_ page: PageChanges) {
         if let layout = reader.layoutManager, let length = reader.textStorage?.length {
@@ -475,7 +497,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
         cellPopover?.close()
         reader.pageChanges = page
         reader.lineChanges = page.marks
-        reader.here = store.changeAt.flatMap { page.group(of: $0)?.range }
+        showHere()
         unreadWords = page.groups.filter(\.hasWords)
         earlierShown = nil
         showEarlier()
@@ -631,20 +653,21 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
 
     /// Goes to the change that was asked for, once its marks are on the page and the page has its size.
     private func goToRequestedChange() {
-        let (id, place) = store.changeRequest
+        let (id, place, quietly) = store.changeRequest
         guard changeRequest != id, store.mode == .read, mode == .read, readerMarked?.result == store.lineChanges,
               reader.pageChanges.group(of: place) != nil || !reader.lineChanges.isEmpty, reader.visibleRect.height > 0 else { return }
         changeRequest = id
         // After what the mode and the document just opened still have to scroll.
-        DispatchQueue.main.async { [weak self] in DispatchQueue.main.async { self?.goTo(place) } }
+        DispatchQueue.main.async { [weak self] in DispatchQueue.main.async { self?.goTo(place, quietly) } }
     }
 
-    private func goTo(_ place: Int) {
+    private func goTo(_ place: Int, _ quietly: Bool) {
         guard let target = reader.pageChanges.targets[place] else {
             store.workbench?.notify(store.t("Este cambio no está en la vista de lectura. Míralo en el código fuente."))
             return
         }
-        container.window?.makeFirstResponder(reader)
+        // From the button of one place on to the next.
+        if !(container.window?.firstResponder is BackButton) { container.window?.makeFirstResponder(reader) }
         let view = reader.visibleRect
         let top = view.minY + store.topInset
         let room = view.maxY - top
@@ -661,7 +684,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
             let above = reader.mdLayoutManager?.room(above: target.location) ?? 0
             reader.scrollCharacterToTop(target.location, offset: min(max(40, (room - height - above) / 3) + above, max(40, room - 60)))
         }
-        if let cell = reader.pageChanges.cells.first(where: { $0.place == place }) { reader.show(cell) }
+        if !quietly, let cell = reader.pageChanges.cells.first(where: { $0.place == place }) { reader.show(cell) }
     }
 
     // MARK: Remarks
@@ -832,7 +855,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
                 self?.syncReaderToEditor()
             }
         }
-        if (notification.object as? NSView) === readerScroll.contentView { reader.showEarlier(); reader.placePins() }
+        if (notification.object as? NSView) === readerScroll.contentView { reader.showEarlier(); reader.placePins(); reader.back.moved() }
         // The outline highlight and the footer percentage redraw the window's SwiftUI layer, sidebar
         // included. Updating them on every frame made scrolling stutter, so do it at most 4 times a second.
         guard !spyScheduled else { return }

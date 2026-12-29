@@ -28,6 +28,14 @@ final class EarlierText {
     let label: String?
     /// Set in lines as the page around it, without a box.
     let isPlain: Bool
+    /// The first character of what it stands above.
+    var start: Int {
+        switch place {
+        case .above(let character): character
+        case .cell(let cell, _): cell.location
+        case .row(let cells): cells[0].location
+        }
+    }
     private let make: () -> NSAttributedString
     private(set) lazy var text = isOpen ? make() : NSAttributedString()
 
@@ -144,7 +152,8 @@ final class EarlierView: NSView {
         // What is above and below it in the text keeps its place when its height is still to be corrected.
         clipsToBounds = true
         if let title = earlier.title {
-            let button = NSButton(title: title, target: self, action: #selector(toggle))
+            let button = LineButton(title: title, target: self, action: #selector(toggle))
+            button.onFocus = { [weak self] has in (self?.superview as? MDTextView)?.back.reach(has ? self?.earlier : nil) }
             button.isBordered = false
             button.alignment = .left
             let text = NSAttributedString(string: "  " + title, attributes: [.font: NSFont.systemFont(ofSize: 12.5), .foregroundColor: NSColor.secondaryLabelColor])
@@ -205,6 +214,20 @@ final class EarlierView: NSView {
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .arrow)
         if let button { addCursorRect(button.frame, cursor: .pointingHand) }
+    }
+}
+
+private final class LineButton: NSButton {
+    var onFocus: (Bool) -> Void = { _ in }
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { onFocus(true) }
+        return accepted
+    }
+    override func resignFirstResponder() -> Bool {
+        let left = super.resignFirstResponder()
+        if left { onFocus(false) }
+        return left
     }
 }
 

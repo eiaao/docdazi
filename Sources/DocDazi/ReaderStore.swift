@@ -61,7 +61,7 @@ final class ReaderStore: ObservableObject {
     /// The place gone to last, as an index into the changes.
     @Published private(set) var changeAt: Int?
     /// A place to bring into view, once it is known where on the page it is.
-    @Published private(set) var changeRequest = (id: 0, place: 0)
+    @Published private(set) var changeRequest = (id: 0, place: 0, quietly: false)
     /// All of the earlier text is shown, or that of the places in `openChanges` (the line they were at).
     @Published private(set) var showsOriginals = false
     @Published private(set) var openChanges = Set<Int>()
@@ -104,6 +104,11 @@ final class ReaderStore: ObservableObject {
     @Published private(set) var rendered = RenderedDocument(text: NSAttributedString(), outline: [])
     @Published private(set) var renderVersion = 0
     @Published private(set) var contentVersion = 0
+    /// Bumped when the text is replaced by another, and what was typed cannot be undone any more. After a step of
+    /// `Changes` it can, since that is undone first.
+    private(set) var typingVersion = 0
+    /// How the page was made from the one of the render before, when only a part of it was.
+    private(set) var pagePatch: (render: Int, patch: PagePatch)?
     var didReplaceDocument = true
     @Published var error: String?
     @Published var mode: DocumentMode = .read {
@@ -148,7 +153,7 @@ final class ReaderStore: ObservableObject {
     func restoreVersion(_ text: String) {
         guard !isReadOnly else { return }
         source = text
-        contentVersion += 1
+        contentVersion += 1; typingVersion += 1
         didReplaceDocument = false
         isDirty = true
         save()
@@ -165,7 +170,8 @@ final class ReaderStore: ObservableObject {
     weak var workbench: Workbench?
     /// Reader and editor views for this tab. Kept alive while the tab exists so undo history,
     /// selection and scroll position survive switching tabs.
-    lazy var controller = DocumentController(store: self)
+    lazy var controller = { hasController = true; return DocumentController(store: self) }()
+    private var hasController = false
 
     weak var document: DocumentEditing?
     var window: NSWindow? { workbench?.window }
@@ -252,7 +258,7 @@ final class ReaderStore: ObservableObject {
         isBlank = true
         mode = .read
         source = ""
-        contentVersion += 1
+        contentVersion += 1; typingVersion += 1
         renderNow()
     }
 
@@ -322,7 +328,7 @@ final class ReaderStore: ObservableObject {
         isBlank = false
         isChangelog = false
         source = text
-        contentVersion += 1
+        contentVersion += 1; typingVersion += 1
         didReplaceDocument = true
         currentHeading = nil
         isDirty = false
@@ -782,7 +788,10 @@ final class ReaderStore: ObservableObject {
 
     // MARK: Rendering
 
-    func renderNow() {
+    func renderNow() { render(patching: nil) }
+
+    /// `patching`: the page of a text that differs in one stretch.
+    private func render(patching page: RenderedDocument?) {
         renderWork?.cancel()
         renderPending = false
         renderKey = currentRenderKey
@@ -795,7 +804,13 @@ final class ReaderStore: ObservableObject {
         renderer.mermaid = { code in MermaidRenderer.shared.result(for: code, dark: dark) }
         let mathSize = fontSize
         renderer.math = { tex, display in MathRenderer.shared.result(for: tex, display: display, dark: dark, size: mathSize) }
-        rendered = kind.isMarkdown ? renderer.render(source) : renderer.render(file: source, kind: kind)
+        if let page, kind.isMarkdown, let (next, patch) = renderer.render(source, from: page) {
+            rendered = next
+            pagePatch = (renderVersion + 1, patch)
+        } else {
+            rendered = kind.isMarkdown ? renderer.render(source) : renderer.render(file: source, kind: kind)
+            pagePatch = nil
+        }
         renderedTextVersion = textVersion
         renderVersion += 1
         wordCount = resolvedLanguage == "zh-Hans" ? chineseReadingCount : spacedWordCount
@@ -1030,7 +1045,7 @@ final class ReaderStore: ObservableObject {
             let following = kind == .log && followsEnd
             localKind = FileTypes.kind(of: url, source: updated)
             source = updated
-            contentVersion += 1
+            contentVersion += 1; typingVersion += 1
             didReplaceDocument = false
             renderNow()
             currentHeading = top
@@ -1094,9 +1109,7 @@ final class ReaderStore: ObservableObject {
             let found = try await SeenHelper.shared.compare(url, in: folder, hash: baseline.value, text: text)
             // Saved under another name or typed in meanwhile, or the file went on: that asks again. The last marks stay until then.
             guard url == fileURL, version == textVersion, reads == self.reads, folder == workbench?.workspace, !found.moved else { return }
-            takeChanges(found.state == .same || found.state == .unknown ? nil : LineResult(
-                textVersion: version, reads: reads, state: found.state, from: found.from, why: found.why, old: found.old,
-                changes: found.changes.map { LineChange(lines: $0.start..<$0.end, old: $0.oldStart..<$0.oldEnd) }, rewritten: found.rewritten))
+            takeChanges(LineResult(found, textVersion: version, reads: reads))
         } catch { bench.changes.tell(error) }
     }
 
@@ -1124,12 +1137,12 @@ final class ReaderStore: ObservableObject {
     /// It was seen, or is no longer followed.
     func clearChanges() { takeChanges(nil) }
 
-    /// Shows a change and marks it as the one looked at.
-    func goToChange(_ place: Int) {
+    /// Shows a change and marks it as the one looked at. `quietly`: without what a cell was before, which would cover those below.
+    func goToChange(_ place: Int, quietly: Bool = false) {
         if mode != .read { mode = .read }
         guard let count = lineChanges?.changes.count, place < count, !changesOffPage else { return }
         changeAt = place
-        changeRequest = (changeRequest.id + 1, place)
+        changeRequest = (changeRequest.id + 1, place, quietly)
     }
 
     func isOpen(_ key: Int) -> Bool { showsOriginals || openChanges.contains(key) }
@@ -1151,6 +1164,59 @@ final class ReaderStore: ObservableObject {
         guard let change = lineChanges?.changes[changeAt ?? 0] else { return }
         setMode(.source)
         scrollRequest = ScrollRequest(id: scrollRequest.id + 1, target: .source(TextLines(source).characters(of: change.lines).location))
+    }
+
+    // MARK: Taking changes back
+
+    /// What names the file as it is on the screen, before something in it is put back. What was typed is saved first, unless
+    /// the file went on: that throws, and nothing is written.
+    func settled() throws -> String {
+        guard let url = fileURL, let baseline else { throw SeenHelper.Failure.wentOn }
+        if isDirty {
+            let there = try Data(contentsOf: url)
+            guard SHA256.hash(data: there) == lastBytes else {
+                // Typing goes on and is saved; what the other program wrote is still to be had.
+                if let text = FileTypes.decode(there)?.text { try History.keep(text, of: url) }
+                throw SeenHelper.Failure.wentOn
+            }
+            guard save(), let saved = self.baseline else { throw SeenHelper.Failure(code: "unsaved", message: error ?? "") }
+            return try SeenHelper.shared.now { _ in try await saved.value }
+        }
+        return try SeenHelper.shared.now { _ in try await baseline.value }
+    }
+
+    /// The helper has put something back in the file. False when it is yet another by now, which is read as such.
+    @discardableResult
+    func take(_ document: SeenHelper.Document, _ compared: Compared?) -> Bool {
+        guard let url = fileURL, let encoding = TextEncoding.allCases.first(where: { $0.name == document.encoding }) else { return false }
+        guard let data = FileManager.default.contents(atPath: url.path), let text = encoding.text(of: data), text.plain == document.text.plain else { reloadIfChanged(); return false }
+        saveWork?.cancel()
+        let page = renderedTextVersion == textVersion ? rendered : nil
+        self.encoding = encoding
+        lastWritten = text
+        lastBytes = SHA256.hash(data: data)
+        reads += 1
+        let hash = document.baseline.hash
+        // Not on the main thread: the next step waits there for it.
+        baseline = Task.detached { hash }
+        if hasController { controller.editor.breakUndoCoalescing() }
+        source = text
+        contentVersion += 1
+        didReplaceDocument = false
+        isDirty = false
+        lastSaved = Date()
+        render(patching: page)
+        takeChanges(compared.flatMap { LineResult($0, textVersion: textVersion, reads: reads) })
+        workbench?.refreshGitStatus()
+        return true
+    }
+
+    /// The file has another name now.
+    func follow(to url: URL) {
+        fileURL = url
+        localKind = FileTypes.kind(of: url, source: source)
+        watch(url)
+        renderNow()
     }
 
     /// What the helper is told of this document when it was seen: the version on the screen.

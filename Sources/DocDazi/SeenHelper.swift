@@ -9,6 +9,8 @@ final class SeenHelper: @unchecked Sendable {
         var code: String
         var message: String
         var errorDescription: String? { message }
+        /// The file is not the one on the screen any more. Nothing was written.
+        static let wentOn = Failure(code: "conflict", message: "")
     }
 
     /// What is told without having been asked for.
@@ -269,7 +271,7 @@ final class SeenHelper: @unchecked Sendable {
 
     private func written<Value: Sendable>(_ url: URL, _ note: @escaping @Sendable (String) async throws -> Value) -> Task<Value, Error> {
         let path = url.standardizedFileURL.path
-        lock.withLock { writes += 1; lastWrite[path] = writes }
+        touched(url)
         return beforeClosing {
             do {
                 let noted = try await note(path)
@@ -294,10 +296,9 @@ final class SeenHelper: @unchecked Sendable {
 
     // MARK: What was seen
 
-    private struct InFolder: Encodable { let folder: String }
     private struct Look: Encodable { let folder: String, names: FileTypes.Names }
     private struct Compare: Encodable { let folder: String, path: String, hash: String, text: String? }
-    private struct Mark: Encodable { let folder: String, files: [Looked] }
+    private struct Mark: Encodable { let files: [Looked] }
     private struct Switch: Encodable { let on: Bool }
 
     /// What the user looked at: a file, which state of it, and its text for when it went on since.
@@ -311,13 +312,9 @@ final class SeenHelper: @unchecked Sendable {
         try await ask("compare_seen", Compare(folder: folder.standardizedFileURL.path, path: file.standardizedFileURL.path, hash: hash, text: text))
     }
 
-    func see(_ files: [Looked], in folder: URL) async throws {
-        let _: Nothing? = try await ask("mark_seen", Mark(folder: folder.standardizedFileURL.path, files: files))
-    }
-
-    func undo(in folder: URL) async throws {
-        let _: Nothing? = try await ask("undo_seen", InFolder(folder: folder.standardizedFileURL.path))
-    }
+    /// Returns the step, for `undo`.
+    @discardableResult
+    func see(_ files: [Looked]) async throws -> Int { try await ask("mark_seen", Mark(files: files)) }
 
     /// What is kept takes this many bytes.
     func size() async throws -> Int { try await ask("seen_size") }
@@ -330,12 +327,84 @@ final class SeenHelper: @unchecked Sendable {
     }
 }
 
+// MARK: - Taking changes back
+
+extension SeenHelper {
+    /// A file with changes, and which state of it is meant: `hash` is of the one on the screen, or in the list; nil when it is gone.
+    struct Target: Encodable {
+        let folder: String, path: String, hash: String?, encoding: String?
+        /// What a whole file was listed as: one that is something else by now is left as it is.
+        let state: SeenState?
+        init(_ file: URL, in folder: URL, hash: String?, encoding: TextEncoding?, state: SeenState? = nil) {
+            self.folder = folder.standardizedFileURL.path
+            path = file.standardizedFileURL.path
+            self.hash = hash
+            self.encoding = encoding?.name
+            self.state = state
+        }
+    }
+
+    /// A file as it was written.
+    struct Document: Decodable {
+        struct Baseline: Decodable { let hash: String }
+        /// With line feeds only, and without a byte order mark.
+        let text: String
+        let encoding: String
+        let baseline: Baseline
+    }
+
+    /// What was done. `path`: where the file is now; `compared`: what is left to look at in it.
+    struct Restored: Decodable { let step: Int, path: String?, document: Document?, compared: Compared? }
+    struct Undone: Decodable { let path: String?, document: Document? }
+
+    private struct Place: Encodable {
+        let asked: Target, place: Compared.Change
+        private enum Key: String, CodingKey { case place }
+        func encode(to encoder: Encoder) throws {
+            try asked.encode(to: encoder)
+            var container = encoder.container(keyedBy: Key.self)
+            try container.encode(place, forKey: .place)
+        }
+    }
+    private struct File: Encodable { let path: String, hash: String }
+    private struct Step: Encodable { let step: Int }
+
+    /// Puts a place back, or one of its rows.
+    func restore(_ change: LineChange, _ asked: Target) async throws -> Restored {
+        try await ask("restore_place", Place(asked: asked, place: Compared.Change(start: change.lines.lowerBound, end: change.lines.upperBound,
+                                                                                 oldStart: change.old.lowerBound, oldEnd: change.old.upperBound, rows: nil)))
+    }
+    /// Puts back the text of a file, the file itself when it is gone, or its name.
+    func restore(_ asked: Target) async throws -> Restored { try await ask("restore_file", asked) }
+    /// Whether a file is the one with this hash.
+    func isStill(_ file: URL, _ hash: String) async throws -> Bool { try await ask("is_still", File(path: file.standardizedFileURL.path, hash: hash)) }
+    /// The app has moved this one to the Trash. Returns the step; before that is taken back the app moves the file back.
+    func removed(_ file: URL, _ hash: String) async throws -> Int { try await ask("removed", File(path: file.standardizedFileURL.path, hash: hash)) }
+    func undo(_ step: Int) async throws -> Undone { try await ask("undo_step", Step(step: step)) }
+
+    /// Waits for what is asked. Taking back is one step in the order of what the user does: until it is done nothing
+    /// may be typed, nor the step before it be taken back. Not for what may take long.
+    func now<Value>(_ work: @escaping @Sendable (SeenHelper) async throws -> Value) throws -> Value {
+        let done = DispatchSemaphore(value: 0)
+        var result: Result<Value, Error>?
+        Task.detached(priority: .userInitiated) {
+            do { result = .success(try await work(self)) } catch { result = .failure(error) }
+            done.signal()
+        }
+        done.wait()
+        return try result!.get()
+    }
+
+    /// The app has just changed this file: a look at the folder that is under way may still find it as it was.
+    func touched(_ file: URL) { lock.withLock { writes += 1; lastWrite[file.standardizedFileURL.path] = writes } }
+}
+
 // MARK: - Answers
 
 /// Why only that a file changed can be told, not what it was.
 enum Unshown: String, Decodable { case secret, large, full, binary, unread }
 
-enum SeenState: String, Decodable { case unknown, same, new, changed, deleted, renamed }
+enum SeenState: String, Codable { case unknown, same, new, changed, deleted, renamed }
 
 /// A file with something that was not looked at yet.
 struct UnseenFile: Decodable, Equatable {
@@ -358,7 +427,8 @@ struct Unlooked: Decodable {
 
 /// A document against what was seen of it.
 struct Compared: Decodable {
-    struct Change: Decodable { let start: Int, end: Int, oldStart: Int, oldEnd: Int }
+    /// `rows`: those of a table it is made of, when each of them can go back alone.
+    struct Change: Codable { let start: Int, end: Int, oldStart: Int, oldEnd: Int, rows: [Change]? }
     let state: SeenState
     let from: String?
     let why: Unshown?

@@ -35,7 +35,7 @@ struct PageLines {
     private func span(_ block: RenderedBlock) -> Range<Int> { text.line(at: block.source.location)..<text.line(at: NSMaxRange(block.source) - 1) + 1 }
 
     /// The box of code a block is, and the line of the file its first line of code is on.
-    private func code(_ block: RenderedBlock) -> (range: NSRange, first: Int)? {
+    func code(_ block: RenderedBlock) -> (range: NSRange, first: Int)? {
         let blocks = page.text.attribute(.mdBlocks, at: block.rendered.location, effectiveRange: nil) as? MDBlockStack
         guard let box = blocks?.items.last, box.kind == .code, box.range.location == block.rendered.location, let code = box.code else { return nil }
         let lines = span(block)
