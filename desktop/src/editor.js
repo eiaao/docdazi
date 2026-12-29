@@ -1,6 +1,6 @@
-import { EditorState, EditorSelection, Compartment, Facet, Prec, StateEffect, StateField } from '@codemirror/state';
+import { Annotation, EditorState, EditorSelection, Transaction, Compartment, Facet, Prec, StateEffect, StateField } from '@codemirror/state';
 import { EditorView, keymap, drawSelection, dropCursor, ViewPlugin, Decoration, WidgetType } from '@codemirror/view';
-import { defaultKeymap, history, historyField, historyKeymap, indentWithTab, undo, redo, addCursorAbove, addCursorBelow, cursorMatchingBracket } from '@codemirror/commands';
+import { defaultKeymap, history, historyField, historyKeymap, indentWithTab, isolateHistory, undo, undoDepth, redo, addCursorAbove, addCursorBelow, cursorMatchingBracket } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { StreamLanguage, syntaxHighlighting, HighlightStyle, syntaxTree } from '@codemirror/language';
 import { c, cpp, csharp, dart, java, kotlin, objectiveC, scala } from '@codemirror/legacy-modes/mode/clike';
@@ -515,11 +515,28 @@ export function editorExtensions({ owner, mode = 'edit', locked = false, onChang
     // One from the web is only read.
     EditorState.transactionFilter.of((tr) => {
       const owner = tr.startState.facet(ownerFacet);
-      return tr.docChanged && (owner?.frozen || owner?.link) ? [] : tr;
+      return tr.docChanged && !tr.annotation(fromFile) && (owner?.frozen || owner?.link) ? [] : tr;
     }),
     EditorView.updateListener.of((update) => { if (update.docChanged) onChange(update.state.facet(ownerFacet), update); }),
   ];
 }
+
+/** On a change that is not typed here: the file was written. It goes past what stops typing, and undo does not take it back. */
+const fromFile = Annotation.define();
+
+/** The same state with another text, where only what differs is replaced: the undo history goes on past it. */
+export function withText(state, text) {
+  const before = state.doc.toString();
+  const most = Math.min(before.length, text.length);
+  let from = 0;
+  while (from < most && before[from] === text[from]) from++;
+  let same = 0;
+  while (same < most - from && before[before.length - 1 - same] === text[text.length - 1 - same]) same++;
+  return state.update({ changes: { from, to: before.length - same, insert: text.slice(from, text.length - same) }, annotations: [fromFile.of(true), Transaction.addToHistory.of(false), isolateHistory.of('full')] }).state;
+}
+
+/** The document a state belongs to: what is typed in it goes there. */
+export const ownerOf = (state) => state.facet(ownerFacet);
 
 /** Serializes a state with its undo history (moving a tab to another window). */
 export function serializeState(state) {
@@ -558,6 +575,8 @@ export function createEditor(parent, events) {
     /** A document's state as `serializeState` wrote it in another window. */
     revive(json, owner) { return restoreState(json, { ...options(owner, 'edit'), length: json.doc.length }); },
     get state() { return view.state; },
+    /** How many steps undo can take back. */
+    get depth() { return undoDepth(view.state); },
     restore(state, stateMode) {
       mode = stateMode === 'split' ? 'source' : stateMode;
       view.setState(state);

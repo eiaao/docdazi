@@ -533,12 +533,14 @@ html { overflow: hidden; }
 .p-changebar button:hover:enabled { border-color: var(--faint); }
 .p-changebar button:disabled { opacity: 0.45; cursor: default; }
 .p-changebar button.active { color: var(--accent); background: var(--active-bg); border-color: transparent; }
+.p-changebar .p-change-restore { border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
 .p-changebar button.primary { background: #0a6fd8; color: #fff; border-color: transparent; font-weight: 500; }
 .p-changebar button.primary:hover { background: #095fba; }
 #app .p-changebar .onward { flex: 0 1 auto; min-width: 60px; }
 .onward .name { min-width: 0; max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
 @container (max-width: 740px) { .p-changebar .label { display: none; } #app .p-changebar { gap: 6px; padding: 0 10px; } }
-@container (max-width: 480px) { #app .p-changebar { flex-wrap: wrap; height: auto; padding: 7px 10px; } .p-changebar .where { flex: 1 0 100%; white-space: normal; margin: 0; } }
+/* Narrow: going through them above, what is done with the file below. */
+@container (max-width: 560px) { #app .p-changebar { flex-wrap: wrap; justify-content: flex-end; height: auto; gap: 3px 6px; padding: 7px 10px; } .p-changebar .where { flex: 1 1 90px; white-space: normal; margin: 0; } .p-changebar .spacer { flex-basis: 100%; } #app .p-changebar .onward { max-width: 150px; } }
 
 #app .p-status { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 20px; font-size: 11px; color: var(--faint); border-top: 1px solid var(--hairline); flex: none; }
 .accent-dot { width: 4px; height: 4px; border-radius: 50%; background: var(--accent); opacity: 0.7; }
@@ -572,6 +574,13 @@ html { overflow: hidden; }
 .git-mark-added, .git-added::before { background: color-mix(in srgb, #28a745 80%, transparent); }
 .git-mark-modified, .git-modified::before { background: color-mix(in srgb, #0a84ff 80%, transparent); }
 .git-mark-deleted::before, .git-deleted::after { content: ""; position: absolute; width: 0; height: 0; border: 4px solid transparent; border-left: 5px solid color-mix(in srgb, #ff3b30 85%, transparent); border-right: 0; }
+.p-backs { position: absolute; inset: 0 auto auto 0; width: 0; height: 0; }
+.p-back { position: absolute; z-index: 1; height: 24px; padding: 0 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper); color: var(--accent); font: 500 12px/1 var(--body-font); white-space: nowrap; }
+.p-back:hover { background: var(--active-bg); }
+/* Room for it beside the text, by the length of the word. */
+.markdown.restorable { padding-right: 66px; }
+.markdown.restorable:lang(en) { padding-right: 78px; }
+.markdown.restorable:lang(es) { padding-right: 90px; }
 button.git-mark { padding: 0; pointer-events: auto; cursor: pointer; }
 button.git-mark::after { content: ""; position: absolute; inset: 0 -7px; }
 button.git-mark:hover { box-shadow: -1px 0 currentColor, 1px 0 currentColor; color: color-mix(in srgb, #0a84ff 80%, transparent); }

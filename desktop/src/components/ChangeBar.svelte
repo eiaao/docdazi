@@ -3,7 +3,7 @@
   import { getContext } from 'svelte';
   import { t } from '../i18n.svelte.js';
   import { fileName } from '../lib/fileTypes.js';
-  import { reasonOf } from '../lib/changes.svelte.js';
+  import { reasonOf, wholeOf } from '../lib/changes.svelte.js';
   import Icon from './Icon.svelte';
   const wb = getContext('wb');
   const pane = getContext('pane');
@@ -16,6 +16,7 @@
   const next = $derived(wb.changes.beside(lines.path));
   /** After the last place comes the next file. */
   const onward = $derived(!!next && (!count || lines.at === count - 1));
+  const whole = $derived(result && wholeOf(result.state, result.why));
   const text = $derived.by(() => {
     if (!result) return '';
     const { state, from, why, changes, rewritten } = result;
@@ -45,5 +46,6 @@
   {:else if lines.offPage}<button class="p-change-source" onclick={() => view.showInSource()}>{t('Ver el código fuente')}</button>
   {:else if count}<button class="p-change-originals" class:active={lines.originals} aria-pressed={lines.originals} data-tip={t('Muestra u oculta el texto anterior de todos los cambios')} onclick={() => view.toggleOriginals()}>{t('Texto anterior')}</button>{/if}
   <span class="spacer"></span>
+  {#if whole}<button class="p-change-restore" onclick={() => { view.focus(); wb.act(wb.changes.restoreFile(lines.path, result.state)); }}>{whole}</button>{/if}
   <button class="p-change-seen primary" data-tip="{t('Quita el archivo de la lista. Si vuelve a cambiar, aparece otra vez')} · Ctrl+D" onclick={() => { view.focus(); wb.act(wb.changes.see(tab)); }}><Icon name="done" size={13} />{t('Visto')}</button>
 </div>

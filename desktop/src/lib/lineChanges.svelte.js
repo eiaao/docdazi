@@ -41,8 +41,13 @@ export class LineChanges {
     const found = await this.#wb.invoke('compare_seen', { folder: folder.path, path, hash: baseline.hash, text: dirty ? text : null });
     // Saved under another name or typed in meanwhile, or the file went on: that asks again. The last marks stay until then.
     if (path !== doc.path || version !== doc.version || found.moved) return;
-    this.#take(found.state === 'same' || found.state === 'unknown' ? null : { ...found, loads });
+    // The list was looked at again, and nothing about this file is new.
+    if (this.result && found.hash && ['hash', 'state', 'from', 'old'].every((key) => found[key] === this.result[key]) && this.result.version === version && this.result.loads === loads) return;
+    this.take(found);
   });
+
+  /** What `compare_seen` says of the text the document has now. */
+  take(found) { this.#take(found.state === 'same' || found.state === 'unknown' ? null : { ...found, loads: this.doc.loads }); }
 
   #take(found) {
     if (!found) { this.clear(); return; }

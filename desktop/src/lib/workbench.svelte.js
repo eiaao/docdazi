@@ -235,7 +235,7 @@ export class Workbench {
   makeTab({ mode, remote, scroll, ...fields }) {
     const doc = new Document({
       platform: this.platform, windowLabel: this.windowLabel, notify: this.notify,
-      onReplace: (replaced) => this.textReplaced(this.tabs.find((tab) => tab.doc === replaced)),
+      onReplace: (replaced, how) => this.textReplaced(this.tabs.find((tab) => tab.doc === replaced), how),
       chooseEncoding: (changed, encodings) => this.#chooseEncoding(changed, encodings),
       onSaved: () => { if (this.folder) this.act(this.folder.refreshGit()); },
       ...fields,
@@ -278,7 +278,11 @@ export class Workbench {
     if (path) await tab.history.historyOf(this.folder.relative(path));
   }
 
-  textReplaced(tab) { this.paneOf(tab).view?.documentReplaced(tab); }
+  /** `how.compared`: what is still to look at in the new text. */
+  textReplaced(tab, how) {
+    if (how?.compared) tab.lines.take(how.compared);
+    this.paneOf(tab).view?.documentReplaced(tab, how);
+  }
 
   focusPane(pane) {
     const index = this.panes.indexOf(pane);
@@ -531,6 +535,17 @@ export class Workbench {
     if (view?.shown === tab) view.goTo(place); else tab.goTo = place;
   }
 
+  /** The file of a tab is another one now, or has another name: that one takes its place. */
+  async exchange(tab, path) {
+    const pane = this.paneOf(tab);
+    const { mode } = tab;
+    const shown = pane.selected === tab;
+    await this.openPath(path, { pane, before: tab, behind: true });
+    const other = this.tabs.find((item) => item.doc.path === path);
+    if (other) { other.mode = mode; other.fitMode(); if (shown) this.select(other); }
+    await this.closeTab(tab);
+  }
+
   /** Every open goes through one chain (see openPaths): close and quit wait for it. */
   openPath(path, options) {
     // The pane it was asked for in, wherever the focus is when the file has been read.
@@ -567,7 +582,7 @@ export class Workbench {
     const stopped = tab.doc.readOnly ? null : await this.invoke('get_position', { path });
     if (line !== null) tab.goTo = { line, exact: true };
     else if (stopped) tab.goTo = { line: stopped, exact: false };
-    if (behind) { this.#insert(tab, this.#paneFor(pane)); this.reportLayout(); } else this.place(tab, { newTab, pane, side, before });
+    if (behind) { this.#insert(tab, this.#paneFor(pane), before); this.reportLayout(); } else this.place(tab, { newTab, pane, side, before });
     await this.#install(path, loaded);
   }
 
@@ -1041,6 +1056,7 @@ export class Workbench {
       if (path) await this.invoke('add_recent_folder', { path });
       this.folder?.close();
       this.folder = path ? new Folder(path, this) : null;
+      this.changes.steps = [];
       this.changes.reset();
       this.#watchFolder();
       if (path) this.act(this.refreshWorkspace());

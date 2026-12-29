@@ -1,7 +1,8 @@
 // One pane on screen: a CodeMirror view and a reader shared by the pane's tabs.
 // Each tab keeps its own editor state, mode and scroll; showing a tab swaps them in.
 
-import { createEditor, serializeState } from '../editor.js';
+import { undoDepth } from '@codemirror/commands';
+import { createEditor, ownerOf, serializeState, withText } from '../editor.js';
 import { outlineOf, renderDiagrams } from '../render.js';
 import { Page } from './parts.js';
 import { drawFile, renderDocument, resolveImages } from './page.js';
@@ -10,6 +11,9 @@ import { allowedMode, hasNoText } from './fileTypes.js';
 import { ChangesOnPage } from './changesOnPage.js';
 import { canNote, NotesOnPage, targetInSource, targetOnCell, targetOnChange, targetOnPage } from './notesOnPage.js';
 import { currentLanguage, t } from '../i18n.svelte.js';
+
+/** Of a button that puts a place back (styles.css). */
+const BACK_HEIGHT = 24;
 
 const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 let systemDark = $state(darkQuery.matches);
@@ -47,6 +51,12 @@ export class PaneView {
   #noting = 0;
   /** A table cell that was clicked with what it was, `{ was, now, box }`, while that is shown (CellWas.svelte). */
   cell = $state.raw(null);
+  /** The buttons that put a place back (Reader.svelte), `{ id, unit, top, place }`: at the place gone to, under the pointer, and where the focus is. */
+  backs = $state.raw([]);
+  /** Where on the page each of these is, from the top of the layer of marks: `{ id, unit, top, bottom }`. */
+  #spots = [];
+  #pointed = null;
+  #focused = null;
   /** Counts what the page was scrolled to; a new one, or the user scrolling, ends the one before. */
   #bringing = 0;
 
@@ -75,6 +85,7 @@ export class PaneView {
     this.editor = createEditor(editorHost, {
       onChange: (owner, update) => {
         if (!owner) return;
+        owner.stamp(this.editor.depth, update.transactions.some((tr) => tr.isUserEvent('undo')));
         owner.edited(update.state.doc.toString());
         // The state may have come from the other pane, with this callback in it.
         this.wb.panes.find((pane) => pane.view.shown?.doc === owner)?.view.textEdited();
@@ -205,7 +216,12 @@ export class PaneView {
     this.#findHit = null;
     this.cell = null;
     this.#loading = true;
-    tab.editorState ??= tab.savedEditor ? this.editor.revive(tab.savedEditor, tab.doc) : this.#editorStateOf(tab);
+    if (!tab.editorState && tab.savedEditor) {
+      tab.editorState = this.editor.revive(tab.savedEditor, tab.doc);
+      // Typed in another window, before anything here.
+      tab.doc.typed = Array(undoDepth(tab.editorState)).fill(0);
+    }
+    tab.editorState ??= this.#editorStateOf(tab);
     this.editor.restore(tab.editorState, tab.mode === 'read' ? tab.lastEditMode : tab.mode);
     // Only a real position is put back: a pending "top" would undo the first scroll the user makes
     // once a hidden editor shows.
@@ -239,7 +255,9 @@ export class PaneView {
   }
 
   /** The document's text was replaced (reload, external change): a fresh editor state, no history. */
-  documentReplaced(tab) {
+  documentReplaced(tab, how) {
+    if (how) { this.#putBack(tab, how.editor); if (!how.compared) this.wb.act(tab.lines.catchUp()); return; }
+    tab.doc.typed = [];
     tab.editorState = null;
     tab.savedEditor = null;
     tab.fitMode();
@@ -251,6 +269,38 @@ export class PaneView {
     this.render();
     this.wb.act(tab.lines.catchUp());
   }
+
+  /**
+   * A place, or all of the file, was put back: undo still takes back what was typed before that. `before` is what
+   * `editorOf` gave before the step that is being taken back.
+   */
+  #putBack(tab, before) {
+    const { doc } = tab;
+    tab.fitMode();
+    if (before?.state?.doc.toString() === doc.text) {
+      // The file may have been closed and opened again since.
+      tab.editorState = ownerOf(before.state) === doc ? before.state : this.editor.revive(serializeState(before.state), doc);
+      doc.typed = before.typed;
+    }
+    else {
+      const state = tab === this.shown ? this.editor.state : tab.editorState;
+      tab.editorState = state && !doc.readOnly ? withText(state, doc.text) : null;
+    }
+    if (tab !== this.shown) return;
+    const top = tab.mode === 'read' ? 0 : this.editor.topPosition();
+    this.#loading = true;
+    tab.editorState ??= this.#editorStateOf(tab);
+    this.editor.restore(tab.editorState, tab.mode === 'read' ? tab.lastEditMode : tab.mode);
+    if (top) this.editor.scrollToPosition(top);
+    this.#loading = false;
+    this.render();
+  }
+
+  /** A file that was removed is back, in a new tab: what was typed in it before can be undone again. */
+  resume(tab, before) { if (before.state?.doc.toString() === tab.doc.text) this.#putBack(tab, before); }
+
+  /** The editor of a tab as it is, to go back to. */
+  editorOf(tab) { return { state: tab === this.shown ? this.editor.state : tab.editorState, typed: [...tab.doc.typed] }; }
 
   // ---------------------------------------------------------------- rendering
 
@@ -460,9 +510,11 @@ export class PaneView {
     this.cell = { was: cell.dataset.was, now, box: { left, top, bottom }, element: cell };
   }
 
-  /** Shows a change and marks it as the one looked at. */
-  goToChange(place) {
+  /** Shows a change and marks it as the one looked at. `next`: after the one before it was put back. */
+  goToChange(place, { next = false } = {}) {
     const tab = this.shown;
+    // Beside the source only the mark moves on.
+    if (next && tab.mode !== 'read') { tab.lines.at = place; this.#markPage(); return; }
     if (tab.mode !== 'read') { this.setMode('read', () => this.goToChange(place)); return; }
     const { lines } = tab;
     this.reader.focus({ preventScroll: true });
@@ -477,7 +529,7 @@ export class PaneView {
     const { top, bottom } = group.box();
     if (top < view.top + 40 || bottom > view.bottom - 40) this.#bring(() => group.box().top, Math.max(40, (view.height - (bottom - top)) / 3));
     this.#markPage();
-    const [cell] = this.#changes.cellsOf(place);
+    const [cell] = next ? [] : this.#changes.cellsOf(place);
     // Once the page has come to rest there.
     if (cell && !lines.isOpen(group.key)) requestAnimationFrame(() => requestAnimationFrame(() => { if (this.shown === tab && lines.at === place && cell.isConnected) this.showCell(cell); }));
   }
@@ -494,7 +546,8 @@ export class PaneView {
     const lines = this.#shownChanges && this.shown.lines;
     const groups = lines && this.article.clientHeight ? this.#changes.groups : [];
     const pins = this.article.clientHeight ? this.#notes.pins : [];
-    if (!groups.length && !pins.length) { this.marksLayer.replaceChildren(); return; }
+    this.#spots = [];
+    if (!groups.length && !pins.length) { this.marksLayer.replaceChildren(); this.#placeBacks(); return; }
     const origin = this.marksLayer.getBoundingClientRect();
     const { left, right } = this.article.getBoundingClientRect();
     const { paddingLeft, paddingRight } = getComputedStyle(this.article);
@@ -503,6 +556,7 @@ export class PaneView {
     const view = this.reader.getBoundingClientRect();
     const nodes = [];
     const near = new Set();
+    const restorable = lines && this.wb.changes.canRestore(lines.result);
     const put = (node, className, x, width, top, bottom) => {
       node.className = className;
       Object.assign(node.style, { left: `${x}px`, top: `${top - origin.top}px`, height: `${bottom - top}px`, ...(width && { width: `${width}px` }) });
@@ -513,6 +567,11 @@ export class PaneView {
       const { top, bottom, lines: whole } = group.box();
       const here = lines.at !== null && group.places.includes(lines.at);
       if (bottom > view.top - view.height && top < view.bottom + view.height) near.add(group);
+      if (restorable) for (const unit of group.units) {
+        const box = unit.box === group.box ? { top, bottom } : unit.box();
+        const { oldStart, start } = unit.change ?? this.shown.lines.result.changes[unit.places[0]];
+        this.#spots.push({ id: `${group.key} ${oldStart} ${start}`, unit, top: box.top - origin.top, bottom: box.bottom - origin.top });
+      }
       if (group.kind === 'deleted' || group.kind === 'hidden') { if (here) put(document.createElement('div'), 'change-here', from - 6, to - from + 12, top, bottom); continue; }
       if (whole) put(document.createElement('div'), `change-lines change-lines-${group.kind}`, from, to - from, top, bottom);
       if (here) put(document.createElement('div'), 'change-here', from - 6, to - from + 12, top, bottom);
@@ -527,6 +586,8 @@ export class PaneView {
       }
       put(bar, `git-mark git-mark-${group.kind}`, from - 9, 0, top, bottom);
     }
+    this.#side = to;
+    this.#pinned = pins.map(({ box }) => box().top - origin.top);
     /** How many numbers stand at a height already. */
     const beside = new Map();
     for (const { note, part, box } of pins) {
@@ -542,7 +603,66 @@ export class PaneView {
       put(pin, this.wb.notes.open && this.wb.notes.current === note.id ? 'note-pin current' : 'note-pin', to + 6 + before * 20, 0, top, top + 18);
     }
     this.marksLayer.replaceChildren(...nodes);
+    this.#placeBacks();
     if (near.size) this.#changes.paint((group) => near.has(group));
+  }
+
+  // ---------------------------------------------------------------- putting a place back
+
+  /** Where the text ends at the right, and the tops of the numbers of remarks beside it. */
+  #side = 0;
+  #pinned = [];
+
+  /** The spot gone to with F8: of a table its first row that is still to be looked at. */
+  get #current() {
+    const at = this.shown?.lines.at ?? null;
+    return at === null ? null : this.#spots.find(({ unit }) => unit.places.includes(at)) ?? null;
+  }
+
+  #spotAt(clientY) {
+    const y = clientY - this.marksLayer.getBoundingClientRect().top;
+    return this.#spots.find(({ top, bottom }) => top <= y && y <= bottom) ?? null;
+  }
+
+  #placeBacks() {
+    const known = (id) => this.#spots.find((spot) => spot.id === id);
+    const shown = new Set([this.#current, known(this.#pointed), known(this.#focused)].filter(Boolean));
+    const at = this.shown?.lines.at ?? null;
+    const backs = [...shown].sort((a, b) => a.top - b.top).map(({ id, unit, top, bottom }) => {
+      // In the middle of a line or a row, at the top of anything higher; under the number of a remark.
+      let y = bottom - top < 64 ? (top + bottom - BACK_HEIGHT) / 2 : top + 2;
+      for (const pin of this.#pinned) if (y < pin + 20 && y + BACK_HEIGHT > pin) y = pin + 21;
+      const place = unit.places.includes(at) ? at : unit.places[0];
+      return { id, unit, place, left: this.#side + 9, top: y };
+    });
+    if (backs.length || this.backs.length) this.backs = backs;
+  }
+
+  /** The pointer is at a height of the page, or away (null). */
+  pointAt(clientY) {
+    const id = clientY === null || !this.#spots.length ? null : this.#spotAt(clientY)?.id ?? null;
+    if (id === this.#pointed) return;
+    this.#pointed = id;
+    this.#placeBacks();
+  }
+
+  /** The focus is on something in the page, on the button of a place, or elsewhere (null). */
+  focusAt(node) {
+    const id = node?.dataset.back ?? (node && this.article.contains(node) ? this.#spotAt(node.getBoundingClientRect().top + 2)?.id : null) ?? null;
+    if (id === this.#focused) return;
+    this.#focused = id;
+    this.#placeBacks();
+  }
+
+  /** The place under the pointer, or without one that gone to: `{ unit, place, key, opens, box }`; null where nothing changed. */
+  placeAt(clientY = null) {
+    const spot = clientY === null ? this.#current : this.#spotAt(clientY);
+    if (!spot) return null;
+    const { unit } = spot;
+    const { at } = this.shown.lines;
+    const place = unit.places.includes(at) ? at : unit.places[0];
+    const { key, opens } = this.#changes.groupOf(place);
+    return { unit, place, key, opens: opens && !unit.change && !this.#changes.cellsOf(place).length, box: unit.box() };
   }
 
   scheduleRender() {

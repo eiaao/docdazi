@@ -24,6 +24,8 @@ export class Document {
   windowFrozen = $state(false);
   /** One operation deciding this document's text holds it: closing its tab, reloading it. */
   held = $state(false);
+  /** A place or the whole file is being put back (`rewrite`). */
+  restoring = $state(false);
   saving = $state(false);
   savedAt = $state(null);
   /** The file this untitled copy was recovered from. */
@@ -45,6 +47,8 @@ export class Document {
   recoveryVersion = null;
   /** Another program deleted the file. The text here is the only copy, even when nothing was typed. */
   missing = false;
+  /** When each step in the editor's undo history was made last, the newest last (see changes.svelte.js). */
+  typed = [];
   /** Bumped by discard and reload: saves queued before that are skipped. */
   saveGeneration = 0;
 
@@ -114,7 +118,7 @@ export class Document {
    * document and is read-only on it (editor.js, Pane.svelte), and saves already queued are void:
    * whoever froze it saves what has to be saved.
    */
-  get frozen() { return this.windowFrozen || this.held; }
+  get frozen() { return this.windowFrozen || this.held || this.restoring; }
 
   #invoke(cmd, args) { return this.#platform.invoke(cmd, args); }
 
@@ -138,6 +142,14 @@ export class Document {
     this.version++;
     this.#scheduleRecovery();
     if (this.path && !this.conflict && !this.frozen) this.#scheduleAutosave();
+  }
+
+  /** After a change in the editor, which can undo `depth` steps now. Its history drops the oldest ones by itself. */
+  stamp(depth, undone) {
+    if (undone) { this.typed.splice(depth); return; }
+    if (depth !== this.typed.length) this.typed.push(0);
+    this.typed.splice(0, this.typed.length - depth);
+    this.typed[depth - 1] = performance.now();
   }
 
   #scheduleAutosave() {
@@ -293,7 +305,7 @@ export class Document {
     });
   }
 
-  #replace({ text, lineEnding, encoding, baseline, tail }) {
+  #replace({ text, lineEnding, encoding, baseline, tail }, how) {
     this.encoding = encoding;
     this.tail = tail;
     this.text = text;
@@ -304,7 +316,7 @@ export class Document {
     this.lineEnding = lineEnding;
     this.baseline = baseline;
     this.conflict = null;
-    this.#onReplace(this);
+    this.#onReplace(this, how);
   }
 
   /**
@@ -359,6 +371,26 @@ export class Document {
       if (this.version !== version) return;
       this.#replace(loaded);
     });
+  }
+
+  /**
+   * Something here writes the file, not the editor: `write({ hash, encoding })` gets what the file is known by and
+   * answers with the `document` that is in it then, if there still is one. What was typed is saved first; resolves to
+   * null when that did not go through, which is said on screen. `how` is for the view (documentReplaced).
+   */
+  rewrite(write, how) {
+    clearTimeout(this.#autosaveTimer);
+    this.restoring = true;
+    return this.queue(async () => {
+      if (this.dirty && (await this.#write(this.baseline)) !== 'saved') return null;
+      const done = await write({ hash: this.baseline.hash, encoding: this.encoding });
+      if (done.document) {
+        this.#replace(done.document, { ...how, compared: done.compared });
+        this.missing = false;
+        await this.#forgetRecovery(this.version);
+      }
+      return done;
+    }).finally(() => { this.restoring = false; this.#resume(); });
   }
 
   /** "Don't save" was confirmed: forget the edits for good. */

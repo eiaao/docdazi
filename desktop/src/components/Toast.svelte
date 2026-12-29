@@ -3,7 +3,7 @@
   const wb = getContext('wb');
   let visible = $state(false);
   $effect(() => {
-    if (!wb.message) return;
+    if (!wb.message) { visible = false; return; }
     visible = true;
     const timer = setTimeout(() => { visible = false; }, wb.message.action ? 8000 : 4500);
     return () => clearTimeout(timer);

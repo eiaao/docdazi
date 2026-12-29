@@ -6,7 +6,7 @@
   import Icon from './Icon.svelte';
   import { fileName, iconOf, kindOfName } from '../lib/fileTypes.js';
   import { openMenu } from '../lib/contextMenu.svelte.js';
-  import { reasonOf } from '../lib/changes.svelte.js';
+  import { reasonOf, wholeOf } from '../lib/changes.svelte.js';
   /** Past this many files they are listed by folder. */
   const MANY = 200;
   const wb = getContext('wb');
@@ -26,11 +26,15 @@
     if (count === null) return t('Reescrito');
     return count === 0 ? t('Espacios') : count === 1 ? t('1 cambio') : t('%d cambios', count);
   }
+  function menu(event, { path, state, why }) {
+    const whole = wholeOf(state, why);
+    if (whole) openMenu(event, { actions: [[whole, () => changes.restoreFile(path, state)]] });
+  }
   const hint = (file) => [file.path, file.from && `← ${file.from}`, file.why && reasonOf(file.why)].filter(Boolean).join('\n');
 </script>
 
 {#snippet row(file)}
-  <button class="change-row" class:active={wb.tab?.lines.path === file.path} data-state={file.state} title={hint(file)} onclick={() => wb.act(changes.open(file))}>
+  <button class="change-row" class:active={wb.tab?.lines.path === file.path} data-state={file.state} title={hint(file)} onclick={() => wb.act(changes.open(file))} oncontextmenu={(event) => menu(event, file)}>
     <Icon name={iconOf(kindOfName(file.path) ?? 'text')} size={13} /><span class="name">{fileName(file.path)}</span>
     {#if !groups && names.get(fileName(file.path)).length > 1}<span class="folder">{folderOf(file.path).split('/').pop()}</span>{/if}
     <span class="what">{what(file)}</span>

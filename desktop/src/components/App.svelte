@@ -162,7 +162,10 @@
     const key = event.key.toLowerCase();
     if (event.key === 'F5' || (mod && event.shiftKey && key === 'r')) { event.preventDefault(); event.stopPropagation(); return; }
     // A tab being closed or reloaded waits for that too: no Save As, paste or close on it meanwhile.
-    if (!wb.ready || wb.frozen || wb.switching || wb.doc?.frozen) { event.preventDefault(); event.stopPropagation(); }
+    if (!wb.ready || wb.frozen || wb.switching || wb.doc?.windowFrozen || wb.doc?.held) { event.preventDefault(); event.stopPropagation(); return; }
+    // What was done last is taken back, before the editor takes back what was typed last. Boxes to type in have an undo of their own.
+    if (mod && key === 'z' && !event.shiftKey && !event.altKey && (wb.changes.undoes || wb.tab.mode === 'read')
+      && !event.target.closest('input, textarea, dialog') && !wb.presenting && !wb.picker) { event.preventDefault(); event.stopPropagation(); wb.act(wb.changes.undo()); }
   }
 
   function keydown(event) {

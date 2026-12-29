@@ -44,8 +44,31 @@
   });
   $effect(() => { void pane.selected; void pane.selected?.mode; offer = null; });
 
+  function restore({ place, unit }) {
+    // The button goes with its place.
+    view.focus();
+    wb.act(wb.changes.restore(pane.selected, place, unit.change));
+  }
+
+  /** On a place that changed, unless words are selected. By the keyboard it is the place gone to, or what has the focus. */
+  function changeMenu(event) {
+    if (!window.getSelection().isCollapsed) return false;
+    const keyed = !event.pointerType;
+    const box = event.target.getBoundingClientRect();
+    const spot = view.placeAt(!keyed ? event.clientY : event.target === reader ? null : box.top + 2);
+    if (!spot) return false;
+    const { key, opens } = spot;
+    const at = keyed ? { preventDefault: () => event.preventDefault(), clientX: spot.box.left ?? box.left + 40, clientY: spot.box.top + 8 } : event;
+    openMenu(at, { actions: [
+      ...(opens ? [[t(pane.selected.lines.isOpen(key) ? 'Ocultar el texto anterior' : 'Ver el texto anterior'), () => view.toggleChange(key)]] : []),
+      [t('Restaurar este cambio'), () => restore(spot)],
+    ] });
+    return true;
+  }
+
   /** On words of the page: copy, or write about them. Anywhere else the menu is the system's. */
   function menu(event) {
+    if (changeMenu(event)) return;
     const text = window.getSelection().toString();
     if (!text || !article.contains(window.getSelection().anchorNode) || !canNote(pane.selected.doc)) return;
     offer = null;
@@ -113,9 +136,16 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
-<section class="p-reader" tabindex="-1" {hidden} bind:this={reader} onkeydown={keydown} onpointerup={selected} oncontextmenu={menu}>
+<section class="p-reader" tabindex="-1" {hidden} bind:this={reader} onkeydown={keydown} onpointerup={selected} oncontextmenu={menu}
+  onpointermove={(event) => view.pointAt(event.clientY)} onpointerleave={() => view.pointAt(null)} onfocusin={(event) => view.focusAt(event.target)} onfocusout={(event) => view.focusAt(event.relatedTarget)}>
+  <!-- Before the page, so that the button of a place gone to is the next one for the keyboard. -->
+  <div class="p-backs">
+    {#each view.backs as back (back.id)}
+      <button class="p-back" data-back={back.id} style:left="{back.left}px" style:top="{back.top}px" aria-label={t('Restaurar el cambio %d', back.place + 1)} onclick={() => restore(back)}>{t('Restaurar')}</button>
+    {/each}
+  </div>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-  <article class="p-doc markdown" bind:this={article} onclick={(event) => wb.act(click(event))}></article>
+  <article class="p-doc markdown" class:restorable={!!pane.selected?.lines.result && wb.changes.canRestore(pane.selected.lines.result) && wb.prefs.values.lineChanges} bind:this={article} onclick={(event) => wb.act(click(event))}></article>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="p-marks" bind:this={marks} onclick={openChange}></div>
 </section>

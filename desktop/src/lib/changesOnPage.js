@@ -158,7 +158,10 @@ export function pairRows(old, now) {
 // ---------------------------------------------------------------- the page
 
 export class ChangesOnPage {
-  /** `{ key, kind, places, part, box() }`: what a bar goes beside. `opens`: it has an earlier text to show. */
+  /**
+   * `{ key, kind, places, part, box() }`: what a bar goes beside. `opens`: it has an earlier text to show. `units`: what
+   * goes back by itself, `{ places, change, box() }`: `change` is a row of a table, or null for one of `places`.
+   */
   groups = [];
   #article;
   #lines = null;
@@ -271,7 +274,8 @@ export class ChangesOnPage {
       const box = insert(wasBox(kind === 'hidden' ? t('Antes') : t('Quitado'), content));
       this.#strike([...box.childNodes].slice(1));
     }
-    this.groups.push({ key, kind, places: [place], opens: true, box: () => line.getBoundingClientRect() });
+    const box = () => line.getBoundingClientRect();
+    this.groups.push({ key, kind, places: [place], opens: true, box, units: [{ places: [place], change: null, box }] });
   }
 
   #drawBlocks(places, kind, blocks, from) {
@@ -281,7 +285,7 @@ export class ChangesOnPage {
       const last = blocks.at(-1);
       return { top: this.#outer(first.node).getBoundingClientRect().top, bottom: last.inner ? last.inner.getBoundingClientRect().top : this.#outer(last.node).getBoundingClientRect().bottom };
     };
-    const group = { key, kind, places, opens: false, box };
+    const group = { key, kind, places, opens: false, box, units: [{ places, change: null, box }] };
     this.groups.push(group);
     // The rest of a change that began in the part above: what it was is shown there.
     if (kind === 'added' || this.#changes[places[0]].start < from) return;
@@ -312,12 +316,14 @@ export class ChangesOnPage {
     const [head] = rows;
     const read = (lines) => [...renderMarkdown(`${this.#headOf(head)}\n${lines.join('\n')}`).fragment.querySelectorAll('tr')].slice(1);
     const cells = (row) => [...row.cells].map((cell) => cell.textContent);
-    for (const place of group.places) {
+    group.units = group.places.flatMap((place) => {
       const change = all[place];
-      const [from, to] = [change.start - start - 1, change.end - start - 1];
-      const old = read(this.#was(change.oldStart, change.oldEnd));
-      this.#compareRows(place, group.key, old.map(cells), rows.slice(from, to), cells, rows[from] ?? null, node.tBodies[0] ?? node);
-    }
+      // The line under the names of the columns has no row.
+      const rowAt = (line) => rows[line - start - 1];
+      const now = Array.from({ length: change.end - change.start }, (_, i) => ({ line: change.start + i, cells: cells(rowAt(change.start + i)) }));
+      const old = read(this.#was(change.oldStart, change.oldEnd)).map((row, i) => ({ line: change.oldStart + i, cells: cells(row) }));
+      return this.#compareRows(place, group.key, old, now, rowAt, node.tBodies[0] ?? node);
+    });
     group.opens = true;
     return true;
   }
@@ -338,59 +344,81 @@ export class ChangesOnPage {
       const stop = last < 0 ? list.length : last;
       return start === end ? [stop, 0] : [Math.max(0, first), stop - Math.max(0, first)];
     };
+    const [oldAt, nowAt] = [old, now].map((list) => new Map(list.map(({ line }, i) => [line, i])));
+    /** The rows of a stretch that begins with one of them. */
+    const taken = (list, at, start, end) => { const rest = []; for (let i = at.get(start); list[i]?.line < end; i++) rest.push(list[i]); return rest; };
     this.#changes.forEach((change, place) => {
       const [first, count] = within(now, change.start, change.end);
       const [oldFirst, oldCount] = within(old, change.oldStart, change.oldEnd);
-      const own = rows.slice(first, first + count);
+      const [own, was] = change.rows
+        ? [change.rows.flatMap(({ start, end }) => taken(now, nowAt, start, end)), change.rows.flatMap(({ oldStart, oldEnd }) => taken(old, oldAt, oldStart, oldEnd))]
+        : [now.slice(first, first + count), old.slice(oldFirst, oldFirst + oldCount)];
       // Of a long table only the beginning is on the page.
-      if (first + count > rows.length) return;
-      const values = new Map(own.map((row, i) => [row, now[first + i].cells]));
-      const drawn = this.#compareRows(place, change.oldStart, old.slice(oldFirst, oldFirst + oldCount).map(({ cells }) => cells), own, (row) => values.get(row), rows[first] ?? null, this.#article.querySelector('tbody') ?? rows[0].closest('table'));
-      this.groups.push({ key: change.oldStart, kind: change.kind, places: [place], opens: change.kind !== 'added', box: () => ({ top: drawn[0].getBoundingClientRect().top, bottom: drawn.at(-1).getBoundingClientRect().bottom }) });
+      if (own.some(({ line }) => nowAt.get(line) >= rows.length) || first > rows.length) return;
+      const rowAt = (line) => rows[nowAt.get(line) ?? now.findIndex((row) => row.line >= line)];
+      const units = this.#compareRows(place, change.oldStart, was, own, rowAt, this.#article.querySelector('tbody') ?? rows[0].closest('table'));
+      if (!units.length) return;
+      this.groups.push({ key: change.oldStart, kind: change.kind, places: [place], opens: change.kind !== 'added', units, box: () => ({ top: units[0].box().top, bottom: units.at(-1).box().bottom }) });
     });
     return true;
   }
 
-  /** Marks what is new in `rows`, and puts in a line for rows that went, before `next`. Returns the rows it is about. */
-  #compareRows(place, key, old, rows, cellsOf, next, body) {
+  /**
+   * Marks what is new in the rows `now` of a place, `{ line, cells }` as `old` is, and puts in a line for rows that went.
+   * Returns what goes back by itself, in the order of the page.
+   */
+  #compareRows(place, key, old, now, rowAt, body) {
     const open = this.#lines.isOpen(key);
-    const now = rows.map(cellsOf);
-    const pairs = pairRows(old, now);
-    const known = new Map(pairs.map(([a, b]) => [b, a]));
-    const about = [...rows];
-    rows.forEach((row, i) => {
-      if (!known.has(i)) { this.#mark(row, 'row-new'); return; }
-      const was = old[known.get(i)];
-      [...row.cells].forEach((cell, column) => {
-        const before = was[column] ?? '';
-        if (before === (now[i][column] ?? '')) return;
-        this.#mark(cell, 'cell-changed');
-        cell.dataset.was = before;
-        cell.dataset.place = place;
-        this.#undo.push(() => { delete cell.dataset.was; delete cell.dataset.place; });
-        if (open) this.#insert(element('span', 'cell-was', `${t('Antes')}: ${before || t('vacío')}`), null, cell);
-      });
-    });
-    // Rows that went, by the row that stands where they were.
-    const kept = new Set(pairs.map(([a]) => a));
-    const cuts = Map.groupBy(old.keys().filter((i) => !kept.has(i)), (i) => pairs.find(([a]) => a > i)?.[1] ?? rows.length);
-    const after = rows.length ? rows.at(-1).nextElementSibling : next;
-    for (const [at, cut] of cuts) {
-      const gone = cut.map((i) => old[i]);
-      const width = Math.max(1, ...gone.map((row) => row.length));
-      const line = element('tr', 'row-cut');
-      const cell = Object.assign(element('td', 'cut'), { colSpan: width });
-      cell.append(goneLine(key, gone.length === 1 ? t('Aquí se quitó una fila.') : t('Aquí se quitaron %d filas.', gone.length), open));
-      line.append(cell);
-      const lines = [line];
-      if (open) for (const row of gone) { const was = element('tr', 'row-was'); was.append(...row.map((value) => element('td', '', value))); lines.push(was); }
-      // Rows above the first of the body are the head's.
-      const place = rows[at] ?? after;
-      const before = place?.parentNode === body || !place ? place : body.firstChild;
-      for (const node of lines) this.#insert(node, before, before?.parentNode ?? body);
-      if (at < rows.length) about.unshift(line); else about.push(line);
+    const change = this.#changes[place];
+    const within = (list, start, end) => list.filter(({ line }) => line >= start && line < end);
+    let parts;
+    if (change.rows) parts = change.rows.map((row) => ({ row, was: within(old, row.oldStart, row.oldEnd), is: within(now, row.start, row.end) }));
+    else {
+      const pairs = pairRows(old.map(({ cells }) => cells), now.map(({ cells }) => cells));
+      parts = now.map((row, i) => { const from = pairs.find(([, b]) => b === i); return { was: from ? [old[from[0]]] : [], is: [row] }; });
+      // Rows that went, by the row that stands where they were.
+      const kept = new Set(pairs.map(([a]) => a));
+      const cuts = Map.groupBy(old.keys().filter((i) => !kept.has(i)), (i) => pairs.find(([a]) => a > i)?.[1] ?? now.length);
+      for (const [at, cut] of [...cuts].toReversed()) parts.splice(at, 0, { was: cut.map((i) => old[i]), is: [], next: now[at]?.line ?? change.end });
     }
-    return about.length ? about : [next ?? body];
+    const units = [];
+    for (const { row: part, was, is, next = part?.start } of parts) {
+      let nodes;
+      if (is.length) {
+        nodes = is.map(({ line, cells }, i) => { const row = rowAt(line); this.#markRow(place, row, cells, was[i]?.cells, open); return row; });
+      } else nodes = this.#cutRows(key, was.map(({ cells }) => cells), rowAt(next), body, open);
+      units.push({ places: [place], change: part ?? null, box: () => ({ top: nodes[0].getBoundingClientRect().top, bottom: nodes.at(-1).getBoundingClientRect().bottom }) });
+    }
+    return units;
+  }
+
+  /** `was`: the cells it had; none when it is new. */
+  #markRow(place, row, now, was, open) {
+    if (!was) { this.#mark(row, 'row-new'); return; }
+    [...row.cells].forEach((cell, column) => {
+      const before = was[column] ?? '';
+      // Two places in one record are the same row.
+      if (before === (now[column] ?? '') || cell.dataset.was !== undefined) return;
+      this.#mark(cell, 'cell-changed');
+      cell.dataset.was = before;
+      cell.dataset.place = place;
+      this.#undo.push(() => { delete cell.dataset.was; delete cell.dataset.place; });
+      if (open) this.#insert(element('span', 'cell-was', `${t('Antes')}: ${before || t('vacío')}`), null, cell);
+    });
+  }
+
+  /** A line for rows that went, before the row that comes next; after the last one when there is none. */
+  #cutRows(key, gone, next, body, open) {
+    const line = element('tr', 'row-cut');
+    const cell = Object.assign(element('td', 'cut'), { colSpan: Math.max(1, ...gone.map((row) => row.length)) });
+    cell.append(goneLine(key, gone.length === 1 ? t('Aquí se quitó una fila.') : t('Aquí se quitaron %d filas.', gone.length), open));
+    line.append(cell);
+    const lines = [line];
+    if (open) for (const row of gone) { const was = element('tr', 'row-was'); was.append(...row.map((value) => element('td', '', value))); lines.push(was); }
+    // Rows above the first of the body are the head's.
+    const before = next?.parentNode === body || !next ? next ?? null : body.firstChild;
+    for (const node of lines) this.#insert(node, before, body);
+    return lines;
   }
 
   // ---------------------------------------------------------------- plain text and code
@@ -455,14 +483,15 @@ export class ChangesOnPage {
     changes.forEach(({ start, end, oldStart, oldEnd, kind }, place) => {
       const own = drawn.get(place);
       if (kind === 'deleted') {
-        this.groups.push({ key: oldStart, kind, places: [place], opens: true, box: () => own[0].getBoundingClientRect() });
+        const box = () => own[0].getBoundingClientRect();
+        this.groups.push({ key: oldStart, kind, places: [place], opens: true, box, units: [{ places: [place], change: null, box }] });
         if (own.length > 1) this.#strike([own[1]]);
         return;
       }
       const [from, to] = [index.start(start), index.end(end)];
       const [first, last] = [index.range(from, from + 1), index.range(to - 1, to)];
       const box = () => ({ top: first.getBoundingClientRect().top, bottom: last.getBoundingClientRect().bottom, lines: true });
-      const group = { key: oldStart, kind, places: [place], opens: kind !== 'added', box };
+      const group = { key: oldStart, kind, places: [place], opens: kind !== 'added', box, units: [{ places: [place], change: null, box }] };
       this.groups.push(group);
       if (kind === 'added' || changes.length > MOST_PLACES) return;
       const shown = own?.[0];
