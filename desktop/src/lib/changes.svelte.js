@@ -4,6 +4,7 @@
 // "Seen" and whatever is put back are steps that can be taken back, the last one first (`steps`, seen/steps.rs). Ctrl+Z
 // takes back what was done last, a step or something typed in the document on screen: both know when they were made.
 
+import { halfWritten } from './document.svelte.js';
 import { tick } from 'svelte';
 import { t } from '../i18n.svelte.js';
 import { fileName, kindOf, knownNames } from './fileTypes.js';
@@ -45,6 +46,7 @@ function refusal({ code, message }, path) {
   if (code === 'no-trash') return t('Aquí no hay papelera de reciclaje, así que %s no se eliminó.', name);
   if (code === 'not-trashed') return t('No se pudo mover %s a la papelera de reciclaje, así que sigue en su sitio.', name);
   if (code === 'in-use') return t('Otro programa está usando %s, así que no se tocó.', name);
+  if (code === 'half-written') return halfWritten(message);
   if (code === 'permission-denied') return t('No se puede escribir en %s. Puede que sea de solo lectura.', name);
   if (code === 'not-in-trash') return t('%s ya no está en la papelera de reciclaje.', name);
   if (code === 'unencodable') return t('El texto anterior de %s tiene caracteres que no existen en su codificación, así que no se tocó.', name);

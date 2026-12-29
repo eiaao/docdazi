@@ -225,8 +225,9 @@ impl Services {
         disk::read_text(&file.path)
     }
 
-    /// Writes the file, then keeps the text it replaced as an earlier version. A version that cannot
-    /// be kept does not undo a save that went well.
+    /// Keeps the text that is there as an earlier version, then writes the file: a crash in the middle of that can leave
+    /// half of each (replace.rs). When the last version is too recent, this one goes again after the save. A version
+    /// that cannot be kept does not stop a save.
     fn write_keeping(&self, file: &pathkey::Resolved, text: &str, format: Format, expected: &Expected, based: Based) -> AppResult<Baseline> {
         let now = SystemTime::now();
         let report = |err: AppError| eprintln!("DocDazi: no version kept of {}: {err}", file.path.display());
@@ -235,21 +236,27 @@ impl Services {
             // The save goes on; what is left is told by `take_left`.
             let _ = self.history.clear(&file.key);
         }
-        let replaced = match self.history.due(&file.key, now) {
-            _ if secret => None,
-            // A new file, or one that is not text, has nothing to keep.
-            Ok(true) => disk::read_document(&file.path, None).ok().map(|read| read.text).filter(|old| old != text),
-            Ok(false) => None,
-            Err(err) => {
-                report(err.into());
+        let due = self.history.due(&file.key, now).unwrap_or_else(|err| {
+            report(err.into());
+            true
+        });
+        // A new file, or one that is not text, has nothing to keep.
+        let old = if secret { None } else { disk::read_document(&file.path, None).ok().map(|read| read.text).filter(|old| old != text) };
+        let kept = old.and_then(|old| {
+            self.history.add(&file.key, &old, now).unwrap_or_else(|err| {
+                report(err);
                 None
-            }
-        };
-        let baseline = self.seen.saving(&file.path, based, || disk::write_document(&file.path, text, format, expected))?;
-        if let Some(old) = replaced {
-            self.history.keep(&file.key, &old, now).unwrap_or_else(report);
+            })
+        });
+        let written = self.seen.saving(&file.path, based, || disk::write_document(&file.path, text, format, expected));
+        if let Some(time) = kept {
+            let stays = match &written {
+                Ok(_) => due,
+                Err(err) => err.code == "half-written",
+            };
+            if stays { self.history.trim(&file.key) } else { self.history.forget(&file.key, time) }.unwrap_or_else(report);
         }
-        Ok(baseline)
+        written
     }
 
     #[cfg(test)]
@@ -380,6 +387,33 @@ mod tests {
     }
 
     // W7: two writes to one path at once → one after the other, the later one wins, no half file.
+    /// A crash while the file is written can leave half of each text in it (replace.rs).
+    #[test]
+    fn the_text_from_before_is_a_version_before_the_file_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let services = Services::open(&dir.path().join("data")).unwrap();
+        let path = dir.path().join("a.md");
+        let name = path.to_string_lossy().into_owned();
+        fs::write(&path, "one").unwrap();
+        let key = pathkey::resolve(&name).unwrap().key;
+        let kept = || services.history.versions(&key).unwrap().iter().map(|version| services.history.text(&key, version.time).unwrap()).collect::<Vec<_>>();
+        services.write_document(&name, "two", LineEnding::Lf, &Expected::Any).unwrap();
+        assert_eq!(kept(), ["one"]);
+        // The next save comes too soon for another version, but until it is done there is one.
+        let held = OpenOptions::new().append(true).open(&path).unwrap();
+        std::thread::scope(|scope| {
+            let save = scope.spawn(|| services.write_document(&name, "three", LineEnding::Lf, &Expected::Any).unwrap_err().code);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(!save.is_finished());
+            assert_eq!(kept(), ["two", "one"]);
+            assert_eq!(save.join().unwrap(), "in-use");
+        });
+        assert_eq!(kept(), ["one"]);
+        drop(held);
+        services.write_document(&name, "three", LineEnding::Lf, &Expected::Any).unwrap();
+        assert_eq!((kept(), fs::read_to_string(&path).unwrap().as_str()), (vec!["one".to_string()], "three"));
+    }
+
     #[test]
     fn w7_concurrent_writes_are_serialized() {
         let dir = tempfile::tempdir().unwrap();

@@ -6,7 +6,7 @@ use crate::error::{AppError, AppResult};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -128,20 +128,35 @@ impl History {
 
     /// Keeps `text` as a version, unless it is empty or the same as the newest one.
     pub fn keep(&self, key: &str, text: &str, now: SystemTime) -> AppResult<()> {
+        self.add(key, text, now)?;
+        self.trim(key)
+    }
+
+    /// The same without deleting the oldest. Returns the version, if one was made. It is on the disk afterwards: what it
+    /// is a version of may be written over next (replace.rs).
+    pub fn add(&self, key: &str, text: &str, now: SystemTime) -> AppResult<Option<Moment>> {
         let at = |e| AppError::io_at(e, "history");
         let versions = self.versions(key).map_err(at)?;
         let latest = versions.first().map(|v| v.time);
         if text.is_empty() || latest.map(|time| self.text(key, time)).transpose()?.is_some_and(|last| last == text) {
-            return Ok(());
+            return Ok(None);
         }
         fs::create_dir_all(self.folder(key)).map_err(at)?;
         // Later than the last one even when both are kept within a millisecond.
         let time = moment(now).max(latest.map_or(0, |time| time + 1));
-        fs::write(self.file(key, time), text).map_err(at)?;
-        for old in versions.iter().skip(KEEP - 1) {
-            fs::remove_file(self.file(key, old.time)).map_err(at)?;
+        fs::File::create(self.file(key, time)).and_then(|mut file| file.write_all(text.as_bytes()).and_then(|()| file.sync_all())).map_err(at)?;
+        Ok(Some(time))
+    }
+
+    pub fn trim(&self, key: &str) -> AppResult<()> {
+        for old in self.versions(key).map_err(|e| AppError::io_at(e, "history"))?.iter().skip(KEEP) {
+            self.forget(key, old.time)?;
         }
         Ok(())
+    }
+
+    pub fn forget(&self, key: &str, time: Moment) -> AppResult<()> {
+        fs::remove_file(self.file(key, time)).map_err(|e| AppError::io_at(e, "history"))
     }
 }
 

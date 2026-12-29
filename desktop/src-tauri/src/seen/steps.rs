@@ -101,7 +101,7 @@ fn not_kept(path: &Path) -> AppError {
 
 /// The bytes of a file that has this hash; an error when it has another by now, or is gone.
 fn bytes_of(path: &Path, hash: &str) -> AppResult<Vec<u8>> {
-    let bytes = match fs::read(path) {
+    let bytes = match disk::read_bytes(path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Err(AppError::conflict(None)),
         Err(err) => return Err(AppError::io_at(err, path.display())),

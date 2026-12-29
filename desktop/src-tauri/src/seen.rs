@@ -227,7 +227,10 @@ fn time_of(meta: &fs::Metadata) -> io::Result<u64> {
 }
 
 fn look(path: &Path) -> io::Result<Look> {
-    let mut file = File::open(path)?;
+    disk::reading(path, |file| look_into(file, path))
+}
+
+fn look_into(mut file: File, path: &Path) -> io::Result<Look> {
     let meta = file.metadata()?;
     let (size, mtime) = (meta.len(), time_of(&meta)?);
     if size > READ_LIMIT {

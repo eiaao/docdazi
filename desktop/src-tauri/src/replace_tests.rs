@@ -63,8 +63,6 @@ fn beside_a_writer(rounds: usize, pause: Duration, write: impl Fn(&Path, usize) 
 
 /// The same beside a program that writes the whole file anew, a line longer, and renames it over the old one every
 /// `pause`, as many editors do. A line of its is in all it writes later, unless the app took it out of the file.
-/// On Windows some are lost until the replacing there is done in another way: a file that is held so that nobody
-/// writes to it can still be renamed over.
 fn beside_a_renaming_writer(rounds: usize, pause: Duration, write: impl Fn(&Path, usize) -> crate::error::AppResult<()>) -> usize {
     let dir = tempfile::tempdir().unwrap();
     let (path, temporary) = (dir.path().join("a.md"), dir.path().join("theirs"));
@@ -206,21 +204,165 @@ fn a_file_that_is_read_only_is_said_to_be() {
     restore(&path, 1).unwrap();
 }
 
-/// Windows says "access denied" when a program that has the file open does not let it be replaced.
-#[cfg(windows)]
+/// What a disk that is full or fails leaves: the old text, or the new one beside the file and an error that names it.
+/// `fill` is what fails here.
 #[test]
-fn a_file_another_program_does_not_let_be_replaced_is_said_to_be_in_use() {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+fn an_error_while_writing_leaves_no_mixed_file() {
+    use crate::replace::{fill, write_into};
+    use std::io;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.md");
-    fs::write(&path, "start\n").unwrap();
-    let _held = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(&path).unwrap();
-    for write in [restore, save] {
-        assert_eq!(write(&path, 1).unwrap_err().code, "in-use");
+    let old = "the old text, all of it\n";
+    for new in ["new\n", "a new text that is longer than the old one\n"] {
+        fs::write(&path, old).unwrap();
+        let open = || OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let was = disk::hash(old.as_bytes());
+        // Half of it is written, `times` times.
+        let failing = |times: usize| {
+            let left = std::cell::Cell::new(times);
+            move |file: &mut fs::File, bytes: &[u8]| {
+                if left.get() == 0 {
+                    return fill(file, bytes);
+                }
+                left.set(left.get() - 1);
+                fill(file, &bytes[..bytes.len() / 2])?;
+                Err(io::ErrorKind::StorageFull.into())
+            }
+        };
+        assert_eq!(write_into(open(), &path, new.as_bytes(), &was, failing(1)).unwrap_err().code, "io");
+        assert_eq!(everything(dir.path()), old);
+        let err = write_into(open(), &path, new.as_bytes(), &was, failing(2)).unwrap_err();
+        assert_eq!((err.code, err.message.as_str()), ("half-written", "a (2).md"));
+        assert_eq!(fs::read_to_string(dir.path().join("a (2).md")).unwrap(), new);
+        fs::remove_file(dir.path().join("a (2).md")).unwrap();
+        fs::write(&path, old).unwrap();
+        write_into(open(), &path, new.as_bytes(), &was, fill).unwrap();
+        assert_eq!(everything(dir.path()), new);
+        // Another text than was meant.
+        assert_eq!(write_into(open(), &path, b"x", &was, fill).unwrap_err().code, "conflict");
+        assert_eq!(everything(dir.path()), new);
     }
-    assert_eq!(crate::replace::remove(&path, &disk::hash(b"start\n")).unwrap_err().code, "in-use");
-    assert_eq!(everything(dir.path()), "start\n");
+}
+
+/// As a program inside WSL can: the text went into a file without a name, and theirs is untouched.
+#[cfg(unix)]
+#[test]
+fn a_file_that_is_renamed_over_while_it_is_written_is_a_conflict() {
+    use crate::replace::{fill, write_into};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.md");
+    fs::write(&path, "old\n").unwrap();
+    let file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+    let done = write_into(file, &path, b"new\n", &disk::hash(b"old\n"), |file, bytes| {
+        fs::write(dir.path().join("theirs"), "theirs\n")?;
+        fs::rename(dir.path().join("theirs"), &path)?;
+        fill(file, bytes)
+    });
+    assert_eq!(done.unwrap_err().code, "conflict");
+    assert_eq!(everything(dir.path()), "theirs\n");
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use crate::replace::{remove, write_into};
+    use std::os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle};
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
+    use windows_sys::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_READ, PAGE_READONLY};
+
+    fn start() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        fs::write(&path, "start\n").unwrap();
+        (dir, path)
+    }
+
+    /// A program that only reads is in nobody's way, unless it lets nobody write.
+    #[test]
+    fn a_file_another_program_reads() {
+        let (dir, path) = start();
+        let reader = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(&path).unwrap();
+        for write in [restore, save] {
+            write(&path, 1).unwrap();
+        }
+        assert_eq!(remove(&path, &disk::hash(b"start 1\n")).unwrap_err().code, "in-use");
+        drop(reader);
+        let reader = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&path).unwrap();
+        for write in [restore, save] {
+            assert_eq!(write(&path, 2).unwrap_err().code, "in-use");
+        }
+        assert_eq!(everything(dir.path()), "start 1\n");
+        drop(reader);
+        // The name goes though one still reads it.
+        let _reader = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).open(&path).unwrap();
+        remove(&path, &disk::hash(b"start 1\n")).unwrap();
+        assert!(!path.exists());
+    }
+
+    /// It cannot get shorter then. The new text was written by that time: the old one is back.
+    #[test]
+    fn a_file_another_program_has_mapped() {
+        let (dir, path) = start();
+        let file = fs::File::open(&path).unwrap();
+        let (mapping, view) = unsafe {
+            let mapping = CreateFileMappingW(file.as_raw_handle(), std::ptr::null(), PAGE_READONLY, 0, 0, std::ptr::null());
+            (mapping, MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0))
+        };
+        assert!(!view.Value.is_null());
+        assert_eq!(disk::overwrite(&path, &disk::hash(b"start\n"), b"new\n").unwrap_err().code, "in-use");
+        assert_eq!(everything(dir.path()), "start\n");
+        unsafe {
+            UnmapViewOfFile(view);
+            CloseHandle(mapping);
+        }
+        disk::overwrite(&path, &disk::hash(b"start\n"), b"new\n").unwrap();
+        assert_eq!(everything(dir.path()), "new\n");
+    }
+
+    /// Other streams, attributes and the date it was made.
+    #[test]
+    fn what_else_a_file_has_stays_with_it() {
+        let (_dir, path) = start();
+        let stream = format!("{}:mine", path.display());
+        fs::write(&stream, "theirs").unwrap();
+        let made = fs::metadata(&path).unwrap().creation_time();
+        std::thread::sleep(Duration::from_millis(30));
+        for write in [restore, save] {
+            write(&path, 1).unwrap();
+            assert_eq!(fs::read_to_string(&stream).unwrap(), "theirs");
+            assert_eq!(fs::metadata(&path).unwrap().creation_time(), made);
+        }
+    }
+
+    /// What the app reads while a DocDazi writes: all of one text or all of the other, and no error.
+    #[test]
+    fn a_reader_waits_for_the_one_that_writes() {
+        let (_dir, path) = start();
+        let (one, other) = ("one\n".repeat(50_000), "other\n".repeat(50_000));
+        fs::write(&path, &one).unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| while !done.load(Ordering::Relaxed) {
+                let text = disk::read_document(&path, None).unwrap().text;
+                assert!(text == one || text == other, "{} long", text.len());
+                assert!(disk::stat(&path).unwrap().is_some());
+            });
+            for _ in 0..100 {
+                for (was, new) in [(&one, &other), (&other, &one)] {
+                    disk::overwrite(&path, &disk::hash(was.as_bytes()), new.as_bytes()).unwrap();
+                }
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+        // Not while it is in the middle of it.
+        let file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        write_into(file, &path, b"new\n", &disk::hash(one.as_bytes()), |file, bytes| {
+            assert_eq!(fs::read(&path).unwrap_err().raw_os_error(), Some(33));
+            crate::replace::fill(file, bytes)
+        }).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new\n");
+    }
 }
 
 /// Deleting is no different: a restored file that is taken back may just be written to.
@@ -248,4 +390,36 @@ fn a_file_that_is_written_to_while_it_is_deleted_stays() {
         assert_eq!(everything(dir.path()), if done.is_err() || written { "made\ntheirs\n" } else { "" }, "round {round}: {done:?}");
     }
     assert!(deleted > 0);
+}
+
+/// Tags and other extended attributes, the quarantine mark, the access list and the creation date.
+#[cfg(target_os = "macos")]
+#[test]
+fn what_else_a_file_has_stays_with_it() {
+    use std::os::macos::fs::FileTimesExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.md");
+    let run = |tool: &str, arguments: &[&str]| {
+        let out = std::process::Command::new(tool).args(arguments).arg(&path).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    fs::write(&path, "start\n").unwrap();
+    run("/usr/bin/xattr", &["-w", "user.mine", "theirs"]);
+    run("/usr/bin/xattr", &["-w", "com.apple.quarantine", "0081;5f000000;Safari;ABC"]);
+    run("/bin/chmod", &["+a", "everyone allow read"]);
+    let born = std::time::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+    fs::File::open(&path).unwrap().set_times(fs::FileTimes::new().set_created(born)).unwrap();
+    // exFAT and FAT have no access lists.
+    let list = run("/bin/ls", &["-le"]).lines().nth(1).map(str::to_string);
+    for write in [restore, save] {
+        write(&path, 7).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "start 7\n");
+        assert_eq!(run("/usr/bin/xattr", &["-p", "user.mine"]), "theirs\n");
+        assert_eq!(run("/usr/bin/xattr", &["-p", "com.apple.quarantine"]), "0081;5f000000;Safari;ABC\n");
+        assert_eq!(run("/bin/ls", &["-le"]).lines().nth(1).map(str::to_string), list);
+        let meta = fs::metadata(&path).unwrap();
+        assert_eq!(meta.created().unwrap(), born);
+        assert!(meta.modified().unwrap().elapsed().unwrap() < Duration::from_secs(5));
+    }
+    assert_eq!(everything(dir.path()), "start 7\n");
 }

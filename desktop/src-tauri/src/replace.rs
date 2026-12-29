@@ -1,12 +1,16 @@
-//! Putting a file in the place of another without losing what a third program writes to that one meanwhile.
+//! Putting other text in a file without losing what a third program writes to it meanwhile. When that one was first,
+//! nothing is written and it is a conflict.
 //!
-//! Between looking at a file and renaming another over it there is always a moment. What closes it:
+//! - Windows, on every disk: the text is written into the file itself. From before it is compared until it is written
+//!   nobody else can write to the file, rename it or put another at its name, and it is not to be had while a program has
+//!   it open for writing. Who reads it in the moment of writing is refused (`disk::reading` tries again). An error while
+//!   writing brings the old text back; what a crash or a power cut leaves half done is in the version history, which
+//!   gets the old text before (services.rs). Files with keys have no history, and what is not text has none.
+//!   Programs inside WSL do not know of all this for files on `\\wsl$`: what one writes there between the comparison and
+//!   the writing, about a millisecond, is lost, and one that reads just then can get half of each.
 //! - macOS: the two files are swapped, and the one that was displaced is looked at afterwards, once no program has it
 //!   open for writing any more. When it is not the one that was meant, they are swapped back; at once when another
 //!   file had been renamed over it, or a program that reads the file meanwhile goes on without what was in that one.
-//! - Windows: from the look until the replacement the file is held so that nobody else can write to it, and that is
-//!   refused while somebody has it open for writing. Only where a file cannot be replaced while it is held (FAT, some
-//!   network drives) is it let go right before.
 //! - Where files cannot be swapped (anything but APFS; other systems): the old one is set aside and looked at before
 //!   the new one takes its place, which must be free. When it is not the one that was meant it goes back, or beside
 //!   the file when its place is taken. exFAT has no way to take a place only when it is free: there a file that is
@@ -14,9 +18,10 @@
 
 use crate::disk;
 use crate::error::{AppError, AppResult};
+use crate::pathkey;
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read};
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -60,6 +65,7 @@ fn same(file: File, path: &Path, was: &str) -> AppResult<()> {
     if now.hash == was { Ok(()) } else { Err(AppError::conflict(Some(now))) }
 }
 
+#[cfg(unix)]
 fn same_at(path: &Path, was: &str) -> AppResult<()> {
     match File::open(path) {
         Ok(file) => same(file, path, was),
@@ -81,12 +87,7 @@ pub fn replace(target: &Path, bytes: &[u8], was: Option<&str>) -> AppResult<()> 
             }
         });
     };
-    same_at(target, was)?;
-    // Renaming over a file works wherever its folder is writable, even when this user may not
-    // write the file itself (read-only, someone else's). Opening it for writing asks the OS.
-    patiently(|| OpenOptions::new().write(true).open(target)).map_err(|err| refused(err, target))?;
-    let new = write_beside(target, bytes).map_err(at)?;
-    system::put(&new, target, was, bytes)
+    system::put(target, bytes, was)
 }
 
 /// Deletes a file with this content.
@@ -94,32 +95,15 @@ pub fn remove(path: &Path, was: &str) -> AppResult<()> {
     system::remove(path, was)
 }
 
-/// What it is that does not let a file be written, replaced or deleted.
+/// What it is that does not let a file be written or deleted.
 fn refused(err: io::Error, path: &Path) -> AppError {
-    let denied = err.kind() == io::ErrorKind::PermissionDenied;
-    let read_only = denied && fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly());
-    // Windows also says "access denied" when a program has the file open and does not let it go.
-    if cfg!(windows) && denied && !read_only && OpenOptions::new().write(true).open(path).is_ok() {
-        return AppError::new("in-use", path.display().to_string());
-    }
+    let read_only = err.kind() == io::ErrorKind::PermissionDenied && fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly());
     let error = AppError::io_at(err, path.display());
     AppError { read_only: error.read_only || read_only, ..error }
 }
 
-/// Tries again for a moment while another program has the file. Only Windows says so.
-fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    let since = Instant::now();
-    loop {
-        match attempt() {
-            Err(err) if AppError::is_in_use(&err) && since.elapsed() < PATIENCE => std::thread::sleep(Duration::from_millis(5)),
-            other => return other,
-        }
-    }
-}
-
 /// Gives a file whose text would be lost a name of its own beside `target`: `plan (2).md`.
-#[cfg_attr(windows, allow(dead_code))]
-fn keep_beside(file: &Path, target: &Path) -> AppResult<()> {
+fn keep_beside(file: &Path, target: &Path) -> AppResult<PathBuf> {
     let (stem, extension) = (target.file_stem().unwrap_or_default(), target.extension());
     for number in 2.. {
         let mut name = OsString::from(stem);
@@ -132,10 +116,70 @@ fn keep_beside(file: &Path, target: &Path) -> AppResult<()> {
         match disk::rename_new(file, &to) {
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
             // Then it stays under the name it has: better than nowhere.
-            other => return other.map_err(|e| AppError::io_at(e, file.display())),
+            other => return other.map(|()| to).map_err(|e| AppError::io_at(e, file.display())),
         }
     }
     unreachable!("there is always a next number")
+}
+
+/// Whether the file at `path` is this one, and not one that was renamed over it.
+fn is_at(file: &File, path: &Path) -> io::Result<bool> {
+    match File::open(path) {
+        Ok(there) => Ok(pathkey::file_id(&there)? == pathkey::file_id(file)?),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// Writes `bytes` over the text with the hash `was` in the open file, which is or was at `target`. All that can fail
+/// is `fill`, and then the old text is written back.
+#[cfg(any(windows, test))]
+fn write_into(mut file: File, target: &Path, bytes: &[u8], was: &str, fill: impl Fn(&mut File, &[u8]) -> io::Result<()>) -> AppResult<()> {
+    let at = |e| AppError::io_at(e, target.display());
+    // Who reads it now is refused for a moment instead of getting half of each. Not every disk can do it.
+    if let Err(TryLockError::WouldBlock) = file.try_lock() {
+        return Err(AppError::new("in-use", target.display().to_string()));
+    }
+    let mut old = Vec::new();
+    file.read_to_end(&mut old).map_err(at)?;
+    file.rewind().map_err(at)?;
+    same(file.try_clone().map_err(at)?, target, was)?;
+    let written = fill(&mut file, bytes).and_then(|()| {
+        // The text is whole again; it is not on the disk yet. Where there was no lock this fails.
+        let _ = file.unlock();
+        file.sync_all()
+    });
+    if let Err(err) = written {
+        return Err(match fill(&mut file, &old).and_then(|()| file.sync_all()) {
+            Ok(()) => at(err),
+            Err(_) => half_written(target, bytes),
+        });
+    }
+    // One was renamed over it all the same (WSL): this text went into a file without a name.
+    if is_at(&file, target).map_err(at)? { Ok(()) } else { Err(AppError::conflict(disk::stat(target)?)) }
+}
+
+/// Makes room first, while the old text is whole, and lets go of it last: then there is room for going back too.
+#[cfg(any(windows, test))]
+fn fill(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    let size = bytes.len() as u64;
+    if size > file.metadata()?.len() {
+        file.set_len(size)?;
+    }
+    file.rewind()?;
+    file.write_all(bytes)?;
+    file.set_len(size)
+}
+
+/// Neither text is whole in the file. The new one gets a name beside it, which is the message.
+#[cfg(any(windows, test))]
+fn half_written(target: &Path, bytes: &[u8]) -> AppError {
+    let beside = write_beside(target, bytes).map_err(AppError::from).and_then(|file| keep_beside(&file, target));
+    let name = beside.map(|path| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    AppError::new("half-written", name.unwrap_or_else(|err| {
+        eprintln!("DocDazi: {}: {err}", target.display());
+        String::new()
+    }))
 }
 
 /// The file at `target` when it has the content with this hash, and is still there after that was read.
@@ -150,16 +194,14 @@ fn looked_at(target: &Path, was: &str) -> AppResult<File> {
     if is_at(&file, target).map_err(at)? { Ok(file) } else { Err(AppError::conflict(disk::stat(target)?)) }
 }
 
-/// Whether the file at `path` is this one, and not one that was renamed over it.
+/// The new file, still beside `target`, once that is one that may be replaced.
 #[cfg(unix)]
-fn is_at(file: &File, path: &Path) -> io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-    let this = file.metadata()?;
-    match fs::metadata(path) {
-        Ok(there) => Ok((there.dev(), there.ino()) == (this.dev(), this.ino())),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(err),
-    }
+fn prepared(target: &Path, bytes: &[u8], was: &str) -> AppResult<PathBuf> {
+    same_at(target, was)?;
+    // Renaming over a file works wherever its folder is writable, even when this user may not
+    // write the file itself (read-only, someone else's). Opening it for writing asks the OS.
+    OpenOptions::new().write(true).open(target).map_err(|err| refused(err, target))?;
+    write_beside(target, bytes).map_err(|e| AppError::io_at(e, target.display()))
 }
 
 /// On a disk that cannot swap two: what is there is set aside and looked at, and the new file takes a place that is
@@ -180,14 +222,18 @@ fn put_in(new: &Path, target: &Path, was: &str) -> AppResult<()> {
         Err(err) => return Err(unused(at(err))),
     }
     let back = |err| {
-        disk::rename_new(&aside, target).or_else(|_| keep_beside(&aside, target))?;
+        disk::rename_new(&aside, target).or_else(|_| keep_beside(&aside, target).map(drop))?;
         Err(unused(err))
     };
     if let Err(err) = same_at(&aside, was) {
         return back(err);
     }
     match disk::rename_new(new, target) {
-        Ok(()) => discard(&aside, target, was),
+        Ok(()) => {
+            #[cfg(target_os = "macos")]
+            system::copy_access(&aside, target);
+            discard(&aside, target, was)
+        }
         // Another program was first, and has replaced the one that is aside, as it meant to.
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
             let _ = fs::remove_file(new);
@@ -212,7 +258,8 @@ fn discard(aside: &Path, target: &Path, was: &str) -> AppResult<()> {
 #[cfg(target_os = "macos")]
 mod system {
     use super::*;
-    use std::io::Write;
+    use std::fs::FileTimes;
+    use std::os::macos::fs::FileTimesExt;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
 
@@ -220,8 +267,10 @@ mod system {
         AppError::new("in-use", path.display().to_string())
     }
 
-    pub fn put(new: &Path, target: &Path, was: &str, bytes: &[u8]) -> AppResult<()> {
+    pub fn put(target: &Path, bytes: &[u8], was: &str) -> AppResult<()> {
         let at = |e| AppError::io_at(e, target.display());
+        let new = &prepared(target, bytes, was)?;
+        dress(new, target);
         let unused = |err| {
             let _ = fs::remove_file(new);
             err
@@ -241,6 +290,7 @@ mod system {
         }
         // `new` is the displaced file from here on.
         let old = new;
+        copy_access(old, target);
         // Another was renamed over it in between. It goes back at once: who reads the file now goes on without it.
         if !is_at(&looked, old).map_err(at)? {
             put_back(old, target, bytes)?;
@@ -258,6 +308,62 @@ mod system {
         }
     }
 
+    /// Gives a new file what else the old one has: Finder tags and other extended attributes, and the date it was made.
+    /// The text is written without them too.
+    fn dress(new: &Path, old: &Path) {
+        let copied = copy_attributes(old, new)
+            .and_then(|()| copy_quarantine(old, new))
+            .and_then(|()| File::open(new)?.set_times(FileTimes::new().set_created(fs::metadata(old)?.created()?)));
+        if let Err(err) = copied {
+            eprintln!("DocDazi: {}: attributes or date not kept: {err}", old.display());
+        }
+    }
+
+    /// Not before the new file has its name, or it could keep that one from being deleted.
+    pub fn copy_access(old: &Path, new: &Path) {
+        let copied = name(old).and_then(|old| Ok((old, name(new)?))).and_then(|(old, new)| unsafe {
+            // Null where it has none.
+            let list = acl_get_file(old.as_ptr(), ACL_TYPE_EXTENDED);
+            let done = list.is_null() || acl_set_file(new.as_ptr(), ACL_TYPE_EXTENDED, list) == 0;
+            let err = io::Error::last_os_error();
+            acl_free(list);
+            if done { Ok(()) } else { Err(err) }
+        });
+        if let Err(err) = copied {
+            eprintln!("DocDazi: {}: access list not kept: {err}", new.display());
+        }
+    }
+
+    /// <sys/acl.h>. `copyfile` can do it too, but writes the quarantine mark anew.
+    const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
+    unsafe extern "C" {
+        fn acl_get_file(path: *const libc::c_char, kind: libc::c_int) -> *mut libc::c_void;
+        fn acl_set_file(path: *const libc::c_char, kind: libc::c_int, list: *mut libc::c_void) -> libc::c_int;
+        fn acl_free(list: *mut libc::c_void) -> libc::c_int;
+    }
+
+    fn copy_attributes(from: &Path, to: &Path) -> io::Result<()> {
+        let (from, to) = (name(from)?, name(to)?);
+        if unsafe { libc::copyfile(from.as_ptr(), to.as_ptr(), std::ptr::null_mut(), libc::COPYFILE_XATTR) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+
+    /// `copyfile` writes another time and program into that mark.
+    fn copy_quarantine(from: &Path, to: &Path) -> io::Result<()> {
+        let (from, to, mark) = (name(from)?, name(to)?, c"com.apple.quarantine".as_ptr());
+        let size = unsafe { libc::getxattr(from.as_ptr(), mark, std::ptr::null_mut(), 0, 0, 0) };
+        if size <= 0 {
+            return Ok(());
+        }
+        let mut bytes = vec![0u8; size as usize];
+        unsafe {
+            libc::removexattr(to.as_ptr(), mark, 0);
+            if libc::getxattr(from.as_ptr(), mark, bytes.as_mut_ptr().cast(), bytes.len(), 0, 0) == size && libc::setxattr(to.as_ptr(), mark, bytes.as_ptr().cast(), bytes.len(), 0, 0) == 0 {
+                return Ok(());
+            }
+        }
+        Err(io::Error::last_os_error())
+    }
+
     pub fn remove(path: &Path, was: &str) -> AppResult<()> {
         let at = |e| AppError::io_at(e, path.display());
         same_at(path, was)?;
@@ -266,7 +372,7 @@ mod system {
         match last_look(&aside, path, was) {
             Ok(()) => fs::remove_file(&aside).map_err(at),
             Err(err) => {
-                disk::rename_new(&aside, path).or_else(|_| keep_beside(&aside, path))?;
+                disk::rename_new(&aside, path).or_else(|_| keep_beside(&aside, path).map(drop))?;
                 Err(err)
             }
         }
@@ -287,7 +393,7 @@ mod system {
         let at = |e| AppError::io_at(e, target.display());
         if swap(old, target).is_err() {
             // Gone since: then it is free.
-            return disk::rename_new(old, target).or_else(|_| keep_beside(old, target));
+            return disk::rename_new(old, target).or_else(|_| keep_beside(old, target).map(drop));
         }
         let ours = old;
         if !is_written_to(ours).map_err(at)? {
@@ -304,7 +410,7 @@ mod system {
                 return fs::remove_file(ours).map_err(at);
             }
         }
-        keep_beside(ours, target)
+        keep_beside(ours, target).map(drop)
     }
 
     /// Only APFS. Others have no swap, or say so and lose the names of the files (FAT32 in macOS 27).
@@ -415,49 +521,44 @@ mod system {
 #[cfg(windows)]
 mod system {
     use super::*;
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfo, FileDispositionInfoEx, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO,
+        FILE_DISPOSITION_INFO_EX, FILE_SHARE_READ,
+    };
 
-    /// While this handle is open others may read the file, rename and delete it, but not write to it. It is not to be
-    /// had while one of them can.
-    fn hold(path: &Path) -> io::Result<File> {
-        OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).open(path)
+    /// While this handle is open others can read the file, but not write to it, rename it, delete it or put another at
+    /// its name. It is not to be had while one of them can; most only take a moment.
+    fn hold(path: &Path, access: u32) -> AppResult<File> {
+        let since = Instant::now();
+        loop {
+            match OpenOptions::new().access_mode(access).share_mode(FILE_SHARE_READ).open(path) {
+                Ok(file) => return Ok(file),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Err(AppError::conflict(None)),
+                // "Access denied" is also what it says of one that is just being replaced.
+                Err(err) if (AppError::is_in_use(&err) || err.kind() == io::ErrorKind::PermissionDenied) && since.elapsed() < PATIENCE => std::thread::sleep(Duration::from_millis(5)),
+                Err(err) => return Err(refused(err, path)),
+            }
+        }
     }
 
-    pub fn put(new: &Path, target: &Path, was: &str, _bytes: &[u8]) -> AppResult<()> {
-        let done = held(target, was, || fs::rename(new, target));
-        if done.is_err() {
-            let _ = fs::remove_file(new);
-        }
-        done
+    pub fn put(target: &Path, bytes: &[u8], was: &str) -> AppResult<()> {
+        write_into(hold(target, GENERIC_READ | GENERIC_WRITE)?, target, bytes, was, fill)
     }
 
     pub fn remove(path: &Path, was: &str) -> AppResult<()> {
-        held(path, was, || fs::remove_file(path))
-    }
-
-    /// Runs `change` while nobody can write to the file, after a look at what it is.
-    fn held(path: &Path, was: &str, change: impl Fn() -> io::Result<()>) -> AppResult<()> {
         let at = |e| AppError::io_at(e, path.display());
-        let since = Instant::now();
-        loop {
-            let file = match patiently(|| hold(path)) {
-                Ok(file) => file,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => return Err(AppError::conflict(None)),
-                Err(err) => return Err(at(err)),
-            };
-            same(file.try_clone().map_err(at)?, path, was)?;
-            let done = change().or_else(|_| {
-                // Not every disk replaces a file that is open.
-                drop(file);
-                change()
-            });
-            match done {
-                // A virus scanner or an indexer may be looking at one of the two.
-                Err(err) if (AppError::is_in_use(&err) || err.kind() == io::ErrorKind::PermissionDenied) && since.elapsed() < PATIENCE => std::thread::sleep(Duration::from_millis(10)),
-                other => return other.map_err(|err| refused(err, path)),
-            }
+        let file = hold(path, GENERIC_READ | DELETE)?;
+        same(file.try_clone().map_err(at)?, path, was)?;
+        let mark = |class, info: *const std::ffi::c_void, size| unsafe { SetFileInformationByHandle(file.as_raw_handle(), class, info, size as u32) } != 0;
+        // The name goes at once, also when another program is reading the file. Not every disk can do that.
+        let at_once = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS };
+        let once_closed = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+        if mark(FileDispositionInfoEx, (&raw const at_once).cast(), size_of_val(&at_once)) || mark(FileDispositionInfo, (&raw const once_closed).cast(), size_of_val(&once_closed)) {
+            return Ok(());
         }
+        Err(refused(io::Error::last_os_error(), path))
     }
 }
 
@@ -465,8 +566,8 @@ mod system {
 mod system {
     use super::*;
 
-    pub fn put(new: &Path, target: &Path, was: &str, _bytes: &[u8]) -> AppResult<()> {
-        put_in(new, target, was)
+    pub fn put(target: &Path, bytes: &[u8], was: &str) -> AppResult<()> {
+        put_in(&prepared(target, bytes, was)?, target, was)
     }
 
     pub fn remove(path: &Path, was: &str) -> AppResult<()> {

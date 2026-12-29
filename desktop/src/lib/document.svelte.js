@@ -10,9 +10,13 @@ export const AUTOSAVE_DELAY = 900;
 export const RECOVERY_IDLE = 1000;
 export const RECOVERY_MAX = 5000;
 
+/** Not even the old text could be written back. `beside` is the name of the file the new one is in, if there is one. */
+export const halfWritten = (beside) => beside ? t('La escritura falló y el archivo quedó a medias. El texto nuevo está entero en %s.', beside) : t('La escritura falló y el archivo quedó a medias.');
+
 /** A failure to write a file, in plain words where they are known. */
 export function notSaved(error) {
   const why = {
+    'half-written': halfWritten(error?.message),
     'in-use': t('Otro programa está usando el archivo, así que no se guardó. Inténtalo de nuevo cuando termine.'),
     'permission-denied': error?.readOnly ? t('El archivo es de solo lectura, así que no se guardó.') : t('No tienes permiso para escribir ahí, así que no se guardó.'),
   }[error?.code];

@@ -298,14 +298,16 @@ test('what cannot be done is said, and all stays as it was', async ({ app, page 
   await whole(page).click();
   await expect(toast(page)).toHaveText('other.md was left as it is: another file has that name already.');
   await app.open('/w/n.md');
-  for (const [code, told] of [
+  for (const [code, told, message = 'The disk said something.'] of [
     ['permission-denied', 'n.md cannot be written to. It may be read-only.'],
     ['in-use', 'Another program is using n.md, so nothing was done.'],
     ['not-trashed', 'n.md could not be moved to the Recycle Bin, so it is still where it was.'],
+    ['half-written', 'Writing failed and left the file half done.', ''],
+    ['half-written', 'Writing failed and left the file half done. The new text is whole in n (2).md.', 'n (2).md'],
     // Nothing better is known.
     ['io', 'Could not change n.md: The disk said something.'],
   ]) {
-    await page.evaluate((given) => { window.docdazi.platform.failNext('restore_file', given, { message: 'The disk said something.' }); }, code);
+    await page.evaluate(([given, message]) => { window.docdazi.platform.failNext('restore_file', given, { message }); }, [code, message]);
     await whole(page).click();
     await expect(toast(page)).toHaveText(told);
   }
@@ -410,12 +412,13 @@ test('a save that does not go through says why in plain words, and the text stay
     ['in-use', undefined, 'Another program is using the file, so it was not saved. Try again when it is done.', '另一个程序正在使用这个文件，所以没有保存，等它用完再试'],
     ['permission-denied', true, 'The file is read-only, so it was not saved.', '这个文件是只读的，所以没有保存'],
     ['permission-denied', undefined, 'You are not allowed to write there, so it was not saved.', '你没有权限写入那里，所以没有保存'],
+    ['half-written', undefined, 'Writing failed and left the file half done. The new text is whole in a (2).md.', '写到一半出错，文件不完整了。新内容完整地存在 a (2).md 里'],
   ]) {
     for (const [i, language] of ['en', 'zh-Hans'].entries()) {
       await page.evaluate(([value, ...given]) => {
         window.docdazi.workbench.prefs.update({ language: value });
         window.docdazi.platform.failNext('write_document', given[0], given[1]);
-      }, [language, code, { message: raw, readOnly }]);
+      }, [language, code, { message: code === 'half-written' ? 'a (2).md' : raw, readOnly }]);
       await page.keyboard.press(`${mod}+s`);
       await expect(toast(page)).toHaveText(told[i]);
       expect((await app.tabs())[0].dirty).toBe(true);

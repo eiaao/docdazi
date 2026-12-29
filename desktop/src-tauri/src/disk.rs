@@ -11,9 +11,13 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub const MAX_TEXT: u64 = 5_000_000;
+/// How long a read waits for a DocDazi that is writing into the file.
+const PATIENCE: Duration = Duration::from_millis(250);
+/// The pieces of one write come closer together than this.
+const SETTLED: Duration = Duration::from_millis(50);
 /// A log can grow without limit; what matters is its end.
 pub const LOG_TAIL: u64 = 2_000_000;
 
@@ -143,6 +147,49 @@ pub fn is_log(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("log"))
 }
 
+/// Reads a file of the user's. On Windows a DocDazi that writes into it (replace.rs) refuses this for a moment; on
+/// `\\wsl$` it cannot, and the file is read once nothing has been written to it for a moment.
+pub fn reading<T>(path: &Path, read: impl Fn(File) -> io::Result<T>) -> io::Result<T> {
+    if cfg!(windows) { read_whole(path, pathkey::is_in_wsl(path), read) } else { read(File::open(path)?) }
+}
+
+fn read_whole<T>(path: &Path, waits: bool, read: impl Fn(File) -> io::Result<T>) -> io::Result<T> {
+    let since = Instant::now();
+    // ERROR_LOCK_VIOLATION.
+    let is_locked = |err: &io::Error| cfg!(windows) && err.raw_os_error() == Some(33);
+    loop {
+        let file = File::open(path)?;
+        let written = file.metadata()?.modified()?;
+        let settled = !waits || written.elapsed().is_ok_and(|age| age >= SETTLED);
+        if settled || since.elapsed() >= PATIENCE {
+            let looked = file.try_clone()?;
+            match read(file) {
+                Err(err) if is_locked(&err) && since.elapsed() < PATIENCE => {}
+                Ok(_) if waits && since.elapsed() < PATIENCE && looked.metadata()?.modified()? != written => {}
+                done => return done,
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+pub fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    reading(path, |mut file| {
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })
+}
+
+/// Opens a file of any size to copy it.
+pub fn open(path: &Path) -> io::Result<File> {
+    reading(path, |mut file| {
+        file.read_exact(&mut [0; 1]).or_else(|err| if err.kind() == io::ErrorKind::UnexpectedEof { Ok(()) } else { Err(err) })?;
+        file.rewind()?;
+        Ok(file)
+    })
+}
+
 /// The last `LOG_TAIL` bytes of a longer log, starting at a line, and where they are; `None` when
 /// it is not one.
 fn read_log_tail(file: &mut File, path: &Path) -> io::Result<Option<(Vec<u8>, Tail)>> {
@@ -170,19 +217,18 @@ fn viewed_baseline(file: &File) -> io::Result<Baseline> {
 pub fn read_document(path: &Path, known: Option<&Known>) -> AppResult<ReadResult> {
     let at = |e| AppError::io_at(e, path.display());
     pathkey::require_file(path)?;
-    let mut file = File::open(path).map_err(at)?;
     if is_viewed(path) {
-        let baseline = viewed_baseline(&file).map_err(at)?;
+        let baseline = File::open(path).and_then(|file| viewed_baseline(&file)).map_err(at)?;
         return Ok(ReadResult { text: String::new(), line_ending: LineEnding::Lf, encoding: Encoding::Utf8, size: baseline.size, baseline, tail: None });
     }
-    let (bytes, tail) = match read_log_tail(&mut file, path).map_err(at)? {
-        Some((bytes, tail)) => (bytes, Some(tail)),
-        None => {
-            let bytes = read_limited(&mut file).map_err(at)?.ok_or_else(|| AppError::new("too-large", path.display().to_string()))?;
-            (bytes, None)
-        }
-    };
-    let baseline = baseline_of(&file, &bytes).map_err(at)?;
+    let read = reading(path, |mut file| {
+        let (bytes, tail) = match read_log_tail(&mut file, path)? {
+            Some((bytes, tail)) => (Some(bytes), Some(tail)),
+            None => (read_limited(&mut file)?, None),
+        };
+        Ok(bytes.map(|bytes| baseline_of(&file, &bytes).map(|baseline| (bytes, tail, baseline))).transpose()?)
+    });
+    let (bytes, tail, baseline) = read.map_err(at)?.ok_or_else(|| AppError::new("too-large", path.display().to_string()))?;
     let same = known.filter(|known| known.hash == baseline.hash).and_then(|known| Some((known.encoding.decode(&bytes)?, known.encoding)));
     let (text, encoding) = match same.or_else(|| encoding::decode(&bytes)) {
         Some(decoded) => decoded,
@@ -206,20 +252,18 @@ pub fn read_as(text: &str, encoding: Encoding, baseline: Baseline, tail: Option<
 pub fn read_text(path: &Path) -> AppResult<String> {
     let at = |e| AppError::io_at(e, path.display());
     pathkey::require_file(path)?;
-    let bytes = read_limited(&mut File::open(path).map_err(at)?).map_err(at)?.ok_or_else(|| AppError::new("too-large", path.display().to_string()))?;
+    let bytes = reading(path, |mut file| read_limited(&mut file)).map_err(at)?.ok_or_else(|| AppError::new("too-large", path.display().to_string()))?;
     let (text, _) = encoding::decode(&bytes).ok_or_else(|| AppError::new("not-text", path.display().to_string()))?;
     Ok(text.replace("\r\n", "\n"))
 }
 
 /// The file as it is now, or `None` when it does not exist.
 pub fn stat(path: &Path) -> AppResult<Option<Baseline>> {
-    let at = |e| AppError::io_at(e, path.display());
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(at(err)),
-    };
-    stat_open(file, path).map(Some).map_err(at)
+    match reading(path, |file| stat_open(file, path)) {
+        Ok(baseline) => Ok(Some(baseline)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(AppError::io_at(err, path.display())),
+    }
 }
 
 /// The same for an open file, which is or was at `path`.
@@ -383,6 +427,46 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.path().join("notes.txt")).unwrap(), "keep");
         assert_eq!(fs::read_to_string(&target).unwrap(), "new");
         assert_eq!(names(dir.path()), [".x.md.docdazi-tmp", "notes.txt", "x.md"]);
+    }
+
+    // On `\\wsl$` nothing keeps a reader out while another DocDazi writes into the file.
+    #[test]
+    fn a_file_that_is_being_written_is_read_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        fs::write(&path, "old old ").unwrap();
+        let mut halves = 0;
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| for _ in 0..10 {
+                for text in ["new new ", "old old "] {
+                    let mut file = OpenOptions::new().write(true).open(&path).unwrap();
+                    file.write_all(&text.as_bytes()[..4]).unwrap();
+                    std::thread::sleep(Duration::from_millis(15));
+                    file.write_all(&text.as_bytes()[4..]).unwrap();
+                    drop(file);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+            let plain = scope.spawn(|| (0..500).filter(|_| {
+                std::thread::sleep(Duration::from_millis(2));
+                ["new old ", "old new "].contains(&fs::read_to_string(&path).unwrap().as_str())
+            }).count());
+            while !writer.is_finished() {
+                let text = read_whole(&path, true, |mut file| {
+                    let mut text = String::new();
+                    file.read_to_string(&mut text)?;
+                    Ok(text)
+                }).unwrap();
+                assert!(["new new ", "old old "].contains(&text.as_str()), "{text}");
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            halves = plain.join().unwrap();
+        });
+        // Without waiting there is half of each to be read.
+        assert!(halves > 0);
+        let since = Instant::now();
+        read_whole(&path, true, |_| Ok(())).unwrap();
+        assert!(since.elapsed() < Duration::from_millis(100));
     }
 
     // 1.6: a long log shows its last 2 MB from the start of a line, whatever its size, and the

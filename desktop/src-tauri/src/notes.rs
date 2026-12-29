@@ -2,12 +2,12 @@
 //! mention one, new notes, copies, and images kept beside a document
 //! (macOS FolderSearch, WikiLinks, DocumentActions, ReaderStore.saveImage).
 
-use crate::disk::{atomic_replace, Format};
+use crate::disk::{self, atomic_replace, Format};
 use crate::encoding;
 use crate::error::{AppError, AppResult};
 use crate::pathkey;
 use serde::Serialize;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
@@ -32,7 +32,7 @@ fn text_of(path: &Path) -> Option<String> {
         if fs::metadata(path)?.len() > MAX_FILE {
             return Ok(None);
         }
-        let bytes = fs::read(path)?;
+        let bytes = disk::read_bytes(path)?;
         Ok(encoding::decode(&bytes).map(|(text, _)| text))
     };
     read().unwrap_or_else(|err| {
@@ -177,7 +177,7 @@ pub fn duplicate(path: &str, word: &str, text: Option<&str>, format: impl Into<F
     let path = pathkey::normalize(path)?;
     let mut bytes: Box<dyn Read> = match text {
         Some(text) => Box::new(io::Cursor::new(format.into().encode(text)?)),
-        None => Box::new(File::open(&path).map_err(|e| AppError::io_at(e, path.display()))?),
+        None => Box::new(disk::open(&path).map_err(|e| AppError::io_at(e, path.display()))?),
     };
     let (stem, extension) = (stem(&path), path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default());
     let name = |n| if n == 1 { format!("{stem} {word}{extension}") } else { format!("{stem} {word} {n}{extension}") };
@@ -188,7 +188,7 @@ pub fn duplicate(path: &str, word: &str, text: Option<&str>, format: impl Into<F
 /// one copied onto itself, however its name is spelled, stays what it was.
 pub fn copy(from: &str, to: &str) -> AppResult<()> {
     let (from, to) = (pathkey::normalize(from)?, pathkey::normalize(to)?);
-    let file = File::open(&from).map_err(|e| AppError::io_at(e, from.display()))?;
+    let file = disk::open(&from).map_err(|e| AppError::io_at(e, from.display()))?;
     atomic_replace(&to, file, || Ok(())).map_err(|e| AppError::io_at(e, to.display()))
 }
 
