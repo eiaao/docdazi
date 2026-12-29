@@ -2,7 +2,8 @@
 // Each tab keeps its own editor state, mode and scroll; showing a tab swaps them in.
 
 import { undoDepth } from '@codemirror/commands';
-import { createEditor, ownerOf, serializeState, withText } from '../editor.js';
+import { createEditor, ownerOf, serializeState, withSelectionOf, withText } from '../editor.js';
+import { follower } from './caret.js';
 import { outlineOf, renderDiagrams } from '../render.js';
 import { Page } from './parts.js';
 import { drawFile, renderDocument, resolveImages } from './page.js';
@@ -256,19 +257,16 @@ export class PaneView {
     this.render();
   }
 
-  /** The document's text was replaced (reload, external change): a fresh editor state, no history. */
+  /** The document's text was replaced (reload, external change): a fresh editor state, no history, and the caret where it was in the text. */
   documentReplaced(tab, how) {
     if (how) { this.#putBack(tab, how.editor); if (!how.compared) this.wb.act(tab.lines.catchUp()); return; }
+    const { state } = this.editorOf(tab);
     tab.doc.typed = [];
-    tab.editorState = null;
+    tab.editorState = state && withSelectionOf(this.#editorStateOf(tab), state);
     tab.savedEditor = null;
     tab.fitMode();
     if (tab !== this.shown) return;
-    this.#loading = true;
-    tab.editorState = this.#editorStateOf(tab);
-    this.editor.restore(tab.editorState, tab.mode === 'read' ? tab.lastEditMode : tab.mode);
-    this.#loading = false;
-    this.render();
+    this.#showReplaced(tab);
     this.wb.act(tab.lines.catchUp());
   }
 
@@ -279,19 +277,21 @@ export class PaneView {
   #putBack(tab, before) {
     const { doc } = tab;
     tab.fitMode();
+    const { state } = this.editorOf(tab);
     if (before?.state?.doc.toString() === doc.text) {
       // The file may have been closed and opened again since.
-      tab.editorState = ownerOf(before.state) === doc ? before.state : this.editor.revive(serializeState(before.state), doc);
+      tab.editorState = ownerOf(before.state) === doc ? withSelectionOf(before.state, state) : this.editor.revive(serializeState(before.state), doc);
       doc.typed = before.typed;
     }
-    else {
-      const state = tab === this.shown ? this.editor.state : tab.editorState;
-      tab.editorState = state && !doc.readOnly ? withText(state, doc.text) : null;
-    }
-    if (tab !== this.shown) return;
-    const top = tab.mode === 'read' ? 0 : this.editor.topPosition();
-    this.#loading = true;
+    else tab.editorState = state && !doc.readOnly ? withText(state, doc.text) : null;
+    if (tab === this.shown) this.#showReplaced(tab);
+  }
+
+  /** The state with the new text takes the place of the one on screen, and the same lines stay in view. */
+  #showReplaced(tab) {
     tab.editorState ??= this.#editorStateOf(tab);
+    const top = tab.mode === 'read' ? 0 : follower(this.editor.text, tab.editorState.doc.toString())(this.editor.topPosition());
+    this.#loading = true;
     this.editor.restore(tab.editorState, tab.mode === 'read' ? tab.lastEditMode : tab.mode);
     if (top) this.editor.scrollToPosition(top);
     this.#loading = false;

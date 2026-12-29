@@ -139,6 +139,42 @@ final class TakeBackTests: XCTestCase {
 
     private static let three = (old: "one\n\ntwo\n\nthree\n", new: "ONE\n\nTWO\n\nTHREE\n")
 
+    /// Beside the source, after a place, all of the file, taking it back, and another program: typing goes on where it was.
+    func testTheCaretStaysWhereItIsInTheText() async throws {
+        func paragraphs(_ new: Set<Int>) -> String { (1...10).map { "Paragraph \($0) \(new.contains($0) ? "is new" : "as it was").\n" }.joined(separator: "\n") }
+        let old = paragraphs([]), new = paragraphs([2, 8, 10])
+        try await open(old, new)
+        store.setMode(.split)
+        try await show()
+        func at() -> String {
+            let text = editor.string as NSString, caret = editor.selectedRange()
+            return text.substring(with: NSRange(location: text.lineRange(for: NSRange(location: caret.location, length: 0)).location, length: 0).union(caret)) + "|"
+        }
+        editor.setSelectedRange(NSRange(location: (new as NSString).range(of: "Paragraph 5").upperBound, length: 0))
+        try putBack(1)
+        try await onPage()
+        XCTAssertEqual(try text(), paragraphs([2, 10]))
+        XCTAssertEqual(at(), "Paragraph 5|")
+        editor.moveRight(nil)
+        undo()
+        try await onPage()
+        XCTAssertEqual(try text(), new)
+        XCTAssertEqual(at(), "Paragraph 5 |", "where it is now, not where it was before the step")
+        editor.moveLeft(nil)
+        changes.putBack(try XCTUnwrap(changes.files.first))
+        try await onPage()
+        XCTAssertEqual(try text(), old)
+        XCTAssertEqual(at(), "Paragraph 5|")
+        let now = "# Title\n\n" + new + "\nThe end.\n"
+        try folder.write(now, to: "note.md")
+        store.reloadIfChanged()
+        try await waitUntil { self.store.source == now }
+        try await onPage()
+        XCTAssertEqual(at(), "Paragraph 5|")
+        editor.insertText(" typed", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(store.source, now.replacingOccurrences(of: "Paragraph 5", with: "Paragraph 5 typed"))
+    }
+
     func testOnePlaceAfterTheOther() async throws {
         try await open(["note.md": Self.three.old, "other.md": "x\n"], ["note.md": Self.three.new, "other.md": "y\n"], show: "note.md")
         let other = try bytes("other.md")

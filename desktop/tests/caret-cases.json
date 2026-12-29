@@ -1,0 +1,16 @@
+[
+  {"why": "above, below and on both sides of the caret", "before": "one\n\ntwo\n\nth|ree\n\nfour\n\nfive\n", "after": "ONE\nmore\n\ntwo\n\nth|ree\n\nfour\n\nFIVE\n"},
+  {"why": "something new in front of its line", "before": "a\n|b\nc\n", "after": "a\nnew\n|b\nc\n"},
+  {"why": "something new behind its line", "before": "a\nb|\nc\n", "after": "a\nb|\nnew\nc\n"},
+  {"why": "text goes on where it ends", "before": "a\nb|", "after": "a\nb|\nc\n"},
+  {"why": "text goes on behind the last, empty line", "before": "a\n|", "after": "a\n|b\n"},
+  {"why": "its own line has another beginning", "before": "a\nold words he|re\nb\n", "after": "A\nnew words he|re\nB\n"},
+  {"why": "its own line has another end", "before": "a\nhe|re are old\nb\n", "after": "A\nhe|re are new ones\nB\n"},
+  {"why": "what it is in has gone: as far along in what is there now", "before": "a\nlong li|ne\nb\n", "after": "a\nx|\nb\n"},
+  {"why": "its line has gone", "before": "a\ngo|ne\nbb\n", "after": "a\nbb|\n"},
+  {"why": "on an empty line between lines that are there more than once", "before": "x\n\nsame\n\nmark\n|\nsame\n\ny\n", "after": "X\n\nsame\n\nsame\n\nmark\n|\nsame\n\nY\n"},
+  {"why": "all of it is other text", "before": "a\nb\nc|\n", "after": "|"},
+  {"why": "not into the middle of a character", "before": "ab|cd\n", "after": "x|😀\n"},
+  {"why": "after signs of two units", "before": "😀 a\n设计|\nb\n", "after": "😀😀 a\n设计|\nB\n"},
+  {"why": "the same text", "before": "a|b\n", "after": "a|b\n"}
+]

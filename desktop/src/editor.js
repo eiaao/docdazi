@@ -26,6 +26,7 @@ import { yaml } from '@codemirror/legacy-modes/mode/yaml';
 import { search, searchKeymap, openSearchPanel, closeSearchPanel, searchPanelOpen, highlightSelectionMatches, findNext, findPrevious } from '@codemirror/search';
 import { tags } from '@lezer/highlight';
 import { t } from './i18n.svelte.js';
+import { common, follower } from './lib/caret.js';
 import { HIGHLIGHT_LIMIT, languageOf } from './lib/fileTypes.js';
 import { wikiLinks } from './lib/wiki.js';
 
@@ -527,12 +528,15 @@ const fromFile = Annotation.define();
 /** The same state with another text, where only what differs is replaced: the undo history goes on past it. */
 export function withText(state, text) {
   const before = state.doc.toString();
-  const most = Math.min(before.length, text.length);
-  let from = 0;
-  while (from < most && before[from] === text[from]) from++;
-  let same = 0;
-  while (same < most - from && before[before.length - 1 - same] === text[text.length - 1 - same]) same++;
-  return state.update({ changes: { from, to: before.length - same, insert: text.slice(from, text.length - same) }, annotations: [fromFile.of(true), Transaction.addToHistory.of(false), isolateHistory.of('full')] }).state;
+  const { from, same } = common(before, text);
+  return withSelectionOf(state.update({ changes: { from, to: before.length - same, insert: text.slice(from, text.length - same) }, annotations: [fromFile.of(true), Transaction.addToHistory.of(false), isolateHistory.of('full')] }).state, state);
+}
+
+/** `state` with the caret where it is in `other`, a state with another version of the text. */
+export function withSelectionOf(state, other) {
+  const follow = follower(other.doc.toString(), state.doc.toString());
+  const { ranges, mainIndex } = other.selection;
+  return state.update({ selection: EditorSelection.create(ranges.map(({ anchor, head }) => EditorSelection.range(follow(anchor), follow(head))), mainIndex) }).state;
 }
 
 /** The document a state belongs to: what is typed in it goes there. */
@@ -581,6 +585,9 @@ export function createEditor(parent, events) {
     get depth() { return undoDepth(view.state); },
     restore(state, stateMode) {
       mode = stateMode === 'split' ? 'source' : stateMode;
+      // The browser moves its caret to the end when the text it is in goes. That would be taken for a click there.
+      const selection = getSelection();
+      if (view.contentDOM.contains(selection.anchorNode)) selection.removeAllRanges();
       view.setState(state);
       view.dispatch({ effects: lockSlot.reconfigure(lockExtension(locked)) });
       applyMode();

@@ -230,6 +230,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
         if contentVersion != store.contentVersion {
             contentVersion = store.contentVersion
             applying = true
+            let caret = editor.selectedRange(), follow = store.didReplaceDocument ? { _ in 0 } : follower(from: editor.string, to: store.source)
             if typingVersion == store.typingVersion, let storage = editor.textStorage {
                 // Around it the text is the same, so what was typed there can be undone once this was.
                 if let (own, other) = storage.string.stretch(differingFrom: store.source) { storage.replaceCharacters(in: own, with: (store.source as NSString).substring(with: other)) }
@@ -240,7 +241,8 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
                 typingVersion = store.typingVersion
             }
             applying = false
-            editor.setSelectedRange(NSRange(location: 0, length: 0))
+            let start = follow(caret.location)
+            editor.setSelectedRange(NSRange(location: start, length: max(0, follow(NSMaxRange(caret)) - start)))
             styleKey = ""
         }
         let key = "\(store.mode.rawValue)|\(store.fontSize)|\(store.accent)|\(store.isDark)|\(store.fileURL?.path ?? "")|\(store.remoteImagesAllowed)|\(store.kind)|\(store.remoteURL?.absoluteString ?? "")"

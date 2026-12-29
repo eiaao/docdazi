@@ -12,5 +12,5 @@
 
 <div id="toast" role="status" hidden={!visible}>
   <span>{wb.message?.text}</span>
-  {#if wb.message?.action}<button onclick={() => { visible = false; wb.act(wb.message.action.run()); }}>{wb.message.action.label}</button>{/if}
+  {#if wb.message?.action}<button onmousedown={(event) => event.preventDefault()} onclick={() => { visible = false; wb.act(wb.message.action.run()); }}>{wb.message.action.label}</button>{/if}
 </div>
