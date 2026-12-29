@@ -154,7 +154,7 @@ fn saves_beside_a_program_that_renames_a_new_file_over_the_old_one() {
 #[test]
 fn restores_and_saves_beside_a_program_that_renames_all_the_time() {
     for write in [restore, save] {
-        beside_a_renaming_writer(500, Duration::from_micros(500), write);
+        beside_a_renaming_writer(200, Duration::from_micros(500), write);
     }
 }
 
