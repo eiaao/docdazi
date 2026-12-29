@@ -195,7 +195,7 @@ final class MDLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         storage.enumerateAttribute(.mdBlocks, in: line) { value, _, stop in
             if let found = (value as? MDBlockStack)?.items.first(where: { $0.kind == .image }) { image = found; stop.pointee = true }
         }
-        let room = self.room(above: line.location)
+        let room = height(rooms[line.location])
         guard let image else {
             // As TextKit does on its own: no space above the first paragraph of the text.
             guard character > 0 else { return room }
@@ -206,33 +206,42 @@ final class MDLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         return image.imageSize.height * scale + 14
     }
 
-    /// As the paragraph style says; room for what stood after the last paragraph comes on top.
+    /// As the paragraph style says; room for what stood after the paragraph comes on top.
     func layoutManager(_ layoutManager: NSLayoutManager, paragraphSpacingAfterGlyphAt glyphIndex: Int,
                        withProposedLineFragmentRect rect: NSRect) -> CGFloat {
         guard let storage = textStorage else { return 0 }
         let character = min(characterIndexForGlyph(at: glyphIndex), storage.length - 1)
         let spacing = (storage.attribute(.paragraphStyle, at: character, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacing ?? 0
-        guard rooms[storage.length] != nil, NSMaxRange(storage.mutableString.paragraphRange(for: NSRange(location: character, length: 0))) == storage.length else { return spacing }
-        return spacing + room(above: storage.length)
+        guard !roomsAfter.isEmpty else { return spacing }
+        return spacing + height(roomsAfter[NSMaxRange(storage.mutableString.paragraphRange(for: NSRange(location: character, length: 0)))])
     }
 
     /// What is shown above the paragraphs that begin at these characters, from top to bottom. Not part of the text.
     private(set) var rooms: [Int: [EarlierText]] = [:]
+    /// What is shown below the paragraphs that end here: at the end of the page, and in front of a table, where the room
+    /// above a paragraph would be in a cell.
+    private(set) var roomsAfter: [Int: [EarlierText]] = [:]
 
-    func room(above character: Int) -> CGFloat {
-        guard !rooms.isEmpty, let list = rooms[character], let container = textContainers.first else { return 0 }
+    func room(above character: Int) -> CGFloat { height(rooms[character]) + height(roomsAfter[character]) }
+
+    private func height(_ list: [EarlierText]?) -> CGFloat {
+        guard let list, let container = textContainers.first else { return 0 }
         let width = container.size.width - container.lineFragmentPadding * 2
         return MainActor.assumeIsolated { list.reduce(0) { $0 + $1.height(width) } }
     }
 
-    func setRooms(_ new: [Int: [EarlierText]]) {
+    func setRooms(_ new: [Int: [EarlierText]], after: [Int: [EarlierText]]) {
         guard let storage = textStorage else { return }
-        let changed = Set(rooms.keys).union(new.keys).filter { character in
-            guard let a = rooms[character], let b = new[character] else { return true }
-            return !a.elementsEqual(b, by: ===)
+        func changed(_ old: [Int: [EarlierText]], _ new: [Int: [EarlierText]]) -> [Int] {
+            Set(old.keys).union(new.keys).filter { character in
+                guard let a = old[character], let b = new[character] else { return true }
+                return !a.elementsEqual(b, by: ===)
+            }
         }
+        let places = changed(rooms, new) + changed(roomsAfter, after).map { $0 - 1 }
         rooms = new
-        for character in changed where storage.length > 0 {
+        roomsAfter = after
+        for character in places where storage.length > 0 {
             let paragraph = storage.mutableString.paragraphRange(for: NSRange(location: min(character, storage.length - 1), length: 0))
             invalidateLayout(forCharacterRange: paragraph, actualCharacterRange: nil)
         }
@@ -699,7 +708,10 @@ final class MDTextView: NSTextView {
         var rects: [NSRect] = []
         storage.enumerateAttribute(.paragraphStyle, in: range) { value, cell, _ in
             guard let block = (value as? NSParagraphStyle)?.textBlocks.last as? NSTextTableBlock else { return }
-            let glyphs = layout.glyphRange(forCharacterRange: cell, actualCharacterRange: nil)
+            // All of the cell, which is a paragraph: of a part of one, as at the edge of the screen, the answer is wrong.
+            let glyphs = layout.glyphRange(forCharacterRange: storage.mutableString.paragraphRange(for: cell), actualCharacterRange: nil)
+            // One that is not laid out yet would be at the top of the page.
+            layout.ensureLayout(forGlyphRange: glyphs)
             rects.append(layout.boundsRect(for: block, glyphRange: glyphs).offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y))
         }
         return rects
@@ -778,17 +790,35 @@ final class MDTextView: NSTextView {
     // MARK: Earlier text
 
     private func placeEarlier(old: [EarlierText]) {
-        var rooms: [Int: [EarlierText]] = [:]
+        var rooms: [Int: [EarlierText]] = [:], after: [Int: [EarlierText]] = [:]
         for item in earlier {
             switch item.place {
+            case .above(let character) where character > 0 && (character == textStorage?.length || isInTable(character)): after[character, default: []].append(item)
             case .above(let character): rooms[character, default: []].append(item)
             case .cell(let cell, _): rooms[cell.location, default: []].append(item)
             case .row(let cells): for cell in cells { rooms[cell.location, default: []].append(item) }
             }
         }
-        mdLayoutManager?.setRooms(rooms)
+        mdLayoutManager?.setRooms(rooms, after: after)
         for item in old where !earlier.contains(where: { $0 === item }) { item.view.removeFromSuperview() }
         showEarlier()
+    }
+
+    private func isInTable(_ character: Int) -> Bool {
+        (textStorage?.attribute(.paragraphStyle, at: character, effectiveRange: nil) as? NSParagraphStyle)?.textBlocks.last is NSTextTableBlock
+    }
+
+    /// The cells of the first row of a table the page begins with. There is no paragraph in front of it to leave room below.
+    var firstRow: [NSRange]? {
+        guard let storage = textStorage, storage.length > 0, isInTable(0) else { return nil }
+        var cells: [NSRange] = [], next = 0
+        while next < storage.length {
+            let cell = storage.mutableString.paragraphRange(for: NSRange(location: next, length: 0))
+            guard let block = (storage.attribute(.paragraphStyle, at: next, effectiveRange: nil) as? NSParagraphStyle)?.textBlocks.last as? NSTextTableBlock, block.startingRow == 0 else { break }
+            cells.append(cell)
+            next = NSMaxRange(cell)
+        }
+        return cells
     }
 
     /// Puts the views that are near the screen where there is room for them.
@@ -803,7 +833,8 @@ final class MDTextView: NSTextView {
             guard anchor >= near.location, anchor <= NSMaxRange(near), anchor <= storage.length else { item.view.removeFromSuperview(); continue }
             let height = item.height(width)
             // Those below it in the same room.
-            let stack = layout.rooms[anchor] ?? []
+            let isAfter = layout.roomsAfter[anchor]?.contains { $0 === item } == true
+            let stack = (isAfter ? layout.roomsAfter : layout.rooms)[anchor] ?? []
             let below = stack.drop { $0 !== item }.dropFirst().reduce(0) { $0 + $1.height(width) }, above = stack.prefix { $0 !== item }.reduce(0) { $0 + $1.height(width) }
             var frame = NSRect(x: left, y: 0, width: width, height: height)
             switch item.place {
@@ -817,7 +848,7 @@ final class MDTextView: NSTextView {
                 let used = layout.lineFragmentUsedRect(forGlyphAt: layout.glyphIndexForCharacter(at: anchor), effectiveRange: nil)
                 frame = NSRect(x: origin.x + line.minX + container.lineFragmentPadding, y: origin.y + used.minY - below - height,
                                width: line.width - container.lineFragmentPadding * 2, height: height)
-            case .above where anchor == storage.length:
+            case .above where isAfter:
                 frame.origin.y = origin.y + layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: anchor - 1), effectiveRange: nil).maxY - below - height
             case .above:
                 let used = layout.lineFragmentUsedRect(forGlyphAt: layout.glyphIndexForCharacter(at: anchor), effectiveRange: nil)

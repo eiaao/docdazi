@@ -85,13 +85,24 @@ final class EarlierText {
         case .cell: return 2
         }
     }
-    var boxTop: CGFloat { title == nil ? 0 : Self.titleHeight }
+    /// The height of the title, which takes more lines where the column is narrow.
+    private(set) lazy var boxTop: CGFloat = title == nil ? 0 : Self.titleHeight
+    var titleText: NSAttributedString {
+        NSAttributedString(string: title ?? "", attributes: [.font: NSFont.systemFont(ofSize: 12.5), .foregroundColor: NSColor.labelColor])
+    }
+    var titleIndent: CGFloat { if case .row = place { 8 } else { 0 } }
+    private func titleHeight(_ width: CGFloat) -> CGFloat {
+        let text = titleText
+        func height(_ width: CGFloat) -> CGFloat { ceil(text.boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude), options: .usesLineFragmentOrigin).height) }
+        return Self.titleHeight + height(max(40, width - titleIndent - LineButton.around)) - height(.greatestFiniteMagnitude)
+    }
 
     /// How much room it takes in a column of this width.
     func height(_ column: CGFloat) -> CGFloat {
         if let measured, measured.width == column { return measured.height }
         var width = column
         if case .cell(_, let columns) = place { width = column / CGFloat(max(1, columns)) - 28 }
+        if title != nil { boxTop = titleHeight(column) }
         var height = boxTop
         if isOpen {
             container.size.width = max(24, width - inset.width * 2)
@@ -156,8 +167,7 @@ final class EarlierView: NSView {
             button.onFocus = { [weak self] has in (self?.superview as? MDTextView)?.back.reach(has ? self?.earlier : nil) }
             button.isBordered = false
             button.alignment = .left
-            let text = NSAttributedString(string: "  " + title, attributes: [.font: NSFont.systemFont(ofSize: 12.5), .foregroundColor: NSColor.secondaryLabelColor])
-            button.attributedTitle = text
+            button.attributedTitle = earlier.titleText
             button.image = Self.triangle
             button.imagePosition = .imageLeading
             button.setAccessibilityLabel(title)
@@ -184,11 +194,12 @@ final class EarlierView: NSView {
         return true
     }
 
-    override func layout() {
-        super.layout()
+    /// The height it is given is the one the title was measured for.
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
         guard let button else { return }
-        let indent: CGFloat = if case .row = earlier.place { 8 } else { 0 }
-        button.frame = NSRect(x: indent, y: 2, width: min(bounds.width - indent, button.fittingSize.width + 8), height: EarlierText.titleHeight - 6)
+        let indent = earlier.titleIndent
+        button.frame = NSRect(x: indent, y: 2, width: min(bounds.width - indent, ceil(earlier.titleText.size().width) + LineButton.around), height: earlier.boxTop - 6)
     }
 
     @objc private func toggle() { earlier.onToggle() }
@@ -217,8 +228,19 @@ final class EarlierView: NSView {
     }
 }
 
-private final class LineButton: NSButton {
+final class LineButton: NSButton {
+    /// Left and right of the words; on the left is the triangle.
+    static let left: CGFloat = 15, around: CGFloat = 20
     var onFocus: (Bool) -> Void = { _ in }
+    var words: NSRect { NSRect(x: Self.left, y: 2, width: bounds.width - Self.around, height: bounds.height - 2) }
+
+    /// A button wraps its title by rules of its own; the room is measured for these lines.
+    override func draw(_ dirtyRect: NSRect) {
+        if let image { image.draw(in: NSRect(x: 3, y: 6, width: image.size.width, height: image.size.height), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil) }
+        attributedTitle.draw(with: words, options: .usesLineFragmentOrigin)
+    }
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() { bounds.fill() }
     override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
         if accepted { onFocus(true) }

@@ -188,6 +188,63 @@ final class EarlierTextTests: XCTestCase {
         XCTAssertEqual(shown.count, 3)
     }
 
+    /// What went in front of a table has a line of its own above all of it, however narrow its columns are.
+    func testWhatWentBeforeATableStandsAboveIt() async throws {
+        let table = "| A | Somebody responsible | State |\n| --- | --- | --- |\n| x | y | z |\n"
+        for (name, front) in [("text", "Text.\n\n"), ("code", "```swift\nlet a = 1\n```\n\n"), ("table", table + "\n"), ("heading", "# H\n\n"), ("top", "")] {
+            let store = try await open(front + "WENTAWAY entirely.\n\n" + table + "\nEnd.\n", front + table + "\nEnd.\n", name: name + ".md")
+            for width in [800, 380, 260] as [CGFloat] {
+                store.controller.container.frame.size.width = width
+                for open in [false, true] {
+                    if store.showsOriginals != open { store.toggleOriginals() }
+                    settle(store)
+                    let says = "\(name) \(width) \(open)"
+                    checkRoom(says)
+                    XCTAssertEqual(shown.count, 1, says)
+                    let view = try XCTUnwrap(shown.first), column = reader.textContainer!.size.width - reader.textContainer!.lineFragmentPadding * 2
+                    XCTAssertEqual(view.frame.width, column, accuracy: 3, says)
+                    let head = try XCTUnwrap(reader.rects(ofCellsIn: (reader.string as NSString).paragraphRange(for: (reader.string as NSString).range(of: "Somebody", options: .backwards))).first)
+                    if name != "top" { XCTAssertLessThanOrEqual(view.frame.maxY, head.minY + 0.5, says) }
+                    // All of what it says is there to be read.
+                    let line = try XCTUnwrap(view.subviews.first as? LineButton)
+                    XCTAssertGreaterThanOrEqual(line.words.height, line.attributedTitle.boundingRect(with: NSSize(width: line.words.width, height: 1000), options: .usesLineFragmentOrigin).height, says)
+                    XCTAssertTrue(view.bounds.contains(line.frame), says)
+                    XCTAssertEqual(line.frame.height > 20, width == 260, says)
+                    // Its way back is beside it.
+                    store.goToChange(0)
+                    settle(store)
+                    reader.back.place()
+                    let button = try XCTUnwrap(reader.subviews.first { $0 is BackButton }, says)
+                    XCTAssertEqual(button.frame.midY, view.frame.minY + EarlierText.titleHeight / 2, accuracy: 8, says)
+                }
+            }
+            bench.switchFolder(to: nil)
+            store.toggleOriginals()
+            // What is new in a folder that is known has no places.
+            folder.remove()
+            folder = try SeenFolder()
+        }
+    }
+
+    /// The first row of a table is only just on the screen: its bar begins at the table all the same, in whatever order it was laid out.
+    func testTheBarOfATableThatIsPartlyOnTheScreenBeginsAtTheTable() async throws {
+        let front = (0..<8).map { "Paragraph \($0) with some words.\n\n" }.joined(), rows = (0..<40).map { "| a\($0) | 1 | 2 |\n" }.joined()
+        let old = front + "WENTAWAY.\n\n| A | B | C |\n| --- | --- | --- |\n" + rows, new = old.replacingOccurrences(of: "WENTAWAY.\n\n", with: "").replacingOccurrences(of: "a1 | 1", with: "a1 | 9")
+        let store = try await open(old, new, height: 420)
+        let table = (reader.string as NSString).range(of: "A\n").location
+        for height in stride(from: 300, to: 560, by: 13) as StrideTo<CGFloat> {
+            store.controller.container.frame.size = NSSize(width: 300, height: height)
+            store.controller.container.layoutSubtreeIfNeeded()
+            reader.layoutManager!.invalidateLayout(forCharacterRange: NSRange(location: 0, length: reader.textStorage!.length), actualCharacterRange: nil)
+            let shown = NSIntersectionRange(NSRange(location: table, length: reader.textStorage!.length - table), reader.characters(in: reader.visibleRect))
+            for cell in reader.rects(ofCellsIn: shown) { XCTAssertGreaterThan(cell.minY, 100, "\(height) \(cell)") }
+            // The screen may end in the middle of a cell.
+            let words = (reader.string as NSString).range(of: "a1")
+            let cell = try XCTUnwrap(reader.rects(ofCellsIn: NSRange(location: words.location, length: 1)).first)
+            XCTAssertEqual(cell, reader.rects(ofCellsIn: (reader.string as NSString).paragraphRange(for: words)).first)
+        }
+    }
+
     func testItHasRoomInCode() async throws {
         let code = (1...40).map { "let value\($0) = \($0)" }
         var changed = code

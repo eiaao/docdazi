@@ -529,6 +529,10 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
             item.onToggle = { [weak self] in self?.toggle(item.key) }
             items.append(item)
         }
+        func above(_ character: Int) -> EarlierText.Place {
+            if character == 0, let row = reader.firstRow { return .row(row) }
+            return .above(character)
+        }
         let sameRequest = earlierRequest == readerMarksRequest
         earlierRequest = readerMarksRequest
         for group in page.groups {
@@ -540,7 +544,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
                 let says = !page.byLine ? store.t(group.kind == .hidden ? "Aquí cambió algo que no se ve en la página." : "Aquí se quitó un trozo.")
                     : count == 1 ? store.t("Aquí se quitó una línea.") : String(format: store.t("Aquí se quitaron %d líneas."), count)
                 let hidden = group.kind == .hidden
-                add(EarlierText(key: group.key, places: group.places, place: .above(group.range.location), title: titled(says, open), isOpen: open,
+                add(EarlierText(key: group.key, places: group.places, place: above(group.range.location), title: titled(says, open), isOpen: open,
                                 label: page.byLine ? nil : store.t(hidden ? "Antes" : "Quitado"), isPlain: page.byLine) { [unowned self] in
                     Self.struck(hidden ? code(lines) : earlierText(lines))
                 })
