@@ -179,12 +179,18 @@ enum FileTypes {
     }
 
     /// The rows and the line each begins at. RFC 4180: quoted fields may hold separators, line breaks and doubled quotes.
-    static func delimitedRows(_ text: String, separator: Character) -> [(line: Int, cells: [String])] {
+    /// `isEnough`: of the rows read and the line the next one begins at, when not all of them are needed.
+    static func delimitedRows(_ text: String, separator: Character, isEnough: (_ rows: Int, _ line: Int) -> Bool = { _, _ in false }) -> [(line: Int, cells: [String])] {
         var rows: [(line: Int, cells: [String])] = []
         var row: [String] = []
         var field = ""
         var quoted = false
         var line = 0, start = 0
+        func end() {
+            row.append(field)
+            if row.count > 1 || !field.isEmpty { rows.append((start, row)) }
+            field = ""; row = []
+        }
         var iterator = text.makeIterator()
         var pending: Character? = nil
         func next() -> Character? {
@@ -206,16 +212,16 @@ enum FileTypes {
             } else if character == separator {
                 row.append(field); field = ""
             } else if character == "\n" || character == "\r\n" || character == "\r" {
-                row.append(field); field = ""
-                rows.append((start, row)); row = []
+                end()
                 line += 1
                 start = line
+                if isEnough(rows.count, start) { return rows }
             } else {
                 field.append(character)
             }
         }
-        if !field.isEmpty || !row.isEmpty { row.append(field); rows.append((start, row)) }
-        return rows.filter { !($0.cells.count == 1 && $0.cells[0].isEmpty) }
+        end()
+        return rows
     }
 
     private static func escapeCell(_ cell: String) -> String {

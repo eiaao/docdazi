@@ -207,6 +207,9 @@ final class MarkdownRenderer {
         return RenderedDocument(text: output.copy() as! NSAttributedString, outline: outline, source: text, blocks: blocks, remoteImages: remote, tops: tops)
     }
 
+    /// Highlighting is regex work; past a few hundred KB it would stall opening the file.
+    static func isColored(_ code: String) -> Bool { code.utf16.count < 400_000 }
+
     /// A file that is not Markdown, shown as it is: code in a highlighted block, text and logs as written.
     func render(file text: String, kind: DocumentKind) -> RenderedDocument {
         if kind == .notebook, let document = FileTypes.markdownNotebook(from: text) { return render(document) }
@@ -233,8 +236,7 @@ final class MarkdownRenderer {
             let language = kind.language
             var body = language == "json" ? FileTypes.prettyJSON(text) : text
             while body.hasSuffix("\n") { body.removeLast() }
-            // Highlighting is regex work; past a few hundred KB it would stall opening the file.
-            let highlight = body.utf16.count < 400_000 ? language : nil
+            let highlight = Self.isColored(body) ? language : nil
             // TextKit drops the space above the very first paragraph, which is where the block keeps
             // its header (language, Copy, Run). A one-point line in front gives it room.
             append("\u{200B}\n", [.font: NSFont.systemFont(ofSize: 1), .foregroundColor: NSColor.clear])

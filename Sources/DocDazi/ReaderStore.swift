@@ -804,7 +804,7 @@ final class ReaderStore: ObservableObject {
         renderer.mermaid = { code in MermaidRenderer.shared.result(for: code, dark: dark) }
         let mathSize = fontSize
         renderer.math = { tex, display in MathRenderer.shared.result(for: tex, display: display, dark: dark, size: mathSize) }
-        if let page, kind.isMarkdown, let (next, patch) = renderer.render(source, from: page) {
+        if let page, let (next, patch) = kind.isMarkdown ? renderer.render(source, from: page) : renderer.render(file: source, kind: kind, from: page) {
             rendered = next
             pagePatch = (renderVersion + 1, patch)
         } else {

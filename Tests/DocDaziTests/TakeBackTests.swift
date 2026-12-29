@@ -660,7 +660,7 @@ final class TakeBackTests: XCTestCase {
         XCTAssertEqual(buttons.count, 0, "beside the source")
         store.setMode(.read)
         store.controller.sync()
-        store.clearChanges()
+        await changes.seeAll()
         store.controller.sync()
         XCTAssertEqual(buttons.count, 0)
         XCTAssertEqual(reader.back.room, 0)
@@ -679,5 +679,23 @@ final class TakeBackTests: XCTestCase {
         reader.back.onBack(reader.pageChanges.spots[0])
         XCTAssertEqual(try text("t.csv"), old)
         XCTAssertEqual(list, [])
+    }
+
+    /// Only the beginning of a long table is on the page, and only that much of it is read for the marks.
+    func testALongTable() async throws {
+        var rows = (0..<1500).map { "row \($0),1" }
+        let old = "k,v\n" + rows.joined(separator: "\n") + "\n"
+        rows[1400] = "row 1400,2"; rows[900] = "row 900,2"; rows.remove(at: 500); rows[10] = "row 10,2"
+        let new = "k,v\n" + rows.joined(separator: "\n") + "\n"
+        try await open(["t.csv": old], ["t.csv": new])
+        store.controller.sync()
+        try await waitUntil { !self.reader.pageChanges.groups.isEmpty }
+        let page = reader.pageChanges
+        XCTAssertEqual(page.cells.map(\.was), ["1", "1"])
+        XCTAssertEqual(page.cuts.map(\.rows), [[["row 500", "1"]]])
+        XCTAssertEqual(page.spots.count, 3)
+        XCTAssertEqual(store.lineChanges?.changes.count, 4)
+        reader.back.onBack(page.spots[1])
+        XCTAssertTrue(try text("t.csv").contains("row 499,1\nrow 500,1\nrow 501,1\n"))
     }
 }

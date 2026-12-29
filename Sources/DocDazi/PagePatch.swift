@@ -130,4 +130,44 @@ extension MarkdownRenderer {
             : numbered(result.outline)
         return (result, patch)
     }
+
+    /// The same for a file that is one table, one without colours that is shown line by line, or code that is too long for them.
+    func render(file text: String, kind: DocumentKind, from page: RenderedDocument) -> (page: RenderedDocument, patch: PagePatch)? {
+        var isCode = false
+        switch kind {
+        case .text, .log, .table: break
+        case .code(let language) where language != "json" && !Self.isColored(page.source) && !Self.isColored(text): isCode = true
+        default: return nil
+        }
+        let next = render(file: text, kind: kind)
+        guard let (old, now) = page.text.string.stretch(differingFrom: next.text.string) else { return nil }
+        let blocks = NSMutableAttributedString(attributedString: next.text.attributedSubstring(from: now))
+        if case .table = kind {
+            // Each cell is a paragraph, and stays a cell of the table that is there. Not when rows came or went.
+            func styles(_ text: NSAttributedString, _ range: NSRange) -> [(range: NSRange, style: NSParagraphStyle?)] {
+                var found: [(range: NSRange, style: NSParagraphStyle?)] = []
+                text.enumerateAttribute(.paragraphStyle, in: range) { style, range, _ in found.append((range, style as? NSParagraphStyle)) }
+                return found
+            }
+            let there = styles(page.text, old), come = styles(blocks, NSRange(location: 0, length: blocks.length))
+            func place(_ style: NSParagraphStyle?) -> [Int]? { (style?.textBlocks.last as? NSTextTableBlock).map { [$0.startingRow, $0.startingColumn, $0.table.numberOfColumns, style!.alignment.rawValue] } }
+            guard there.count == come.count, zip(there, come).allSatisfy({ place($0.style) != nil && place($0.style) == place($1.style) }) else { return nil }
+            for (cell, (range, _)) in zip(there, come) { blocks.addAttribute(.paragraphStyle, value: cell.style!, range: range) }
+        }
+        if isCode {
+            // The first and the last line have the room of the box around them. In front of the first is a line of its own.
+            guard old.location > 2, NSMaxRange(old) < page.text.length, NSMaxRange(now) < next.text.length,
+                  let stack = page.text.attribute(.mdBlocks, at: 2, effectiveRange: nil) as? MDBlockStack, let box = stack.items.last,
+                  let code = (next.text.attribute(.mdBlocks, at: 2, effectiveRange: nil) as? MDBlockStack)?.items.last?.code,
+                  let before = box.code, !Self.isColored(before), !Self.isColored(code) else { return nil }
+            // The box stays, with what is in it now.
+            box.code = code
+            box.range.length += now.length - old.length
+            blocks.addAttribute(.mdBlocks, value: stack, range: NSRange(location: 0, length: blocks.length))
+        }
+        let patch = PagePatch(range: old, blocks: blocks, shift: 0)
+        let joined = NSMutableAttributedString(attributedString: page.text)
+        patch.apply(to: joined)
+        return (RenderedDocument(text: joined, outline: next.outline, source: text, blocks: next.blocks, tops: next.tops), patch)
+    }
 }

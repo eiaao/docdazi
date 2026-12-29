@@ -71,6 +71,30 @@ final class PagePatchTests: XCTestCase {
         XCTAssertTrue(check("a\n\nb\n\nc\n\nd\n", "a\n\nB\n\nc\n\nd\n"))
     }
 
+    func testPlainTextAndLongCodeFromTheOneBefore() {
+        let code = (0..<30_000).map { "let value\($0) = 1\n" }.joined(), text = "one\n\ntwo\nthree"
+        func check(_ old: String, _ new: String, _ kind: DocumentKind, line: UInt = #line) -> Bool {
+            let page = MarkdownRenderer().render(file: old, kind: kind), storage = NSMutableAttributedString(attributedString: page.text)
+            guard let (joined, patch) = MarkdownRenderer().render(file: new, kind: kind, from: page) else { return false }
+            XCTAssertTrue(describe(joined) == describe(MarkdownRenderer().render(file: new, kind: kind)), line: line)
+            patch.apply(to: storage)
+            XCTAssertTrue(storage.isEqual(to: joined.text), line: line)
+            return true
+        }
+        let swift = DocumentKind.code(language: "swift")
+        XCTAssertTrue(check(code, code.replacingOccurrences(of: "value500 = 1", with: "value500 = 27"), swift))
+        XCTAssertTrue(check(code, code.replacingOccurrences(of: "let value500 = 1\n", with: ""), swift))
+        XCTAssertTrue(check(code, code.replacingOccurrences(of: "let value500 = 1\n", with: "a\nb\n"), swift))
+        // The room of the box is above the first line and below the last; a short file has colours.
+        XCTAssertFalse(check(code, "first\n" + code, swift))
+        XCTAssertFalse(check(code, code + "last\n", swift))
+        XCTAssertFalse(check("let a = 1\nlet b = 2\nlet c = 3\n", "let a = 1\nlet b = 3\nlet c = 3\n", swift))
+        let table = DocumentKind.table(separator: ","), rows = "k,v,w\na,1,x\nb,2,\"y\nz\"\nc,3,\n"
+        for new in ["k,v,w\na,10,x\nb,2,\"y\nz\"\nc,3,\n", "k,v,w\na,1,x\nb,2,\"y\n\nzz\"\nc,,q\n", "k,V,w\na,1,x\nb,2,\"y\nz\"\nc,3,\n"] { XCTAssertTrue(check(rows, new, table), new) }
+        for new in ["k,v,w\na,1,x\nc,3,\n", "k,v,w,n\na,1,x\nb,2,\"y\nz\"\nc,3,\n", rows + "d,4,\n", ""] { XCTAssertFalse(check(rows, new, table), new) }
+        for new in ["", "one", "one\n\n2\nthree", "0\none\n\ntwo\nthree\n4"] { XCTAssertTrue(check(text, new, .text), new) }
+    }
+
     func testTheLinesInWhichTwoTextsDiffer() {
         func differ(_ a: String, _ b: String) -> [String]? {
             a.stretch(differingFrom: b).map { [(a as NSString).substring(with: $0.own), (b as NSString).substring(with: $0.other)] }

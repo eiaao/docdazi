@@ -327,7 +327,10 @@ struct PageChanges {
     /// False when the columns are others: no row can be found again.
     private mutating func drawTable(_ result: LineResult, _ page: RenderedDocument, separator: Character) -> Bool {
         let table = Self.cells(of: page.text, in: NSRange(location: 0, length: page.text.length))
-        let old = FileTypes.delimitedRows(result.old ?? "", separator: separator), now = FileTypes.delimitedRows(page.source, separator: separator)
+        // Of a long table only the beginning is on the page: no more than that is read, and of the old one as far as the changes there reach.
+        let now = FileTypes.delimitedRows(page.source, separator: separator) { rows, _ in rows > table.count }
+        let reach = now.count <= table.count ? .max : result.changes.last { $0.lines.lowerBound <= now[table.count].line }?.old.upperBound ?? 0
+        let old = FileTypes.delimitedRows(result.old ?? "", separator: separator) { rows, line in rows > 0 && line > reach }
         guard !table.isEmpty, let before = old.first, before.cells.count == now.first?.cells.count else { return false }
         /// The rows a stretch of lines belongs to: one may take several.
         func within(_ list: [(line: Int, cells: [String])], _ lines: Range<Int>) -> Range<Int> {
@@ -338,7 +341,6 @@ struct PageChanges {
         }
         for (place, change) in result.changes.enumerated() {
             let rows = within(now, change.lines), earlier = within(old, change.old)
-            // Of a long table only the beginning is on the page.
             guard rows.upperBound <= table.count else { continue }
             let key = change.old.lowerBound
             let known = cuts.count

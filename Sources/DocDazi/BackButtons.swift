@@ -26,8 +26,10 @@ final class BackButtons: NSResponder {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    /// Places will be marked: their room is there from the first layout on, so the page is not laid out twice.
+    var isExpected = false
     /// Right of the text, with the space around the button.
-    var room: CGFloat { spots.isEmpty ? 0 : atHere.fittingSize.width + 20 }
+    var room: CGFloat { spots.isEmpty && !isExpected ? 0 : atHere.fittingSize.width + 20 }
 
     func name(_ title: String, _ label: String, _ tip: String) {
         for button in [atHere, atPointer] where button.label != title || button.toolTip != tip { button.name(title, label, tip) }

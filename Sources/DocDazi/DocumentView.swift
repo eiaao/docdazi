@@ -214,6 +214,7 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
         let compact: CGFloat = store.mode == .split ? 22 : 36
         reader.minimumInset = compact
         editor.minimumInset = compact
+        reader.back.isExpected = store.mode == .read && store.prefs.showsLineChanges && !store.changesOffPage && (store.lineChanges.map { !$0.changes.isEmpty } ?? (store.workbench?.changes.of(store.fileURL)?.count ?? 0 > 0))
         reader.updateInsets()
         editor.updateInsets()
         reader.lineHeight = store.fontSize * 1.6
@@ -465,13 +466,18 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
             readerMarked = (result, renderVersion)
             readerMarksRequest += 1
             let request = readerMarksRequest, rendered = store.rendered, kind = store.kind
-            Task.detached(priority: .userInitiated) { [weak self] in
-                let page = PageChanges(result, on: rendered, kind: kind)
-                await MainActor.run { [weak self] in
-                    guard let self, self.readerMarksRequest == request else { return }
-                    self.store.changesFound(offPage: page.offPage)
-                    self.mark(page)
-                    self.goToRequestedChange()
+            func place(_ page: PageChanges) {
+                store.changesFound(offPage: page.offPage)
+                mark(page)
+                goToRequestedChange()
+            }
+            if let patch = store.pagePatch, patch.render == renderVersion {
+                // A place went back: the page and what is left on it are painted together.
+                place(PageChanges(result, on: rendered, kind: kind))
+            } else {
+                Task.detached(priority: .userInitiated) { [weak self] in
+                    let page = PageChanges(result, on: rendered, kind: kind)
+                    await MainActor.run { [weak self] in if self?.readerMarksRequest == request { place(page) } }
                 }
             }
         }
