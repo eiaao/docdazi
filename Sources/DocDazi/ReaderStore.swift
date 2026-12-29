@@ -948,9 +948,13 @@ final class ReaderStore: ObservableObject {
         // The text being replaced is kept first, so any save can be undone from Version History. Not for key files.
         History.snapshot(before: source, at: url)
         do {
+            // A link stays one: the file it leads to is written.
+            let file = fileBehind(url)
             if url == fileURL {
-                for there in try replace(url, with: data) { keepUnseen(there, of: url) }
-            } else { try data.write(to: url, options: .atomic) }
+                for there in try replace(file, with: data) { keepUnseen(there, of: url) }
+                // It is what TextEdit goes by.
+                if encoding != self.encoding { removexattr(file.path, "com.apple.TextEncoding", 0) }
+            } else { try data.write(to: file, options: .atomic) }
             self.encoding = encoding
             lastBytes = SHA256.hash(data: data)
             lastWritten = source

@@ -1,7 +1,7 @@
 import Foundation
 
 /// Puts `data` in the place of a file and gives what it took the place of, also when another program put that there in
-/// the last moment. `Data.write` with `.atomic` renames over it, and then nobody has seen it. The Windows app's
+/// the last moment. `Data.write` with `.atomic` renames over it, and then nobody has seen it; its tags are gone as well.
 /// `replace.rs` does it the same way, but gives way to the other program.
 func replace(_ file: URL, with data: Data) throws -> [Data] {
     func hidden() -> URL { file.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).docdazi-tmp") }
@@ -15,6 +15,7 @@ func replace(_ file: URL, with data: Data) throws -> [Data] {
             // A folder has the name now.
             guard there.st_mode & S_IFMT == S_IFREG else { throw failure(.fileWriteUnknown) }
             try FileManager.default.setAttributes([.posixPermissions: Int(there.st_mode & 0o7777)], ofItemAtPath: new.path)
+            dress(new, as: file, made: there.st_birthtimespec)
         }
         let written = try FileHandle(forReadingFrom: new)
         try written.synchronize()
@@ -37,12 +38,43 @@ func replace(_ file: URL, with data: Data) throws -> [Data] {
         default: throw failure(.fileWriteUnknown)
         }
     }
+    // Not before, or it could keep `new` from being deleted.
+    if let old = displaced.first, let list = acl_get_file(old.path, ACL_TYPE_EXTENDED) {
+        if acl_set_file(file.path, ACL_TYPE_EXTENDED, list) != 0 { said("access list", file) }
+        acl_free(UnsafeMutableRawPointer(list))
+    }
     return try displaced.map { url in
         let there = try Data(contentsOf: url)
         try FileManager.default.removeItem(at: url)
         return there
     }
 }
+
+/// The file a link leads to, also when that is gone; any other is its own.
+func fileBehind(_ url: URL) -> URL {
+    let file = url.resolvingSymlinksInPath()
+    guard let gone = try? FileManager.default.destinationOfSymbolicLink(atPath: file.path) else { return file }
+    return URL(fileURLWithPath: gone, relativeTo: file.deletingLastPathComponent()).absoluteURL
+}
+
+/// Gives a new file what else the old one has: Finder tags and other extended attributes, and the date it was made. The
+/// text is saved without them too.
+private func dress(_ new: URL, as old: URL, made: timespec) {
+    if copyfile(old.path, new.path, nil, copyfile_flags_t(COPYFILE_XATTR)) != 0 { said("attributes", old) }
+    // That one is not copied as it is.
+    let quarantine = "com.apple.quarantine", size = getxattr(old.path, quarantine, nil, 0, 0, 0)
+    if size > 0 {
+        var mark = [UInt8](repeating: 0, count: size)
+        removexattr(new.path, quarantine, 0)
+        if getxattr(old.path, quarantine, &mark, size, 0, 0) != size || setxattr(new.path, quarantine, mark, size, 0, 0) != 0 { said("quarantine", old) }
+    }
+    var made = made, which = attrlist()
+    which.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+    which.commonattr = attrgroup_t(ATTR_CMN_CRTIME)
+    if setattrlist(new.path, &which, &made, MemoryLayout<timespec>.size, 0) != 0 { said("creation date", old) }
+}
+
+private func said(_ what: String, _ file: URL) { NSLog("DocDazi: %@: %@ not kept: %s", file.path, what, strerror(errno)) }
 
 /// Only APFS. Others have no swap, or say so and lose the names of the files (FAT32 in macOS 27).
 private func canSwap(_ file: URL) throws -> Bool {

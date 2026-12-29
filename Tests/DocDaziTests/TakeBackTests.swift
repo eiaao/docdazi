@@ -797,6 +797,74 @@ final class TakeBackTests: XCTestCase {
         XCTAssertEqual(History.versions(of: at("note.md")).count, count)
     }
 
+    /// Its Finder tags, other extended attributes, quarantine mark, access list and creation date, after a save, a
+    /// restore and taking that back.
+    func testWhatElseAFileHasStaysWithIt() async throws {
+        try await open(Self.three.old, Self.three.new)
+        let file = at("note.md"), born = Date(timeIntervalSince1970: 1_500_000_000)
+        defer { try? FileManager.default.removeItem(at: History.folder(for: file)) }
+        func run(_ tool: String, _ arguments: String...) throws -> String {
+            let process = Process(), out = Pipe()
+            process.executableURL = URL(fileURLWithPath: tool); process.arguments = arguments; process.standardOutput = out
+            try process.run()
+            let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0, "\(tool) \(arguments)")
+            return text
+        }
+        try (file as NSURL).setResourceValue(["Important"], forKey: .tagNamesKey)
+        _ = try run("/usr/bin/xattr", "-w", "user.mine", "theirs", file.path)
+        _ = try run("/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;5f000000;Safari;ABC", file.path)
+        _ = try run("/bin/chmod", "+a", "everyone allow read", file.path)
+        try FileManager.default.setAttributes([.creationDate: born], ofItemAtPath: file.path)
+        func check(_ after: String) throws {
+            let now = URL(fileURLWithPath: file.path)
+            XCTAssertEqual(try now.resourceValues(forKeys: [.tagNamesKey]).tagNames, ["Important"], after)
+            XCTAssertEqual(try run("/usr/bin/xattr", "-p", "user.mine", file.path), "theirs\n", after)
+            XCTAssertEqual(try run("/usr/bin/xattr", "-p", "com.apple.quarantine", file.path), "0081;5f000000;Safari;ABC\n", after)
+            XCTAssertTrue(try run("/bin/ls", "-le", file.path).contains("0: group:everyone allow read"), after)
+            let dates = try FileManager.default.attributesOfItem(atPath: file.path)
+            XCTAssertEqual(dates[.creationDate] as? Date, born, after)
+            XCTAssertEqual((dates[.modificationDate] as? Date)?.timeIntervalSinceNow ?? -100, 0, accuracy: 5, after)
+        }
+        store.reloadIfChanged()
+        try putBack(1)
+        XCTAssertEqual(try text(), "ONE\n\ntwo\n\nTHREE\n")
+        try check("a restore")
+        undo()
+        XCTAssertEqual(try text(), Self.three.new)
+        try check("taking it back")
+        store.editorDidChange("mine\n")
+        XCTAssertTrue(store.save())
+        XCTAssertEqual(try text(), "mine\n")
+        try check("a save")
+        // One that has none gets none.
+        _ = try run("/usr/bin/xattr", "-d", "com.apple.quarantine", file.path)
+        store.editorDidChange("again\n")
+        XCTAssertTrue(store.save())
+        XCTAssertFalse(try run("/usr/bin/xattr", file.path).contains("quarantine"))
+    }
+
+    /// A program that keeps such files in one place moves an open one there and leaves a link: the file it leads to is
+    /// written, also when that is gone, and the link stays.
+    func testASaveThroughALinkWritesTheFileItLeadsTo() async throws {
+        try await open("one\n", "two\n")
+        let link = at("note.md"), real = at("other/real.md")
+        defer { try? FileManager.default.removeItem(at: History.folder(for: link)) }
+        try FileManager.default.createDirectory(at: at("other"), withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: link, to: real)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "other/real.md")
+        for text in ["mine\n", "mine again\n", "made again\n"] {
+            if text == "made again\n" { try FileManager.default.removeItem(at: real) }
+            store.editorDidChange(text)
+            XCTAssertTrue(store.save())
+            XCTAssertEqual(try self.text("other/real.md"), text)
+            XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), "other/real.md")
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: at("other").path), ["real.md"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.work.path).sorted(), ["note.md", "other"])
+    }
+
     /// The file is locked, its folder is, a folder has its name: nothing is moved, and no file is left behind.
     func testASaveThatCannotBeDoneLeavesAllAsItIs() async throws {
         try await open("one\n", "two\n")
