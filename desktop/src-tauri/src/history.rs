@@ -2,8 +2,8 @@
 //! disk is kept, at most every few minutes, the last 50 per file. They stay on this computer.
 //! Of files with passwords and keys (seen.rs) none is kept; services.rs decides which those are.
 
-use crate::disk;
 use crate::error::{AppError, AppResult};
+use crate::replace::write_beside;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fs;
@@ -57,9 +57,26 @@ fn remove(folder: &Path) -> io::Result<()> {
     failed.map_or_else(|| gone(fs::remove_dir(folder)), Err)
 }
 
+/// Versions a process that was ended had not written yet. Nobody writes one now: the data folder is locked.
+fn remove_unfinished(root: &Path) -> io::Result<()> {
+    let entries = match fs::read_dir(root) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().ends_with(".docdazi-tmp") {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 impl History {
     pub fn open(dir: &Path) -> Self {
-        History { root: dir.join("history"), left: Mutex::default(), on_left: OnceLock::new() }
+        let root = dir.join("history");
+        remove_unfinished(&root).unwrap_or_else(|err| eprintln!("DocDazi: {}: {err}", root.display()));
+        History { root, left: Mutex::default(), on_left: OnceLock::new() }
     }
 
     /// `key` is the file's path key (pathkey.rs), so every spelling of a path has the same history.
@@ -145,8 +162,12 @@ impl History {
         fs::create_dir_all(self.folder(key)).map_err(at)?;
         // Later than the last one even when both are kept within a millisecond.
         let time = moment(now).max(latest.map_or(0, |time| time + 1));
-        // Under a name that is not listed until it is whole.
-        disk::atomic_replace(&self.file(key, time), text.as_bytes(), || Ok(())).map_err(at)?;
+        // It is listed once it is whole. Until then it is beside the folders, where `open` finds what was left.
+        let new = write_beside(&self.root.join("new"), text.as_bytes()).map_err(at)?;
+        fs::rename(&new, self.file(key, time)).map_err(|err| {
+            let _ = fs::remove_file(&new);
+            at(err)
+        })?;
         Ok(Some(time))
     }
 
@@ -187,20 +208,30 @@ mod tests {
         assert_eq!(history.versions("other").unwrap(), []);
     }
 
+    #[test]
+    fn what_was_not_written_to_its_end_goes_at_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = History::open(dir.path());
+        history.add("k", "one", SystemTime::now()).unwrap();
+        // As if the process had ended there.
+        let left = write_beside(&history.root.join("new"), &b"half"[..]).unwrap();
+        let history = History::open(dir.path());
+        assert!(!left.exists());
+        assert_eq!(history.text("k", history.versions("k").unwrap()[0].time).unwrap(), "one");
+    }
+
     /// Whenever the process ends, what is listed is whole.
     #[test]
     fn a_version_is_listed_once_it_is_whole() {
         let dir = tempfile::tempdir().unwrap();
         let history = History::open(dir.path());
-        let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| {
-            scope.spawn(|| {
+            let writer = scope.spawn(|| {
                 for round in 0..30 {
                     history.add("k", &round.to_string().repeat(500_000), SystemTime::now()).unwrap();
                 }
-                done.store(true, std::sync::atomic::Ordering::Relaxed);
             });
-            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+            while !writer.is_finished() {
                 if let Some(version) = history.versions("k").unwrap().first() {
                     assert!(history.text("k", version.time).unwrap().len() >= 500_000);
                 }
