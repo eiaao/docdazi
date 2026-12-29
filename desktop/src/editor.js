@@ -557,6 +557,8 @@ const END_PADDING = 80;
 export function createEditor(parent, events) {
   let mode = 'edit';
   let locked = false;
+  /** Whether it had the focus when it was locked. */
+  let focused = false;
   const options = (owner, stateMode) => ({ ...events, owner, mode: stateMode, locked });
   const view = new EditorView({ parent, state: EditorState.create({ doc: '', extensions: editorExtensions(options(null, mode)) }) });
   const applyMode = () => {
@@ -591,8 +593,12 @@ export function createEditor(parent, events) {
     setKind(kind) { view.dispatch({ effects: kindSlot.reconfigure(kindExtension(kind, view.state.doc.length)) }); },
     /** Stops all editing while the window closes or quits. */
     setLocked(value) {
+      // Something that cannot be typed in loses the focus. It comes back, unless the user went elsewhere.
+      if (value && !locked) focused = view.hasFocus;
       locked = value;
       view.dispatch({ effects: lockSlot.reconfigure(lockExtension(locked)) });
+      if (!value && focused && document.activeElement === document.body) view.focus();
+      if (!value) focused = false;
     },
     focus() { view.focus(); },
     destroy() { view.destroy(); },

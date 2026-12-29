@@ -209,7 +209,7 @@ export class Workbench {
 
   /** `action` is `{ label, run }`: something that can be done about it, while the message shows. */
   notify = (error, action = null) => {
-    const text = typeof error === 'string' ? error : `${error?.message ?? error}`;
+    const text = typeof error === 'string' ? error : error?.code === 'in-use' ? t('Otro programa está usando el archivo, así que no se guardó. Inténtalo de nuevo cuando termine.') : `${error?.message ?? error}`;
     this.message = { text, action, id: (this.message?.id ?? 0) + 1 };
   };
 

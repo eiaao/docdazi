@@ -5,7 +5,7 @@
   import { fileName } from '../lib/fileTypes.js';
   import { foldersApart } from '../lib/folder.svelte.js';
   import { nameOf, shortId, WORK } from '../lib/gitHistory.svelte.js';
-  import { contextMenu } from '../lib/contextMenu.svelte.js';
+  import { byKeyboard, contextMenu } from '../lib/contextMenu.svelte.js';
   import GitChoice from './GitChoice.svelte';
   import GitPage from './GitPage.svelte';
   import Icon from './Icon.svelte';
@@ -167,7 +167,7 @@
     if (event.key === 'Escape' && !event.isComposing && history.back()) { event.preventDefault(); tick().then(history.focus); }
   }
 
-  const boxOf = (event) => (event.clientX || event.clientY) && event.button === 2 ? { x: event.clientX, y: event.clientY } : null;
+  const boxOf = (event) => !byKeyboard() ? { x: event.clientX, y: event.clientY } : null;
 
   function commitActions({ commit }, box) {
     return [

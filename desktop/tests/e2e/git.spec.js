@@ -282,6 +282,13 @@ test('the menu of a commit: with the present files, with another commit, its id'
   await menu(page).getByText('Copy Commit ID').click();
   const id = await page.evaluate(() => [...window.git.commits.values()].find(({ message }) => message === 'Winter sales').id);
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(id);
+  // By the menu key, also where the browser makes an event of the mouse of it, as WebView2 does.
+  await page.evaluate(() => { window.own = (event) => { if (event.isTrusted) { event.preventDefault(); event.stopImmediatePropagation(); } }; window.addEventListener('contextmenu', window.own, true); });
+  await page.keyboard.press('ContextMenu');
+  await page.locator('.git-list').evaluate((node) => { window.removeEventListener('contextmenu', window.own, true); node.dispatchEvent(new PointerEvent('contextmenu', { bubbles: true, cancelable: true, pointerType: 'mouse', button: 2, clientX: 700, clientY: 700 })); });
+  await expect(menu(page)).toBeVisible();
+  expect((await menu(page).boundingBox()).x).toBeLessThan(600);
+  await page.keyboard.press('Escape');
   await row.click({ button: 'right' });
   await menu(page).getByText('Compare with Current Files').click();
   await expect(page.locator('[data-side=from]')).toHaveText('FromWinter sales');

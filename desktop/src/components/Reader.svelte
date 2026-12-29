@@ -6,7 +6,7 @@
   import { t } from '../i18n.svelte.js';
   import { codeOf } from '../lib/changesOnPage.js';
   import { canNote } from '../lib/notesOnPage.js';
-  import { openMenu } from '../lib/contextMenu.svelte.js';
+  import { byKeyboard, openMenu } from '../lib/contextMenu.svelte.js';
   import CellWas from './CellWas.svelte';
   import Icon from './Icon.svelte';
   let { reader = $bindable(), article = $bindable(), marks = $bindable(), hidden } = $props();
@@ -45,7 +45,7 @@
   $effect(() => { void pane.selected; void pane.selected?.mode; offer = null; });
 
   function restore({ place, unit }) {
-    // The button goes with its place.
+    // The button goes with its place; the keyboard goes back to where it was.
     view.focus();
     wb.act(wb.changes.restore(pane.selected, place, unit.change));
   }
@@ -53,7 +53,7 @@
   /** On a place that changed, unless words are selected. By the keyboard it is the place gone to, or what has the focus. */
   function changeMenu(event) {
     if (!window.getSelection().isCollapsed) return false;
-    const keyed = !event.pointerType;
+    const keyed = byKeyboard();
     const box = event.target.getBoundingClientRect();
     const spot = view.placeAt(!keyed ? event.clientY : event.target === reader ? null : box.top + 2);
     if (!spot) return false;

@@ -43,6 +43,9 @@ function refusal({ code, message }, path) {
   if (code === 'conflict') return t('%s acaba de cambiar otra vez, así que no se tocó. Míralo de nuevo.', name);
   if (code === 'already-exists') return t('%s no se tocó: ya hay otro archivo con ese nombre.', name);
   if (code === 'no-trash') return t('Aquí no hay papelera de reciclaje, así que %s no se eliminó.', name);
+  if (code === 'not-trashed') return t('No se pudo mover %s a la papelera de reciclaje, así que sigue en su sitio.', name);
+  if (code === 'in-use') return t('Otro programa está usando %s, así que no se tocó.', name);
+  if (code === 'permission-denied') return t('No se puede escribir en %s. Puede que sea de solo lectura.', name);
   if (code === 'not-in-trash') return t('%s ya no está en la papelera de reciclaje.', name);
   if (code === 'unencodable') return t('El texto anterior de %s tiene caracteres que no existen en su codificación, así que no se tocó.', name);
   return `${t('No se pudo cambiar %s', name)}: ${message}`;

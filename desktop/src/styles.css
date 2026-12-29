@@ -578,9 +578,9 @@ html { overflow: hidden; }
 .p-back { position: absolute; z-index: 1; height: 24px; padding: 0 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper); color: var(--accent); font: 500 12px/1 var(--body-font); white-space: nowrap; }
 .p-back:hover { background: var(--active-bg); }
 /* Room for it beside the text, by the length of the word. */
-.markdown.restorable { padding-right: 66px; }
-.markdown.restorable:lang(en) { padding-right: 78px; }
-.markdown.restorable:lang(es) { padding-right: 90px; }
+#app .p-reader .markdown.restorable { padding-right: 66px; }
+#app .p-reader .markdown.restorable:lang(en) { padding-right: 78px; }
+#app .p-reader .markdown.restorable:lang(es) { padding-right: 90px; }
 button.git-mark { padding: 0; pointer-events: auto; cursor: pointer; }
 button.git-mark::after { content: ""; position: absolute; inset: 0 -7px; }
 button.git-mark:hover { box-shadow: -1px 0 currentColor, 1px 0 currentColor; color: color-mix(in srgb, #0a84ff 80%, transparent); }
@@ -631,6 +631,7 @@ tr.row-cut .gone { width: 100%; margin: 0; padding: 5px 10px; }
 /* The parts of a page (parts.js). In a long one those far from the screen are not laid out; what sticks out at the sides is not cut off. */
 .markdown > .part.empty { height: var(--height); }
 .markdown.long > .part { margin-inline: -24px; padding-inline: 24px; content-visibility: auto; contain-intrinsic-block-size: auto var(--height); }
+.markdown.long > .part.laid-out { content-visibility: visible; }
 .markdown h1, .markdown h2, .markdown h3, .markdown h4, .markdown h5, .markdown h6 { line-height: 1.25; margin: 1.5em 0 0.6em; scroll-margin-top: 18px; letter-spacing: -0.01em; }
 .markdown h1 { font-size: 2em; font-weight: 700; padding-bottom: 0.3em; border-bottom: 1px solid var(--rule); }
 .markdown h2 { font-size: 1.5em; font-weight: 650; padding-bottom: 0.3em; border-bottom: 1px solid var(--rule); }

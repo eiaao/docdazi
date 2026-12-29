@@ -296,10 +296,18 @@ test('what cannot be done is said, and all stays as it was', async ({ app, page 
   await page.evaluate(() => { window.docdazi.platform.failNext('restore_file', 'already-exists'); });
   await whole(page).click();
   await expect(toast(page)).toHaveText('other.md was left as it is: another file has that name already.');
-  await page.evaluate(() => { window.docdazi.platform.failNext('restore_file', 'permission-denied', { message: 'Access is denied.' }); });
   await app.open('/w/n.md');
-  await whole(page).click();
-  await expect(toast(page)).toHaveText('Could not change n.md: Access is denied.');
+  for (const [code, told] of [
+    ['permission-denied', 'n.md cannot be written to. It may be read-only.'],
+    ['in-use', 'Another program is using n.md, so nothing was done.'],
+    ['not-trashed', 'n.md could not be moved to the Recycle Bin, so it is still where it was.'],
+    // Nothing better is known.
+    ['io', 'Could not change n.md: The disk said something.'],
+  ]) {
+    await page.evaluate((given) => { window.docdazi.platform.failNext('restore_file', given, { message: 'The disk said something.' }); }, code);
+    await whole(page).click();
+    await expect(toast(page)).toHaveText(told);
+  }
   await page.keyboard.press(`${mod}+z`);
   expect(await app.file('/w/n.md')).toBe('n\n');
 });
@@ -357,3 +365,110 @@ test('in a narrow window the bar is two rows, and nothing is cut off', async ({ 
     await page.evaluate(() => { window.docdazi.workbench.tab.lines.at = null; });
   }
 });
+
+test('the menu key opens the menu of the place gone to, whatever kind of event the browser makes of it', async ({ app, page }) => {
+  await app.changed('/w', { '/w/a.md': [OLD, NOW] });
+  await page.keyboard.press('F8');
+  await page.keyboard.press('F8');
+  await expect(where(page)).toHaveText('Change 2 of 3');
+  /** As WebView2 does it: in the middle of the window, over another place or none, and as if by a mouse. */
+  const key = async (name, selector) => {
+    await page.evaluate(() => {
+      window.own = (event) => { if (event.isTrusted) { event.preventDefault(); event.stopImmediatePropagation(); } };
+      window.addEventListener('contextmenu', window.own, true);
+    });
+    await page.keyboard.press(name);
+    await expect(page.locator('#context-menu')).toBeHidden();
+    await page.locator(selector).evaluate((node) => {
+      window.removeEventListener('contextmenu', window.own, true);
+      const paragraph = document.querySelector('.p-doc h1').getBoundingClientRect();
+      node.dispatchEvent(new PointerEvent('contextmenu', { bubbles: true, cancelable: true, pointerType: 'mouse', button: 2, clientX: paragraph.left + 5, clientY: paragraph.top + 5 }));
+    });
+  };
+  await key('ContextMenu', '.p-reader');
+  await expect(menu(page)).toHaveText(['Show the earlier text', 'Restore this change']);
+  const [box, item] = await Promise.all([page.locator('#context-menu').boundingBox(), page.locator('.p-doc li').nth(2).boundingBox()]);
+  expect(Math.abs(box.y - item.y)).toBeLessThan(40);
+  await page.keyboard.press('Escape');
+  await key('Shift+F10', '.p-reader');
+  await menu(page).last().click();
+  await expect(toast(page)).toHaveText('Change restored');
+  expect(await app.file('/w/a.md')).toBe(NOW.replace('sign in', 'faster'));
+  // The mouse goes on meaning what it is on.
+  await page.locator('.p-doc p').first().click({ button: 'right' });
+  await menu(page).filter({ hasText: 'Restore this change' }).click();
+  await expect.poll(() => app.file('/w/a.md')).toBe(NOW.replace('sign in', 'faster').replace('Five', 'Ten'));
+});
+
+test('a save that another program stands in the way of says so in plain words, and the text stays to be saved', async ({ app, page }) => {
+  await app.open('/w/a.md', 'text\n');
+  await page.keyboard.press(`${mod}+3`);
+  await type(page, 'more ');
+  await page.evaluate(() => { window.docdazi.platform.failNext('write_document', 'in-use', { message: 'C:\\\\a.md: (os error 32)' }); });
+  await page.keyboard.press(`${mod}+s`);
+  await expect(toast(page)).toHaveText('Another program is using the file, so it was not saved. Try again when it is done.');
+  expect((await app.tabs())[0].dirty).toBe(true);
+  await page.keyboard.press(`${mod}+s`);
+  await expect.poll(() => app.file('/w/a.md')).toBe('more text\n');
+});
+
+test('beside the source the button is whole, and typing goes on where it was after each step', async ({ app, page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await app.changed('/w', { '/w/a.md': [OLD, NOW], '/w/b.md': ['b\n', 'B\n'] });
+  await app.open('/w/a.md');
+  await page.keyboard.press(`${mod}+4`);
+  for (const language of ['es', 'zh-Hans', 'en']) {
+    await page.evaluate((value) => window.docdazi.workbench.prefs.update({ language: value }), language);
+    await page.locator('.p-doc li').first().hover();
+    await page.locator('.p-doc li').nth(2).hover();
+    const [button, reader] = await Promise.all([back(page).boundingBox(), page.locator('.p-reader').boundingBox()]);
+    expect(button.x + button.width, language).toBeLessThanOrEqual(reader.x + reader.width);
+    expect(await page.locator('.p-reader').evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);
+  }
+  await type(page, 'one ');
+  await page.keyboard.press('ArrowRight');
+  await page.locator('.p-doc li').nth(2).hover();
+  await back(page).click();
+  await expect(toast(page)).toHaveText('Change restored');
+  await expect(page.locator('.cm-content')).toBeFocused();
+  await page.keyboard.type('X');
+  const typed = NOW.replace('# Plan', 'one #X Plan').replace('sign in', 'faster');
+  await expect.poll(() => app.docText()).toBe(typed);
+  await undo(page);
+  await expect.poll(() => app.docText()).toBe(typed.replace('X', ''));
+  await undo(page);
+  await expect.poll(() => app.docText()).toBe(typed.replace('X', '').replace('faster', 'sign in'));
+  await expect(page.locator('.cm-content')).toBeFocused();
+  await page.keyboard.type('Y');
+  await expect.poll(() => app.docText()).toBe(typed.replace('X', 'Y').replace('faster', 'sign in'));
+});
+
+for (const count of [2500, 9150]) {
+  test(`in a long page of ${count} paragraphs the next place is shown after one went back`, async ({ app, page }) => {
+    // Its parts are taller than they are guessed to be before they are laid out.
+    await page.setViewportSize({ width: 1180, height: 760 });
+    const every = Math.floor(count / 10);
+    const text = (word) => Array.from({ length: count }, (_, i) => `第 ${i} 段，${i % every === every - 1 ? word : '一些'}文字${'，还有几句话放在这里'.repeat(3)}。\n`).join('\n');
+    await app.changed('/w', { '/w/a.md': [text('旧的'), text('新的')] });
+    const shows = async (place) => {
+      const seen = () => page.evaluate(() => {
+        const view = document.querySelector('.p-reader').getBoundingClientRect();
+        const [mark, button] = ['.change-here', '.p-back'].map((name) => document.querySelector(name)?.getBoundingClientRect());
+        if (!mark || !button) return 'not there';
+        // What is really painted there.
+        const under = document.elementFromPoint(view.left + view.width / 3, mark.top + 10)?.closest('.p-doc p')?.textContent.slice(0, 12);
+        return `${mark.top >= view.top && mark.bottom <= view.bottom && button.top >= mark.top - 5 && button.bottom <= mark.bottom + 5} ${under}`;
+      });
+      await expect.poll(seen).toContain(`true 第 ${place * every - 1} 段，新的`);
+      await page.waitForTimeout(300);
+      expect(await seen()).toContain(`true 第 ${place * every - 1} 段，新的`);
+    };
+    for (let i = 1; i <= 3; i++) { await page.keyboard.press('F8'); await shows(i); }
+    for (const next of [4, 5, 6, 7, 8, 9]) {
+      await back(page).click();
+      await shows(next);
+    }
+    await undo(page);
+    await shows(8);
+  });
+}

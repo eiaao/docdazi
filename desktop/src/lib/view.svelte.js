@@ -59,6 +59,8 @@ export class PaneView {
   #focused = null;
   /** Counts what the page was scrolled to; a new one, or the user scrolling, ends the one before. */
   #bringing = 0;
+  /** The part of a long page that was scrolled to last. */
+  #brought = null;
 
   constructor(workbench) {
     this.wb = workbench;
@@ -526,8 +528,9 @@ export class PaneView {
     const group = this.#changes.groupOf(place);
     if (!group) { this.#markPage(); this.wb.notify(t('Este cambio no está en la vista de lectura. Míralo en el código fuente.')); return; }
     const view = this.reader.getBoundingClientRect();
+    this.#layOut(group.part);
     const { top, bottom } = group.box();
-    if (top < view.top + 40 || bottom > view.bottom - 40) this.#bring(() => group.box().top, Math.max(40, (view.height - (bottom - top)) / 3));
+    if (top < view.top + 40 || bottom > view.bottom - 40) this.#bring(() => group.box().top, Math.max(40, (view.height - (bottom - top)) / 3), group.part);
     this.#markPage();
     const [cell] = next ? [] : this.#changes.cellsOf(place);
     // Once the page has come to rest there.
@@ -626,7 +629,7 @@ export class PaneView {
 
   #placeBacks() {
     const known = (id) => this.#spots.find((spot) => spot.id === id);
-    const shown = new Set([this.#current, known(this.#pointed), known(this.#focused)].filter(Boolean));
+    const shown = new Set([this.#current, this.#pointed === null ? null : this.#spotAt(this.#pointed), known(this.#focused)].filter(Boolean));
     const at = this.shown?.lines.at ?? null;
     const backs = [...shown].sort((a, b) => a.top - b.top).map(({ id, unit, top, bottom }) => {
       // In the middle of a line or a row, at the top of anything higher; under the number of a remark.
@@ -638,12 +641,11 @@ export class PaneView {
     if (backs.length || this.backs.length) this.backs = backs;
   }
 
-  /** The pointer is at a height of the page, or away (null). */
+  /** The pointer is at a height of the page, or away (null). Remembered as such: marks come and go under it while it rests. */
   pointAt(clientY) {
-    const id = clientY === null || !this.#spots.length ? null : this.#spotAt(clientY)?.id ?? null;
-    if (id === this.#pointed) return;
-    this.#pointed = id;
-    this.#placeBacks();
+    const before = this.#pointed === null ? null : this.#spotAt(this.#pointed);
+    this.#pointed = clientY;
+    if ((clientY === null ? null : this.#spotAt(clientY)) !== before) this.#placeBacks();
   }
 
   /** The focus is on something in the page, on the button of a place, or elsewhere (null). */
@@ -688,11 +690,12 @@ export class PaneView {
   /**
    * Scrolls until what `top` measures is `offset` below the reader's edge. The far parts of a long
    * text have a guessed height until they are near the screen (styles.css, .chunk and .part): what
-   * comes into view moves it, for a few frames.
+   * comes into view moves it, for a few frames. `node`: what is brought, or something around it.
    */
-  #bring(top, offset) {
+  #bring(top, offset, node = null) {
     const tab = this.shown;
     const turn = ++this.#bringing;
+    this.#layOut(node);
     const scroll = () => { this.reader.scrollTop += top() - this.reader.getBoundingClientRect().top - offset; };
     scroll();
     if (this.page?.drawNear()) scroll();
@@ -706,7 +709,14 @@ export class PaneView {
     requestAnimationFrame(follow);
   }
 
-  #bringNode(node, offset) { this.#bring(() => node.getBoundingClientRect().top, offset); }
+  /** Before anything in it is measured: inside of a part that only has its guessed height, places are not where they will be seen. */
+  #layOut(node) {
+    this.#brought?.classList.remove('laid-out');
+    this.#brought = this.page?.long ? node?.closest('.part') : null;
+    this.#brought?.classList.add('laid-out');
+  }
+
+  #bringNode(node, offset) { this.#bring(() => node.getBoundingClientRect().top, offset, node); }
 
   scrollReaderToLine(line, offset = 20) {
     if (this.shown.doc.kind !== 'markdown') { this.reader.scrollTop = line / this.editor.view.state.doc.lines * this.reader.scrollHeight; return; }
@@ -718,7 +728,7 @@ export class PaneView {
   /** Shows a line (see `Tab.goTo`): one to look at is brought up exactly, also in files without line numbers on the page. */
   goTo({ line, exact }) {
     if (this.shown.mode !== 'read') { this.editor.scrollToLine(line, exact); return; }
-    if (exact) { this.#bring(() => this.#topOf(line), 20); return; }
+    if (exact) { this.#bring(() => this.#topOf(line), 20, this.shown.doc.kind === 'markdown' ? this.page.atLine(line)?.node : null); return; }
     // Within what `readerTopLine` takes for the top, or each visit would begin a block earlier.
     this.scrollReaderToLine(line, 12);
   }
@@ -928,7 +938,7 @@ export class PaneView {
     else { const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); }
     const box = range.getBoundingClientRect();
     const view = this.reader.getBoundingClientRect();
-    if (box.top < view.top || box.bottom > view.bottom) this.#bring(() => range.getBoundingClientRect().top, view.height / 3);
+    if (box.top < view.top || box.bottom > view.bottom) this.#bring(() => range.getBoundingClientRect().top, view.height / 3, range.startContainer.parentElement);
     this.findStatus = '';
     return true;
   }
