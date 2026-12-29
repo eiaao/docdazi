@@ -762,6 +762,24 @@ impl Inbox {
         })
     }
 
+    /// The app gave a file another name: the remarks on it go along. Returns which; 0 is the one being written.
+    pub fn renamed(&self, from: &Path, to: &Path) -> AppResult<Vec<u32>> {
+        let from = from.to_string_lossy();
+        self.set_files(to, |_, file| store::same_folder(file, &from))
+    }
+
+    /// Takes `renamed` back.
+    pub fn renamed_back(&self, ids: &[u32], file: &Path) -> AppResult<()> {
+        self.set_files(file, |id, _| ids.contains(&id)).map(drop)
+    }
+
+    fn set_files(&self, to: &Path, which: impl Fn(u32, &str) -> bool) -> AppResult<Vec<u32>> {
+        self.change(|book| {
+            let files = book.notes.iter_mut().map(|note| (note.id, &mut note.file)).chain(book.draft.iter_mut().map(|draft| (0, &mut draft.file)));
+            Ok(files.filter(|(id, file)| which(*id, file)).map(|(id, file)| { *file = to.to_string_lossy().into_owned(); id }).collect())
+        })
+    }
+
     pub fn choose(&self, folder: &str, session: &str) -> AppResult<()> {
         self.change(|book| {
             book.targets.insert(folder.to_string(), session.to_string());

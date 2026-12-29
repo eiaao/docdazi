@@ -2,6 +2,7 @@
 //! validation: they are checked once here, as Tauri deserializes them.
 
 use crate::app::{self, Adoption, AppState};
+use crate::compare::Change;
 use crate::disk::{self, Baseline, Expected, Format, Known, LineEnding, ReadResult};
 use crate::encoding::Encoding;
 use crate::error::{AppError, AppResult};
@@ -18,11 +19,12 @@ use crate::place::{Found, Place};
 use crate::print;
 use crate::recovery::{self, RecoveryEntry, RecoveryRecord};
 use crate::registry::ClaimResult;
-use crate::seen::{Based, Compared, Looked, Unlooked};
+use crate::seen::{Asked, Based, Compared, Looked, Restored, Undone, Unlooked};
 use crate::services::{SaveAsResult, Services, Versions};
 use crate::session::Snapshot;
 use crate::store::{Prefs, Recent};
 use crate::talk;
+use crate::trash;
 use crate::terminal::{self, Said, Shell, Terminal};
 use crate::update;
 use crate::web::{self, Page};
@@ -624,15 +626,32 @@ pub async fn compare_seen(state: State<'_, AppState>, folder: String, path: Stri
     blocking(&state.services, move |s| s.seen.compare(&folder, &path, &hash, text.as_deref())).await
 }
 
+/// Answers the step, for `undo_step`.
 #[tauri::command]
-pub async fn mark_seen(state: State<'_, AppState>, folder: String, files: Vec<Looked>) -> AppResult<()> {
-    blocking(&state.services, move |s| s.seen.see(&folder, files)).await
+pub async fn mark_seen(state: State<'_, AppState>, files: Vec<Looked>) -> AppResult<u64> {
+    blocking(&state.services, move |s| s.seen.see(files)).await
 }
 
-/// Takes the last `mark_seen` of the folder back.
+/// Puts a place back, or one of its rows, in a file that is on screen as it is on disk.
 #[tauri::command]
-pub async fn undo_seen(state: State<'_, AppState>, folder: String) -> AppResult<()> {
-    blocking(&state.services, move |s| s.seen.unsee(&folder)).await
+pub async fn restore_place(state: State<'_, AppState>, folder: String, path: String, hash: Option<String>, encoding: Option<Encoding>, place: Change) -> AppResult<Restored> {
+    blocking(&state.services, move |s| s.restore_place(&Asked { folder, path, hash, encoding }, &place)).await
+}
+
+/// Puts a whole file back: its text, the file itself when it is gone, or its name. A new one goes to the recycle bin.
+#[tauri::command]
+pub async fn restore_file(app: AppHandle, state: State<'_, AppState>, folder: String, path: String, hash: Option<String>, encoding: Option<Encoding>) -> AppResult<Restored> {
+    let restored = blocking(&state.services, move |s| s.restore_file(&Asked { folder, path, hash, encoding }, trash::discard)).await?;
+    broadcast(&app, "notes-changed", &());
+    Ok(restored)
+}
+
+/// Takes a `mark_seen`, `restore_place` or `restore_file` back.
+#[tauri::command]
+pub async fn undo_step(app: AppHandle, state: State<'_, AppState>, step: u64) -> AppResult<Undone> {
+    let undone = blocking(&state.services, move |s| s.undo_step(step)).await?;
+    broadcast(&app, "notes-changed", &());
+    Ok(undone)
 }
 
 /// In bytes.

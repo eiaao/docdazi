@@ -773,6 +773,7 @@ dependencies = [
  "chardetng",
  "chrono",
  "encoding_rs",
+ "libc",
  "notify",
  "percent-encoding",
  "regex",

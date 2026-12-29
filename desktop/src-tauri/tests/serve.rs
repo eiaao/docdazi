@@ -138,7 +138,7 @@ fn answers_and_ends_with_the_app() {
     assert_eq!(found["result"]["files"][0]["hash"], hash);
     let compared = served.ask(json!({ "id": 3, "command": "compare_seen", "folder": work, "path": file, "hash": hash, "text": null }));
     assert_eq!((&compared["result"]["old"], &compared["result"]["changes"][0]), (&json!("one\n"), &json!({ "start": 0, "end": 1, "oldStart": 0, "oldEnd": 1 })));
-    assert_eq!(served.ask(json!({ "id": 4, "command": "mark_seen", "folder": work, "files": [{ "path": file, "hash": hash, "text": null }] })), json!({ "id": 4, "result": null }));
+    assert_eq!(served.ask(json!({ "id": 4, "command": "mark_seen", "folder": work, "files": [{ "path": file, "hash": hash, "text": null }] })), json!({ "id": 4, "result": 1 }));
     assert_eq!(served.ask(list.clone())["result"]["files"], json!([]));
     assert_eq!(served.ask(json!({ "id": 5, "command": "compare_seen", "folder": "here", "path": file, "hash": "", "text": null }))["error"]["code"], "invalid-argument");
 
@@ -168,6 +168,53 @@ fn answers_and_ends_with_the_app() {
     let mut last = Served::start(&data);
     last.read();
     assert_eq!(last.ask(list)["result"]["files"][0]["count"], 1);
+}
+
+#[test]
+fn what_others_changed_goes_back_and_forth() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = fs::canonicalize(dir.path()).unwrap().join("work");
+    fs::create_dir(&work).unwrap();
+    let (file, new) = (work.join("a.md"), work.join("new.md"));
+    fs::write(&file, "one\r\n\r\ntwo\r\n").unwrap();
+    let mut served = Served::start(&dir.path().join("data"));
+    served.read();
+    let list = json!({ "folder": work, "names": names() });
+    let left = |served: &mut Served| served.get("unseen_files", list.clone())["files"].as_array().unwrap().iter().map(|f| (f["state"].as_str().unwrap().to_string(), f["count"].as_u64())).collect::<Vec<_>>();
+    assert_eq!(left(&mut served), []);
+    fs::write(&file, "ONE\r\n\r\nTWO\r\n").unwrap();
+    fs::write(&new, "new\n").unwrap();
+    let files = served.get("unseen_files", list.clone())["files"].clone();
+    let asked = json!({ "folder": work, "path": file, "hash": files[0]["hash"], "encoding": "utf-8" });
+    let compared = served.get("compare_seen", json!({ "folder": work, "path": file, "hash": files[0]["hash"], "text": null }));
+    let mut place = asked.clone();
+    place["place"] = compared["changes"][1].clone();
+    let first = served.get("restore_place", place.clone());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "ONE\r\n\r\ntwo\r\n");
+    assert_eq!((&first["path"], &first["document"]["text"], &first["document"]["lineEnding"]), (&json!(file), &json!("ONE\n\ntwo\n"), &json!("crlf")));
+    assert_eq!((&first["compared"]["changes"], &first["compared"]["hash"]), (&json!([compared["changes"][0]]), &first["document"]["baseline"]["hash"]));
+    // The hash is that of the text before.
+    assert_eq!(served.ask(json!({ "id": 9, "command": "restore_file", "folder": work, "path": file, "hash": files[0]["hash"] }))["error"]["code"], "conflict");
+    let second = served.get("restore_file", json!({ "folder": work, "path": file, "hash": first["document"]["baseline"]["hash"] }));
+    assert_eq!((left(&mut served), second["compared"]["state"].as_str()), (vec![("new".to_string(), None)], Some("same")));
+
+    // The app moves a new file to the Trash.
+    assert_eq!(served.ask(json!({ "id": 9, "command": "restore_file", "folder": work, "path": new, "hash": files[1]["hash"] }))["error"]["code"], "invalid-argument");
+    assert_eq!(served.get("is_still", json!({ "path": new, "hash": files[1]["hash"] })), json!(true));
+    assert_eq!(served.get("is_still", json!({ "path": new, "hash": files[0]["hash"] })), json!(false));
+    let trash = dir.path().join("trash.md");
+    fs::rename(&new, &trash).unwrap();
+    let third = served.get("removed", json!({ "path": new, "hash": files[1]["hash"] }));
+    assert_eq!(left(&mut served), []);
+    fs::rename(&trash, &new).unwrap();
+    assert_eq!(served.get("undo_step", json!({ "step": third })), json!({ "path": new, "document": null }));
+
+    let undone = served.get("undo_step", json!({ "step": second["step"] }));
+    assert_eq!((&undone["path"], &undone["document"]["text"]), (&json!(file), &json!("ONE\n\ntwo\n")));
+    served.get("undo_step", json!({ "step": first["step"] }));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "ONE\r\n\r\nTWO\r\n");
+    assert_eq!(left(&mut served), [("changed".to_string(), Some(2)), ("new".to_string(), None)]);
+    assert_eq!(served.ask(json!({ "id": 9, "command": "undo_step", "step": first["step"] }))["error"]["code"], "stale");
 }
 
 /// The app with a folder open, and the command line beside it.

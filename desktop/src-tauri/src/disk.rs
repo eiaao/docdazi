@@ -7,8 +7,8 @@ use crate::pathkey;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
@@ -189,19 +189,16 @@ pub fn read_document(path: &Path, known: Option<&Known>) -> AppResult<ReadResult
         None if tail.is_some() => (String::from_utf8_lossy(&bytes).into_owned(), Encoding::Utf8),
         None => return Err(AppError::new("not-text", path.display().to_string())),
     };
-    let first_newline = text.find('\n');
-    let line_ending = match first_newline {
+    Ok(read_as(&text, encoding, baseline, tail))
+}
+
+/// What a document gets of a file with this text.
+pub fn read_as(text: &str, encoding: Encoding, baseline: Baseline, tail: Option<Tail>) -> ReadResult {
+    let line_ending = match text.find('\n') {
         Some(i) if i > 0 && text.as_bytes()[i - 1] == b'\r' => LineEnding::Crlf,
         _ => LineEnding::Lf,
     };
-    Ok(ReadResult {
-        text: text.replace("\r\n", "\n"),
-        line_ending,
-        encoding,
-        size: baseline.size,
-        baseline,
-        tail,
-    })
+    ReadResult { text: text.replace("\r\n", "\n"), line_ending, encoding, size: baseline.size, baseline, tail }
 }
 
 /// The whole text of a file that is not open, to copy it: of a long log too, not only its end.
@@ -236,20 +233,93 @@ pub fn stat(path: &Path) -> AppResult<Option<Baseline>> {
     Ok(Some(baseline_of(&file, &bytes).map_err(at)?))
 }
 
+/// A symbolic link stays a link: the file it points to is the one replaced, even when that
+/// file is gone ("keep mine" after it was deleted).
+fn real(path: &Path) -> AppResult<PathBuf> {
+    match fs::canonicalize(path) {
+        Ok(real) => Ok(real),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(match fs::read_link(path) {
+            Ok(target) => path.parent().map_or(target.clone(), |dir| dir.join(&target)),
+            Err(_) => path.to_path_buf(),
+        }),
+        Err(err) => Err(AppError::io_at(err, path.display())),
+    }
+}
+
+/// Puts `bytes` in the place of those with this hash. When there are others at the moment of the change, nothing is written.
+pub fn overwrite(path: &Path, was: &str, bytes: &[u8]) -> AppResult<Baseline> {
+    let at = |e| AppError::io_at(e, path.display());
+    let path = &real(path)?;
+    // See `write_document`.
+    OpenOptions::new().write(true).open(path).map_err(at)?;
+    let mut other = None;
+    let written = atomic_replace(path, bytes, || {
+        let (file, now) = (File::open(path)?, fs::read(path)?);
+        if hash(&now) == was {
+            return Ok(());
+        }
+        other = Some(baseline_of(&file, &now)?);
+        Err(io::Error::other("it went on"))
+    });
+    match other {
+        Some(other) => Err(AppError::conflict(Some(other))),
+        None => written.and_then(|()| baseline_of(&File::open(path)?, bytes)).map_err(at),
+    }
+}
+
+/// Makes a file with `bytes`; an error when there is one of that name.
+pub fn create(path: &Path, bytes: &[u8]) -> AppResult<Baseline> {
+    let at = |e| AppError::io_at(e, path.display());
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path).map_err(at)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all()).and_then(|()| baseline_of(&file, bytes));
+    drop(file);
+    written.map_err(|err| {
+        // It is the one made here, and not whole.
+        let _ = fs::remove_file(path);
+        at(err)
+    })
+}
+
+/// Renames a file, never over another one.
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        // Long paths need the other spelling.
+        let wide = |path: &Path| -> Vec<u16> {
+            let text = path.to_string_lossy().into_owned();
+            let long = match text.strip_prefix(r"\\") {
+                Some(share) if !share.starts_with(r"?\") => format!(r"\\?\UNC\{share}"),
+                None => format!(r"\\?\{text}"),
+                Some(_) => text,
+            };
+            std::ffi::OsStr::new(&long).encode_wide().chain([0]).collect()
+        };
+        // Without MOVEFILE_REPLACE_EXISTING.
+        if unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other);
+        let (from, to) = (name(from)?, name(to)?);
+        if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        fs::hard_link(from, to)?;
+        fs::remove_file(from)
+    }
+}
+
 /// Writes `text` in `format` after checking the disk against `expected`. The caller holds the path
 /// key's lock.
 pub fn write_document(path: &Path, text: &str, format: impl Into<Format>, expected: &Expected) -> AppResult<Baseline> {
     let bytes = format.into().encode(text)?;
-    // A symbolic link stays a link: the file it points to is the one replaced, even when that
-    // file is gone ("keep mine" after it was deleted).
-    let path = &match fs::canonicalize(path) {
-        Ok(real) => real,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => match fs::read_link(path) {
-            Ok(target) => path.parent().map_or(target.clone(), |dir| dir.join(&target)),
-            Err(_) => path.to_path_buf(),
-        },
-        Err(err) => return Err(AppError::io_at(err, path.display())),
-    };
+    let path = &real(path)?;
     let disk = stat(path)?;
     match (expected, &disk) {
         (Expected::Absent, Some(disk)) => return Err(AppError::conflict(Some(disk.clone()))),

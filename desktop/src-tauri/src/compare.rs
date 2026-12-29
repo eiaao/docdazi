@@ -1,11 +1,11 @@
 //! How a text differs from the one that was seen last (seen.rs), line by line and without Git.
 //! What is only white space at the end of a line, or a blank line, does not count as a place.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Lines `start..end` of the text now stand where `old_start..old_end` were, all from 0. One side may be empty.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Change {
     pub start: usize,
@@ -184,11 +184,18 @@ fn shared_words(old: &str, new: &str) -> f64 {
 }
 
 pub fn compare(old: &str, new: &str) -> Difference {
+    with_edges(old, new).0
+}
+
+/// The difference, and every stretch of lines that is not the same, in order: a place with the blank lines at its edges,
+/// and what is nothing but blank lines. Between these, one line stands for one line.
+pub fn with_edges(old: &str, new: &str) -> (Difference, Vec<Change>) {
     let mut known = HashMap::from([("", 0)]);
     let (before, after) = (numbered(old, &mut known), numbered(new, &mut known));
     let mut lines = Lines { old: &before, new: &after, out: Vec::new() };
     lines.compare((0, before.len()), (0, after.len()));
-    let mut changes = lines.out;
+    let edges = lines.out;
+    let mut changes = edges.clone();
     // Blank lines at the edges belong to the space around.
     let trim = |lines: &[u32], start: &mut usize, end: &mut usize| {
         while *start < *end && lines[*end - 1] == 0 {
@@ -206,9 +213,9 @@ pub fn compare(old: &str, new: &str) -> Difference {
     let written = |lines: &[u32]| lines.iter().filter(|&&line| line != 0).count();
     let (total, changed) = (written(&before).max(written(&after)), changes.iter().map(|c| written(&before[c.old_start..c.old_end]).max(written(&after[c.start..c.end]))).sum::<usize>());
     if written(&before).min(written(&after)) >= FEW_LINES && changed * 10 > total * 8 && shared_words(old, new) < 0.5 {
-        return Difference { changes: Vec::new(), rewritten: true };
+        return (Difference { changes: Vec::new(), rewritten: true }, edges);
     }
-    Difference { changes, rewritten: false }
+    (Difference { changes, rewritten: false }, edges)
 }
 
 #[cfg(test)]

@@ -13,10 +13,12 @@
 
 use crate::compare::{self, Change};
 use crate::disk::{self, atomic_replace, MAX_TEXT};
-use crate::encoding;
+use crate::encoding::{self, Encoding};
 use crate::error::{AppError, AppResult};
 use crate::folder::{self, Names};
 use crate::pathkey;
+use crate::place::separator_of;
+use crate::restore;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering as Order;
 use std::collections::{HashMap, HashSet};
@@ -35,6 +37,9 @@ const READ_LIMIT: u64 = 20 << 20;
 /// The first look is written down in steps of this many files or bytes.
 const BATCH: usize = 256;
 const BATCH_BYTES: usize = 8 << 20;
+
+mod steps;
+pub use steps::{Asked, Restored, Undone};
 
 /// Why there is no earlier text to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +84,18 @@ struct Entry {
     text: Option<String>,
     kept: Option<Kept>,
     why: Option<Why>,
+    /// How it was stored, when its line endings were not all the same. Otherwise `hash` tells (restore.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mixed: Option<Mixed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Mixed {
+    encoding: Encoding,
+    /// It began with a byte order mark; one of UTF-16 always does.
+    mark: bool,
+    /// How many lines ended with `\n`, then with `\r\n`, and so on.
+    runs: Vec<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -139,6 +156,15 @@ pub struct Trouble {
     pub message: String,
 }
 
+/// A place, and the rows of a table it is made of when each of them can go back alone.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Spot {
+    #[serde(flatten)]
+    pub change: Change,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<Change>,
+}
+
 /// One open document against what was seen.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Compared {
@@ -149,7 +175,7 @@ pub struct Compared {
     pub hash: Option<String>,
     /// The text seen last, when it is kept and differs.
     pub old: Option<String>,
-    pub changes: Vec<Change>,
+    pub changes: Vec<Spot>,
     pub rewritten: bool,
     /// The file is no longer the one that was asked about: ask again once it was read again.
     pub moved: bool,
@@ -158,6 +184,14 @@ pub struct Compared {
 impl Compared {
     fn plain(state: State, hash: Option<String>) -> Self {
         Compared { state, from: None, why: None, hash, old: None, changes: Vec::new(), rewritten: false, moved: false }
+    }
+
+    /// `now` in place of `old`, in the file `path`.
+    fn of(path: &Path, hash: String, old: String, now: &str) -> Self {
+        let (found, edges) = compare::with_edges(&old, now);
+        let rows = restore::rows(&old, now, &found.changes, &edges, separator_of(&path.to_string_lossy()));
+        let changes = found.changes.into_iter().zip(rows).map(|(change, rows)| Spot { change, rows }).collect();
+        Compared { old: Some(old), changes, rewritten: found.rewritten, ..Compared::plain(State::Changed, Some(hash)) }
     }
 }
 
@@ -185,10 +219,7 @@ struct Look {
     mtime: u64,
     hash: Option<String>,
     text: Option<String>,
-}
-
-fn plain_text(text: &str) -> String {
-    text.strip_prefix('\u{feff}').unwrap_or(text).replace("\r\n", "\n")
+    mixed: Option<Mixed>,
 }
 
 fn time_of(meta: &fs::Metadata) -> io::Result<u64> {
@@ -200,7 +231,7 @@ fn look(path: &Path) -> io::Result<Look> {
     let meta = file.metadata()?;
     let (size, mtime) = (meta.len(), time_of(&meta)?);
     if size > READ_LIMIT {
-        return Ok(Look { size, mtime, hash: None, text: None });
+        return Ok(Look { size, mtime, hash: None, text: None, mixed: None });
     }
     let mut bytes = Vec::with_capacity(size as usize);
     file.read_to_end(&mut bytes)?;
@@ -211,7 +242,8 @@ fn look(path: &Path) -> io::Result<Look> {
 fn read_as(path: &Path, bytes: &[u8], mtime: u64) -> Look {
     let size = bytes.len() as u64;
     let text = (bytes.len() as u64 <= MAX_TEXT && !disk::is_viewed(path)).then(|| encoding::decode(bytes)).flatten();
-    Look { size, mtime, hash: Some(disk::hash(bytes)), text: text.map(|(text, _)| plain_text(&text)) }
+    let mixed = text.as_ref().and_then(|(text, encoding)| Some(Mixed { encoding: *encoding, mark: text.starts_with('\u{feff}'), runs: restore::runs(text)? }));
+    Look { size, mtime, hash: Some(disk::hash(bytes)), text: text.map(|(text, _)| restore::plain(&text)), mixed }
 }
 
 impl Look {
@@ -238,6 +270,14 @@ impl Entry {
             (Some(_), Some(_)) => self.text.is_some() && self.text == now.text.as_deref().map(|t| disk::hash(t.as_bytes())),
             _ => self.size == now.size && self.mtime == now.mtime,
         }
+    }
+}
+
+impl Entry {
+    /// The same text, stored as it is now.
+    fn under(self, now: &Look) -> Entry {
+        let mixed = now.mixed.clone().filter(|_| self.why.is_none());
+        Entry { size: now.size, mtime: now.mtime, hash: now.hash.clone(), mixed, ..self }
     }
 }
 
@@ -486,7 +526,7 @@ impl Book {
                 Some(_) => None,
             }
         };
-        let entry = Entry { path: path.to_string(), size: now.size, mtime: now.mtime, hash: now.hash.clone(), text: now.text.as_deref().map(|t| disk::hash(t.as_bytes())), kept: None, why };
+        let entry = Entry { path: path.to_string(), size: now.size, mtime: now.mtime, hash: now.hash.clone(), text: now.text.as_deref().map(|t| disk::hash(t.as_bytes())), kept: None, mixed: now.mixed.clone().filter(|_| why.is_none()), why };
         (entry, now.text.clone().filter(|_| why.is_none()))
     }
 
@@ -670,8 +710,8 @@ pub struct Seen {
     known: Mutex<Option<Vec<PathBuf>>>,
     /// A save and a look at the same file take turns.
     stripes: Vec<Mutex<()>>,
-    /// What the last "seen" of each folder replaced.
-    undo: Mutex<HashMap<String, Vec<(Arc<Store>, String, Option<Entry>)>>>,
+    /// What can be taken back.
+    steps: Mutex<steps::Steps>,
     /// Files that are not read here, and their size and time when that was found.
     others: Mutex<HashMap<PathBuf, (u64, u64)>>,
 }
@@ -689,7 +729,7 @@ impl Seen {
             stores: Mutex::default(),
             known: Mutex::default(),
             stripes: (0..STRIPES).map(|_| Mutex::default()).collect(),
-            undo: Mutex::default(),
+            steps: Mutex::default(),
             others: Mutex::default(),
         }
     }
@@ -799,7 +839,7 @@ impl Seen {
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
                 Err(err) => {
                     eprintln!("DocDazi: {}: {err}", file.full.display());
-                    let now = Look { size: file.size, mtime: file.mtime, hash: None, text: None };
+                    let now = Look { size: file.size, mtime: file.mtime, hash: None, text: None, mixed: None };
                     if entry.is_none() && !complete {
                         let (entry, _) = book().entry(&file.path, &now);
                         first.push(((key, Some((Entry { why: Some(Why::Unread), ..entry }, None))), 0));
@@ -820,7 +860,7 @@ impl Seen {
                         first_look(&mut book(), &mut first).map_err(at)?;
                     }
                 }
-                Some(entry) if entry.same(&now) => same.push((key, Entry { size: now.size, mtime: now.mtime, hash: now.hash, ..entry })),
+                Some(entry) if entry.same(&now) => same.push((key, entry.under(&now))),
                 entry => {
                     let mut book = book();
                     let unseen = self.unseen(&mut book, entry.as_ref(), full_text(file), &now);
@@ -929,12 +969,10 @@ impl Seen {
             let Some(now) = now.filter(|_| entry.why.is_none()) else {
                 return Ok(Compared { why: entry.why.or(Some(Why::Binary)), ..Compared::plain(State::Changed, Some(name)) });
             };
-            let before = old(&entry)?.unwrap_or_default();
-            let found = compare::compare(&before, now);
-            Ok(Compared { old: Some(before), changes: found.changes, rewritten: found.rewritten, ..Compared::plain(State::Changed, Some(name)) })
+            Ok(Compared::of(&path, name, old(&entry)?.unwrap_or_default(), now))
         };
         if let Some(text) = text {
-            return differs(hash.to_string(), Some(&plain_text(text)));
+            return differs(hash.to_string(), Some(&restore::plain(text)));
         }
         let now = look(&path).map_err(|e| AppError::io_at(e, path.display()))?;
         if !now.is(hash) {
@@ -947,7 +985,8 @@ impl Seen {
     }
 
     /// The user looked at these. Only what they saw counts: a file that went on since stays, with what is new.
-    pub fn see(&self, root: &str, looked: Vec<Looked>) -> AppResult<()> {
+    /// Returns the step, for `undo_step`.
+    pub fn see(&self, looked: Vec<Looked>) -> AppResult<u64> {
         let mut steps: HashMap<PathBuf, (Arc<Store>, Vec<Step>)> = HashMap::new();
         // One that cannot be read stays to be seen; the others do not wait for it.
         let mut failed = None;
@@ -968,8 +1007,8 @@ impl Seen {
                 (None, Some(_)) => continue,
                 (Some(hash), Some(now)) if now.is(hash) => Some(now),
                 (Some(hash), _) => {
-                    let Some(text) = item.text.as_deref().map(plain_text) else { continue };
-                    Some(Look { size: text.len() as u64, mtime: 0, hash: Some(hash.clone()), text: Some(text) })
+                    let Some(text) = item.text.as_deref().map(restore::plain) else { continue };
+                    Some(Look { size: text.len() as u64, mtime: 0, hash: Some(hash.clone()), text: Some(text), mixed: None })
                 }
             };
             for (store, inner) in self.around(&path)? {
@@ -983,24 +1022,11 @@ impl Seen {
                 own.extend(from.map(|from| (from, None)));
             }
         }
-        let mut undo = Vec::new();
+        let mut noted = Vec::new();
         for (_, (store, steps)) in steps {
-            let mut book = store.book.lock().expect("seen book");
-            let before: Vec<_> = steps.iter().map(|(key, _)| (store.clone(), key.clone(), book.files.get(key).cloned())).collect();
-            book.write(steps, Vec::new()).map_err(|e| AppError::io_at(e, "seen"))?;
-            undo.extend(before);
+            noted.extend(note_steps(&store, steps).map_err(|e| AppError::io_at(e, "seen"))?);
         }
-        self.undo.lock().expect("seen undo").insert(key_of(&pathkey::normalize(root)?.to_string_lossy()), undo);
-        failed.map_or(Ok(()), Err)
-    }
-
-    /// Takes the last `see` of this folder back.
-    pub fn unsee(&self, root: &str) -> AppResult<()> {
-        let key = key_of(&pathkey::normalize(root)?.to_string_lossy());
-        for (store, key, entry) in self.undo.lock().expect("seen undo").remove(&key).unwrap_or_default() {
-            store.book.lock().expect("seen book").commit(vec![(key, entry)], Vec::new()).map_err(|e| AppError::io_at(e, "seen"))?;
-        }
-        Ok(())
+        failed.map_or_else(|| Ok(self.keep_step(noted, steps::What::Seen)), Err)
     }
 
     /// Runs a write of the app's own. What the user wrote is seen, unless what it is based on was not.
@@ -1062,8 +1088,8 @@ impl Seen {
             });
             match (noted, before) {
                 (Err(err), _) => book.trouble = Some(Trouble { code: "unwritten", message: err.to_string() }),
-                // Saved every second while typing: only the last one is needed.
-                (Ok(()), Some(Kept::File { name, .. })) if !book.closed => {
+                // Saved every second while typing: only the last one is needed, and what a step goes back to.
+                (Ok(()), Some(Kept::File { name, .. })) if !book.closed && !self.steps.lock().expect("seen steps").need(&book.dir, &name) => {
                     if let Err(err) = fs::remove_file(book.dir.join(name)) {
                         eprintln!("DocDazi: seen: {err}");
                     }
@@ -1142,7 +1168,7 @@ impl Seen {
             store.book.lock().expect("seen book").closed = true;
         }
         stores.clear();
-        self.undo.lock().expect("seen undo").clear();
+        *self.steps.lock().expect("seen steps") = steps::Steps::default();
         *self.known.lock().expect("seen roots") = None;
         match fs::remove_dir_all(&self.dir) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => Err(AppError::io_at(err, self.dir.display())),
@@ -1153,6 +1179,22 @@ impl Seen {
 
 fn full_text(file: &Found) -> String {
     file.full.to_string_lossy().into_owned()
+}
+
+/// An entry that a step changed, as it was before.
+struct Noted {
+    store: Arc<Store>,
+    /// Where that keeps its texts.
+    dir: PathBuf,
+    key: String,
+    before: Option<Entry>,
+}
+
+fn note_steps(store: &Arc<Store>, steps: Vec<Step>) -> io::Result<Vec<Noted>> {
+    let mut book = store.book.lock().expect("seen book");
+    let noted = steps.iter().map(|(key, _)| Noted { store: store.clone(), dir: book.dir.clone(), key: key.clone(), before: book.files.get(key).cloned() }).collect();
+    book.write(steps, Vec::new())?;
+    Ok(noted)
 }
 
 /// Writes down files looked at for the first time, except those a save here has noted meanwhile.
@@ -1200,53 +1242,55 @@ mod tests {
 
     const TINY: Limits = Limits { file: 200, folder: 1000 };
 
-    fn names() -> Names {
+    pub fn names() -> Names {
         let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
         Names { extensions: list(&["md", "txt", "csv", "png", "log", "pem"]), names: list(&[]), prefixes: list(&[".env"]), generated: list(&["node_modules", ".git"]) }
     }
 
     /// A folder with files, and what is kept of it.
-    struct Place {
-        dir: tempfile::TempDir,
-        seen: Seen,
+    pub struct Place {
+        pub dir: tempfile::TempDir,
+        pub seen: Seen,
+        pub inbox: crate::inbox::Inbox,
     }
 
     impl Place {
-        fn new(files: &[(&str, &str)]) -> Self {
+        pub fn new(files: &[(&str, &str)]) -> Self {
             Self::with(files, Limits { file: FILE_LIMIT, folder: FOLDER_LIMIT })
         }
 
-        fn with(files: &[(&str, &str)], limits: Limits) -> Self {
+        pub fn with(files: &[(&str, &str)], limits: Limits) -> Self {
             let dir = tempfile::tempdir().unwrap();
             fs::create_dir(dir.path().join("work")).unwrap();
             let seen = Seen::with(&dir.path().join("data"), true, limits);
-            let place = Place { dir, seen };
+            let inbox = crate::inbox::Inbox::open(&dir.path().join("data")).unwrap();
+            let place = Place { dir, seen, inbox };
             for (name, text) in files {
                 place.write(name, text);
             }
             place
         }
 
-        fn root(&self) -> String {
+        pub fn root(&self) -> String {
             self.dir.path().join("work").to_string_lossy().into_owned()
         }
 
-        fn path(&self, name: &str) -> PathBuf {
+        pub fn path(&self, name: &str) -> PathBuf {
             pathkey::normalize(&self.dir.path().join("work").join(name).to_string_lossy()).unwrap()
         }
 
         /// Another program writes.
-        fn write(&self, name: &str, text: impl AsRef<[u8]>) {
+        pub fn write(&self, name: &str, text: impl AsRef<[u8]>) {
             fs::create_dir_all(self.path(name).parent().unwrap()).unwrap();
             fs::write(self.path(name), text).unwrap();
         }
 
-        fn unlooked(&self) -> Unlooked {
+        pub fn unlooked(&self) -> Unlooked {
             self.seen.unlooked(&self.root(), &names()).unwrap()
         }
 
         /// `name state count` of each file in the list.
-        fn list(&self) -> Vec<String> {
+        pub fn list(&self) -> Vec<String> {
             let root = self.dir.path().join("work");
             self.unlooked().files.iter().map(|f| {
                 let name = inside(&root, Path::new(&f.path)).unwrap();
@@ -1256,30 +1300,38 @@ mod tests {
             }).collect()
         }
 
-        fn hash(&self, name: &str) -> String {
+        pub fn hash(&self, name: &str) -> String {
             disk::read_document(&self.path(name), None).unwrap().baseline.hash
         }
 
-        fn compare(&self, name: &str) -> Compared {
+        pub fn compare(&self, name: &str) -> Compared {
             self.seen.compare(&self.root(), &self.path(name).to_string_lossy(), &self.hash(name), None).unwrap()
         }
 
-        fn looked(&self, name: &str) -> Looked {
+        pub fn looked(&self, name: &str) -> Looked {
             let read = disk::read_document(&self.path(name), None).unwrap();
             Looked { path: self.path(name).to_string_lossy().into_owned(), hash: Some(read.baseline.hash), text: Some(read.text) }
         }
 
-        fn see(&self, name: &str) {
-            self.seen.see(&self.root(), vec![self.looked(name)]).unwrap();
+        pub fn see(&self, name: &str) -> u64 {
+            self.seen.see(vec![self.looked(name)]).unwrap()
+        }
+
+        pub fn undo(&self, step: u64) -> AppResult<Undone> {
+            self.seen.undo_step(step, &self.inbox, |_| Ok(()))
+        }
+
+        pub fn changes(&self, name: &str) -> Vec<Change> {
+            self.compare(name).changes.into_iter().map(|spot| spot.change).collect()
         }
 
         /// The app closes and starts again.
-        fn restart(&mut self) {
+        pub fn restart(&mut self) {
             self.seen = Seen::with(&self.dir.path().join("data"), true, self.seen.limits);
         }
 
         /// Everything that is kept, as one text.
-        fn kept(&self) -> String {
+        pub fn kept(&self) -> String {
             let mut all = String::new();
             for folder in fs::read_dir(self.dir.path().join("data/seen")).unwrap() {
                 for file in fs::read_dir(folder.unwrap().path()).unwrap() {
@@ -1289,11 +1341,11 @@ mod tests {
             all
         }
 
-        fn journal(&self) -> PathBuf {
+        pub fn journal(&self) -> PathBuf {
             fs::read_dir(self.dir.path().join("data/seen")).unwrap().map(|e| e.unwrap().path().join(JOURNAL)).next().unwrap()
         }
 
-        fn git(&self, args: &[&str]) {
+        pub fn git(&self, args: &[&str]) {
             let output = Command::new("git").env("GIT_CONFIG_GLOBAL", "/dev/null").arg("-C").arg(self.root()).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false"]).args(args).output().unwrap();
             assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
         }
@@ -1312,7 +1364,7 @@ mod tests {
         assert_eq!(place.list(), ["docs/new.md new", "a.md changed 2", "gone.md deleted"]);
         let found = place.compare("a.md");
         assert_eq!((found.state, found.old.as_deref()), (State::Changed, Some("one\n\ntwo\n")));
-        assert_eq!(found.changes, [Change { start: 0, end: 1, old_start: 0, old_end: 1 }, Change { start: 4, end: 5, old_start: 3, old_end: 3 }]);
+        assert_eq!(place.changes("a.md"), [Change { start: 0, end: 1, old_start: 0, old_end: 1 }, Change { start: 4, end: 5, old_start: 3, old_end: 3 }]);
         assert_eq!(place.compare("docs/b.md").state, State::Same);
         assert_eq!(place.compare("docs/new.md").state, State::New);
         let gone = place.seen.compare(&place.root(), &place.path("gone.md").to_string_lossy(), "", None).unwrap();
@@ -1331,7 +1383,7 @@ mod tests {
         let shown = place.looked("a.md");
         // The other program goes on at the moment of the click.
         place.write("a.md", "two\n\nthree\n");
-        place.seen.see(&place.root(), vec![shown]).unwrap();
+        place.seen.see(vec![shown]).unwrap();
         assert_eq!(place.list(), ["a.md changed 1"]);
         assert_eq!(place.compare("a.md").old.as_deref(), Some("two\n"));
         place.restart();
@@ -1342,14 +1394,14 @@ mod tests {
         place.write("a.md", "four\n");
         let late = Looked { text: None, ..place.looked("a.md") };
         place.write("a.md", "five\n");
-        place.seen.see(&place.root(), vec![late]).unwrap();
+        place.seen.see(vec![late]).unwrap();
         assert_eq!(place.compare("a.md").old.as_deref(), Some("two\n\nthree\n"));
         // Gone when it was clicked, back a moment later.
         place.see("a.md");
         fs::remove_file(place.path("a.md")).unwrap();
         assert_eq!(place.list(), ["a.md deleted"]);
         place.write("a.md", "six\n");
-        place.seen.see(&place.root(), vec![Looked { path: place.path("a.md").to_string_lossy().into_owned(), hash: None, text: None }]).unwrap();
+        place.seen.see(vec![Looked { path: place.path("a.md").to_string_lossy().into_owned(), hash: None, text: None }]).unwrap();
         assert_eq!(place.list(), ["a.md changed 1"]);
     }
 
@@ -1362,7 +1414,7 @@ mod tests {
         let looked = vec![place.looked("a.md"), place.looked("b.md")];
         fs::remove_file(place.path("a.md")).unwrap();
         fs::create_dir(place.path("a.md")).unwrap();
-        assert!(place.seen.see(&place.root(), looked).is_err());
+        assert!(place.seen.see(looked).is_err());
         fs::remove_dir(place.path("a.md")).unwrap();
         place.write("a.md", "A\n");
         assert_eq!(place.list(), ["a.md changed 1"]);
@@ -1378,12 +1430,12 @@ mod tests {
         let before = place.list();
         assert_eq!(before, ["a.md changed 1", "b.md deleted", "n.md new"]);
         let all = vec![place.looked("a.md"), place.looked("n.md"), Looked { path: place.path("b.md").to_string_lossy().into_owned(), hash: None, text: None }];
-        place.seen.see(&place.root(), all).unwrap();
+        let step = place.seen.see(all).unwrap();
         assert_eq!(place.list(), [""; 0]);
-        place.seen.unsee(&place.root()).unwrap();
+        place.undo(step).unwrap();
         assert_eq!(place.list(), before);
         // A second time there is nothing to take back.
-        place.seen.unsee(&place.root()).unwrap();
+        assert_eq!(place.undo(step).unwrap_err().code, "stale");
         assert_eq!(place.list(), before);
         place.restart();
         assert_eq!(place.list(), before);
@@ -1417,7 +1469,7 @@ mod tests {
         save("one, once more\n\ntwo, theirs\n");
         assert_eq!(list(), [(State::Changed, Some(2))]);
         let read = disk::read_document(&path, None).unwrap();
-        services.seen.see(&root.to_string_lossy(), vec![Looked { path: text.clone(), hash: Some(read.baseline.hash), text: Some(read.text) }]).unwrap();
+        services.seen.see(vec![Looked { path: text.clone(), hash: Some(read.baseline.hash), text: Some(read.text) }]).unwrap();
         assert_eq!(list(), []);
         save("one\n\ntwo\n");
         assert_eq!(list(), []);
@@ -1484,7 +1536,7 @@ mod tests {
         // What did change is found in the other encoding, and only that.
         place.write("a.md", crate::encoding::Encoding::Gbk.encode("第一行\r\n第三行\r\n").unwrap());
         assert_eq!(place.list(), ["a.md changed 1"]);
-        assert_eq!(place.compare("a.md").changes, [Change { start: 1, end: 2, old_start: 1, old_end: 2 }]);
+        assert_eq!(place.changes("a.md"), [Change { start: 1, end: 2, old_start: 1, old_end: 2 }]);
         // Blank space alone is a change without a place.
         place.write("b.md", "b  \n\n");
         assert_eq!(place.list(), ["a.md changed 1", "b.md changed 0"]);
@@ -1500,9 +1552,9 @@ mod tests {
         assert_eq!((found.len(), found[0].state), (1, State::Renamed));
         assert_eq!(found[0].from.as_deref(), Some(place.path("a.md").to_str().unwrap()));
         assert_eq!((place.compare("docs/b.md").state, place.compare("docs/b.md").from.as_deref()), (State::Renamed, Some("a.md")));
-        place.see("docs/b.md");
+        let step = place.see("docs/b.md");
         assert_eq!(place.list(), [""; 0]);
-        place.seen.unsee(&place.root()).unwrap();
+        place.undo(step).unwrap();
         assert_eq!(place.list(), ["docs/b.md renamed"]);
         place.see("docs/b.md");
         // Changed on the way it is another file; and of two that fit neither is taken.
@@ -1556,7 +1608,7 @@ mod tests {
         let found = place.unlooked();
         assert_eq!((found.files.len(), found.switched), (301, true));
         let all = found.files.iter().map(|f| Looked { path: f.path.clone(), hash: f.hash.clone(), text: None }).collect();
-        place.seen.see(&place.root(), all).unwrap();
+        place.seen.see(all).unwrap();
         let found = place.unlooked();
         assert_eq!((found.files.len(), found.switched), (0, false));
         place.git(&["checkout", "-q", "main"]);
@@ -1615,7 +1667,7 @@ mod tests {
             place.see(names[1].0);
             if !alone {
                 fs::remove_file(place.path(names[2].0)).unwrap();
-                place.seen.see(&place.root(), vec![Looked { path: place.path(names[2].0).to_string_lossy().into_owned(), hash: None, text: None }]).unwrap();
+                place.seen.see(vec![Looked { path: place.path(names[2].0).to_string_lossy().into_owned(), hash: None, text: None }]).unwrap();
             }
             assert!(place.kept().contains("hunter"));
             for folder in fs::read_dir(place.dir.path().join("data/seen")).unwrap() {
@@ -1659,7 +1711,7 @@ mod tests {
         assert_eq!(place.compare("large.md").why, Some(Why::Large));
         // Seen as a whole, more than there is room for.
         let all: Vec<Looked> = files.iter().map(|(name, _)| Looked { text: None, ..place.looked(name) }).collect();
-        place.seen.see(&place.root(), all).unwrap();
+        place.seen.see(all).unwrap();
         assert_eq!(place.list(), [""; 0]);
         place.restart();
         assert_eq!(place.list(), [""; 0]);
@@ -1751,7 +1803,7 @@ mod tests {
             fs::remove_dir(&journal).unwrap();
             fs::rename(&aside, &journal).unwrap();
         };
-        blocked(&place, &|place| assert!(place.seen.see(&place.root(), vec![place.looked("a.md")]).is_err()));
+        blocked(&place, &|place| assert!(place.seen.see(vec![place.looked("a.md")]).is_err()));
         assert_eq!(place.list(), ["a.md changed 1"]);
         place.see("a.md");
         assert_eq!(place.list(), [""; 0]);

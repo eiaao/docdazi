@@ -9,7 +9,8 @@ use crate::lifecycle::SessionSink;
 use crate::pathkey;
 use crate::recovery::{RecoveryEntry, RecoveryStore};
 use crate::registry::{ClaimResult, Registry, SaveAsSlot};
-use crate::seen::{self, Based, Seen};
+use crate::compare::Change;
+use crate::seen::{self, Asked, Based, Restored, Seen, Undone};
 use crate::session::SessionData;
 use crate::store::{self, Prefs, Recent, SharedStore};
 use serde::Serialize;
@@ -301,6 +302,40 @@ impl Services {
         }
     }
 
+    /// Puts back what was seen last in a file (seen/steps.rs); the text it has until then is kept as a version.
+    pub fn restore_place(&self, asked: &Asked, place: &Change) -> AppResult<Restored> {
+        self.changing(Path::new(&asked.path), |keep| self.seen.restore_place(asked, place, keep), |done| done.document.as_ref())
+    }
+
+    /// `discard` moves a file to the recycle bin and says where it is there.
+    pub fn restore_file(&self, asked: &Asked, discard: impl FnOnce(&Path) -> AppResult<Option<PathBuf>>) -> AppResult<Restored> {
+        self.changing(Path::new(&asked.path), |keep| self.seen.restore_file(asked, &self.inbox, keep, discard), |done| done.document.as_ref())
+    }
+
+    pub fn undo_step(&self, step: u64) -> AppResult<Undone> {
+        match self.seen.file_of_step(step) {
+            Some(path) => self.changing(&path, |keep| self.seen.undo_step(step, &self.inbox, keep), |undone| undone.document.as_ref()),
+            None => self.seen.undo_step(step, &self.inbox, |_| Ok(())),
+        }
+    }
+
+    /// Writes a file under its lock. Nothing is written when the present text cannot be kept.
+    fn changing<T>(&self, path: &Path, write: impl FnOnce(&dyn Fn(&str) -> AppResult<()>) -> AppResult<T>, written: impl Fn(&T) -> Option<&ReadResult>) -> AppResult<T> {
+        // The folder of one that is gone may be gone too: nobody has it open then.
+        let file = match pathkey::resolve(&path.to_string_lossy()) {
+            Ok(file) => file,
+            Err(err) if err.code == "not-found" => return write(&|_| Ok(())),
+            Err(err) => return Err(err),
+        };
+        let lock = self.locks.get(&file.key);
+        let _guard = lock.lock().expect("path lock");
+        let done = write(&|text| if holds_keys(&file) { Ok(()) } else { self.history.keep(&file.key, text, SystemTime::now()) })?;
+        if let Some(document) = written(&done) {
+            self.registry.refresh_id(&file.key, document.baseline.file_id.clone());
+        }
+        Ok(done)
+    }
+
     pub fn stat_document(&self, path: &str) -> AppResult<Option<Baseline>> {
         disk::stat(&pathkey::normalize(path)?)
     }
@@ -396,6 +431,43 @@ mod tests {
         let kept = versions();
         assert_eq!(kept.len(), 1);
         assert_eq!(services.history.text(&pathkey::resolve(&path).unwrap().key, kept[0].time).unwrap(), "first");
+    }
+
+    // Before each write of a restore, and before each that takes one back, the present text is kept as a version.
+    #[test]
+    fn restoring_keeps_versions_and_the_tab_keeps_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let services = Services::open(&dir.path().join("data")).unwrap();
+        let work = dir.path().join("work");
+        fs::create_dir(&work).unwrap();
+        let path = p(&work.join("a.md"));
+        fs::write(&path, "one\n\ntwo\n").unwrap();
+        let names = Names { extensions: vec!["md".into()], names: vec![], prefixes: vec![], generated: vec![] };
+        let list = || services.seen.unlooked(&p(&work), &names).unwrap().files;
+        assert!(list().is_empty());
+        fs::write(&path, "ONE\n\nTWO\n").unwrap();
+        list();
+        assert!(matches!(services.claim_open(&path, "w", "t", "r").unwrap(), ClaimResult::Claimed { .. }));
+        let key = pathkey::resolve(&path).unwrap().key;
+        services.registry.commit_open(&key, "r").unwrap();
+        let ask = || Asked { folder: p(&work), path: path.clone(), hash: Some(disk::hash(&fs::read(&path).unwrap())), encoding: None };
+        let place = Change { start: 0, end: 1, old_start: 0, old_end: 1 };
+        let first = services.restore_place(&ask(), &place).unwrap();
+        let second = services.restore_file(&ask(), |_| Ok(None)).unwrap();
+        services.undo_step(second.step).unwrap();
+        services.undo_step(first.step).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ONE\n\nTWO\n");
+        let kept: Vec<String> = services.history.versions(&key).unwrap().iter().map(|v| services.history.text(&key, v.time).unwrap()).collect();
+        assert_eq!(kept, ["one\n\nTWO\n", "one\n\ntwo\n", "one\n\nTWO\n", "ONE\n\nTWO\n"]);
+        // Another spelling of the path still finds the tab.
+        fs::hard_link(&path, work.join("link.md")).unwrap();
+        assert!(matches!(services.claim_open(&p(&work.join("link.md")), "w", "t2", "r2").unwrap(), ClaimResult::Owned { .. }));
+        // Nothing is written when it cannot be kept.
+        let history = dir.path().join("data/history");
+        fs::remove_dir_all(&history).unwrap();
+        fs::write(&history, "").unwrap();
+        services.restore_place(&ask(), &place).unwrap_err();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ONE\n\nTWO\n");
     }
 
     /// Everything in a folder as one text; the lock is held, and empty.

@@ -554,7 +554,7 @@ fn changed(seen: &Seen, folder: &str, file: Unseen, brief: bool) -> Changed {
     };
     // Lines are only a help: without them the file is still named.
     let lines = match &file.hash {
-        Some(hash) if state == "changed" && !secret && !brief => seen.compare(folder, &file.path, hash, None).map(|c| c.changes.iter().map(|c| (c.start, c.end)).collect()).unwrap_or_else(|err| {
+        Some(hash) if state == "changed" && !secret && !brief => seen.compare(folder, &file.path, hash, None).map(|c| c.changes.iter().map(|c| (c.change.start, c.change.end)).collect()).unwrap_or_else(|err| {
             eprintln!("DocDazi: {}: {err}", file.path);
             Vec::new()
         }),

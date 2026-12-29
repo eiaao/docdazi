@@ -54,13 +54,14 @@ reqwest = { version = "0.13", default-features = false, features = ["native-tls"
 # Its helper listens for what AIs leave (ear.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 notify = "8"
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # The same versions as Tauri's own, whose web view these are used on.
 webview2-com = "0.39"
 windows-core = "0.62"
-windows = { version = "0.62", features = ["Win32_Graphics_Imaging", "Win32_System_Com_StructuredStorage"] }
+windows = { version = "0.62", features = ["Win32_Graphics_Imaging", "Win32_Storage_FileSystem", "Win32_System_Com_StructuredStorage", "Win32_UI_Shell"] }
 
 [dev-dependencies]
 tempfile = "3"

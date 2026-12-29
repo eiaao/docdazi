@@ -11,6 +11,7 @@
 //! of files is there for every request after it.
 
 use crate::cli;
+use crate::compare::Change;
 use crate::connect;
 use crate::ear;
 use crate::error::{AppError, AppResult};
@@ -20,7 +21,7 @@ use crate::git_log::{self, Id, Turn, Turns};
 use crate::inbox::{Event, Inbox, Lang, Note};
 use crate::pathkey;
 use crate::place::Place;
-use crate::seen::{Based, Looked, Seen};
+use crate::seen::{Asked, Based, Looked, Seen};
 use crate::services::lock_data_dir;
 use crate::session::{SessionData, Snapshot, WindowLayout};
 use crate::store::{self, Prefs};
@@ -45,8 +46,17 @@ struct Request {
 enum Command {
     UnseenFiles { folder: String, names: Names },
     CompareSeen { folder: String, path: String, hash: String, text: Option<String> },
-    MarkSeen { folder: String, files: Vec<Looked> },
-    UndoSeen { folder: String },
+    /// Answers the step, for `undo_step`.
+    MarkSeen { files: Vec<Looked> },
+    /// Puts a place back, or one of its rows, in a file that is on screen as it is on disk.
+    RestorePlace { #[serde(flatten)] asked: Asked, place: Change },
+    /// Puts a whole file back that changed, is gone or has another name. One that is new the app moves to the Trash itself.
+    RestoreFile { #[serde(flatten)] asked: Asked },
+    /// Whether a file is still the one with this hash, before it is moved to the Trash.
+    IsStill { path: String, hash: String },
+    /// The app has moved it there. Answers the step; before that is taken back the app moves the file back.
+    Removed { path: String, hash: String },
+    UndoStep { step: u64 },
     SeenSize,
     ClearSeen,
     /// The setting. Switched on again it goes on from what was seen before.
@@ -167,7 +177,7 @@ impl Command {
     fn notes(&self) -> bool {
         !matches!(
             self,
-            Command::UnseenFiles { .. } | Command::CompareSeen { .. } | Command::SeenSize | Command::Hash { .. } | Command::NotesOverview { .. } | Command::LocateNotes { .. } | Command::NotesAsText { .. } | Command::HowToConnect
+            Command::UnseenFiles { .. } | Command::CompareSeen { .. } | Command::IsStill { .. } | Command::SeenSize | Command::Hash { .. } | Command::NotesOverview { .. } | Command::LocateNotes { .. } | Command::NotesAsText { .. } | Command::HowToConnect
                 | Command::FilterFiles { .. } | Command::FindFiles { .. } | Command::CountFiles { .. }
                 | Command::GitRepository { .. } | Command::GitLine { .. } | Command::GitMerges { .. } | Command::GitMerged { .. } | Command::GitSearch { .. } | Command::GitCommit { .. }
                 | Command::GitCompare { .. } | Command::GitFile { .. } | Command::GitBytes { .. } | Command::GitStop { .. }
@@ -200,8 +210,21 @@ impl Command {
                 of(found)
             }
             Command::CompareSeen { folder, path, hash, text } => of(seen.compare(&folder, &path, &hash, text.as_deref())?),
-            Command::MarkSeen { folder, files } => of(seen.see(&folder, files)?),
-            Command::UndoSeen { folder } => of(seen.unsee(&folder)?),
+            Command::MarkSeen { files } => of(seen.see(files)?),
+            // The app has kept the present text as a version before it asks (History.swift).
+            Command::RestorePlace { asked, place } => of(seen.restore_place(&asked, &place, |_| Ok(()))?),
+            Command::RestoreFile { asked } => {
+                let restored = seen.restore_file(&asked, inbox, |_| Ok(()), |path| Err(AppError::invalid(format!("{} is new: the app moves it to the Trash", path.display()))))?;
+                tell();
+                of(restored)
+            }
+            Command::IsStill { path, hash } => of(seen.is_still(&pathkey::normalize(&path)?, &hash)?),
+            Command::Removed { path, hash } => of(seen.removed(&pathkey::normalize(&path)?, &hash)),
+            Command::UndoStep { step } => {
+                let undone = seen.undo_step(step, inbox, |_| Ok(()))?;
+                tell();
+                of(undone)
+            }
             Command::SeenSize => of(seen.size()?),
             Command::ClearSeen => of(seen.clear()?),
             Command::TrackChanges { on } => {

@@ -35,6 +35,7 @@ mod place;
 mod print;
 mod recovery;
 mod registry;
+mod restore;
 mod seen;
 #[cfg(target_os = "macos")]
 mod serve;
@@ -45,6 +46,8 @@ mod store;
 mod talk;
 #[cfg(feature = "app")]
 mod terminal;
+#[cfg(feature = "app")]
+mod trash;
 #[cfg(feature = "app")]
 mod update;
 #[cfg(feature = "app")]
@@ -132,7 +135,9 @@ pub fn run() {
             commands::unseen_files,
             commands::compare_seen,
             commands::mark_seen,
-            commands::undo_seen,
+            commands::restore_place,
+            commands::restore_file,
+            commands::undo_step,
             commands::seen_size,
             commands::clear_seen,
             commands::notes_overview,
