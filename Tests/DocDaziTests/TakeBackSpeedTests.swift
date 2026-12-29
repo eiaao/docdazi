@@ -117,6 +117,13 @@ final class TakeBackSpeedTests: XCTestCase {
         try onlyWhenAsked()
         try await measure("1 MB Markdown", "a.md", Self.long(985_000, changes: 510, changed: false), Self.long(985_000, changes: 510, changed: true), limit: 200)
     }
+    func testAMegabyteInChinese() async throws {
+        try onlyWhenAsked()
+        AppPreferences.shared.language = "zh-Hans"
+        defer { AppPreferences.shared.language = "system" }
+        func text(_ changed: Bool) -> String { (0..<11_000).map { "第 \($0) 段说的是\(changed && $0 % 22 == 0 ? "已经改过" : "一直没变")的内容，后面还有一些**重要**的话。\n\n" }.joined() }
+        try await measure("1 MB Chinese", "a.md", text(false), text(true), limit: 200)
+    }
     func testAMegabyteOfCSV() async throws {
         try onlyWhenAsked()
         func rows(_ changed: Bool) -> String { "name,a,b,words\n" + (0..<36_000).map { "row \($0),1,\(changed && $0 % 70 == 0 ? 3 : 2),some words" }.joined(separator: "\n") + "\n" }
