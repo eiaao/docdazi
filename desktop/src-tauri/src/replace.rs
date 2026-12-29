@@ -13,6 +13,8 @@
 //! - macOS: the two files are swapped, and the one that was displaced is looked at afterwards, once no program has it
 //!   open for writing any more. When it is not the one that was meant, they are swapped back; at once when another
 //!   file had been renamed over it, or a program that reads the file meanwhile goes on without what was in that one.
+//!   One that does read it in that moment, writes it anew from that and renames it here takes away what it had itself
+//!   put here right before. Only a program that writes again at once, on a busy machine, was seen to do so.
 //! - Where files cannot be swapped (anything but APFS; other systems): the old one is set aside and looked at before
 //!   the new one takes its place, which must be free. When it is not the one that was meant it goes back, or beside
 //!   the file when its place is taken. exFAT has no way to take a place only when it is free: there a file that is
@@ -157,50 +159,55 @@ mod in_place {
         if !by_name && matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
             return Err(AppError::new("in-use", target.display().to_string()));
         }
-        let mut old = Vec::new();
-        file.read_to_end(&mut old).map_err(at)?;
-        file.rewind().map_err(at)?;
-        same(file.try_clone().map_err(at)?, target, was)?;
-        // `text` in the place of `other`. What is longer goes in first: that makes the room, and is text if it ends there.
-        let lay = |file: &mut File, text: &[u8], other: &[u8]| {
-            let both = text.len().min(other.len());
-            if text.len() > both {
-                write(file, both as u64, &text[both..]).map_err(at)?;
-            }
-            write(file, 0, &text[..both]).map_err(at)?;
-            if other.len() > both {
-                if by_name {
-                    let there = named(target)?;
-                    if !there.strip_prefix(text).is_some_and(|rest| other[both..].starts_with(rest)) {
-                        // Another program wrote more to this file: it gets its beginning back. Or it is another file.
-                        if there.starts_with(text) {
-                            write(file, 0, &other[..both]).map_err(at)?;
-                        }
-                        return Err(AppError::conflict(disk::stat(target)?));
-                    }
+        let done = (|| {
+            let mut old = Vec::new();
+            file.read_to_end(&mut old).map_err(at)?;
+            file.rewind().map_err(at)?;
+            same(file.try_clone().map_err(at)?, target, was)?;
+            // `text` in the place of `other`. What is longer goes in first: that makes the room, and is text if it ends there.
+            let lay = |file: &mut File, text: &[u8], other: &[u8]| {
+                let both = text.len().min(other.len());
+                if text.len() > both {
+                    write(file, both as u64, &text[both..]).map_err(at)?;
                 }
-                cut(file, both as u64).map_err(at)?;
+                write(file, 0, &text[..both]).map_err(at)?;
+                if other.len() > both {
+                    if by_name {
+                        let there = named(target)?;
+                        if !there.strip_prefix(text).is_some_and(|rest| other[both..].starts_with(rest)) {
+                            // Another program wrote more to this file: it gets its beginning back. Or it is another file.
+                            if there.starts_with(text) {
+                                write(file, 0, &other[..both]).map_err(at)?;
+                            }
+                            return Err(AppError::conflict(disk::stat(target)?));
+                        }
+                    }
+                    cut(file, both as u64).map_err(at)?;
+                }
+                Ok(())
+            };
+            let written = lay(&mut file, bytes, &old).and_then(|()| {
+                // The text is whole again; it is not on the disk yet. Where there was no lock this fails.
+                let _ = file.unlock();
+                file.sync_all().map_err(at)
+            });
+            match written {
+                Ok(()) => {}
+                Err(err) if err.code == "conflict" => return Err(err),
+                Err(err) => {
+                    return Err(match lay(&mut file, &old, bytes).and_then(|()| file.sync_all().map_err(at)) {
+                        Ok(()) => err,
+                        Err(conflict) if conflict.code == "conflict" => conflict,
+                        Err(_) => half_written(target, bytes),
+                    })
+                }
             }
-            Ok(())
-        };
-        let written = lay(&mut file, bytes, &old).and_then(|()| {
-            // The text is whole again; it is not on the disk yet. Where there was no lock this fails.
-            let _ = file.unlock();
-            file.sync_all().map_err(at)
-        });
-        match written {
-            Ok(()) => {}
-            Err(err) if err.code == "conflict" => return Err(err),
-            Err(err) => {
-                return Err(match lay(&mut file, &old, bytes).and_then(|()| file.sync_all().map_err(at)) {
-                    Ok(()) => err,
-                    Err(conflict) if conflict.code == "conflict" => conflict,
-                    Err(_) => half_written(target, bytes),
-                })
-            }
-        }
-        // Another was renamed over it all the same (WSL): this text went into a file without a name.
-        if named(target)? == bytes { Ok(()) } else { Err(AppError::conflict(disk::stat(target)?)) }
+            // Another was renamed over it all the same (WSL): this text went into a file without a name.
+            if named(target)? == bytes { Ok(()) } else { Err(AppError::conflict(disk::stat(target)?)) }
+        })();
+        // Closing the file is not enough: a program that is being started just then has it too, until it runs.
+        let _ = file.unlock();
+        done
     }
 
     pub fn write_at(file: &mut File, from: u64, bytes: &[u8]) -> io::Result<()> {
@@ -325,6 +332,7 @@ mod system {
             return put_in(new, target, was);
         }
         let looked = looked_at(target, was).map_err(unused)?;
+        let ours = File::open(new).map_err(at).map_err(unused)?;
         match swap(new, target) {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Err(unused(AppError::conflict(None))),
@@ -335,7 +343,7 @@ mod system {
         copy_access(old, target);
         // Another was renamed over it in between. It goes back at once: who reads the file now goes on without it.
         if !is_at(&looked, old).map_err(at)? {
-            put_back(old, target, bytes)?;
+            put_back(old, target, &ours, bytes)?;
             return Err(AppError::conflict(disk::stat(target)?));
         }
         match last_look(old, target, was) {
@@ -344,7 +352,7 @@ mod system {
                 Ok(())
             }
             Err(err) => {
-                put_back(old, target, bytes)?;
+                put_back(old, target, &ours, bytes)?;
                 Err(err)
             }
         }
@@ -430,15 +438,16 @@ mod system {
         same(File::open(old).map_err(at)?, path, was)
     }
 
-    /// The displaced file goes back to its place. What was written to the one with `bytes` in between follows it.
-    fn put_back(old: &Path, target: &Path, bytes: &[u8]) -> AppResult<()> {
+    /// The displaced file goes back to its place. What was added in between to `new`, the file with `bytes`, follows it.
+    /// A file that was renamed over that one stays beside: whose writes files anew would write over what follows.
+    fn put_back(old: &Path, target: &Path, new: &File, bytes: &[u8]) -> AppResult<()> {
         let at = |e| AppError::io_at(e, target.display());
         if swap(old, target).is_err() {
             // Gone since: then it is free.
             return disk::rename_new(old, target).or_else(|_| keep_beside(old, target).map(drop));
         }
         let ours = old;
-        if !is_written_to(ours).map_err(at)? {
+        if is_at(new, ours).map_err(at)? && !is_written_to(ours).map_err(at)? {
             let now = fs::read(ours).map_err(at)?;
             let more = now.strip_prefix(bytes);
             let mut followed = more.is_some_and(<[u8]>::is_empty);

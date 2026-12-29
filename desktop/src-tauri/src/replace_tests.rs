@@ -21,6 +21,18 @@ fn everything(dir: &Path) -> String {
         .collect()
 }
 
+/// Ends the program beside when the test ends, also by a failure: without it that one would go on for good.
+struct Stop<'a>(&'a AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// What a program beside writes at most: less than the app reads (`disk::MAX_TEXT`).
+const PLENTY: usize = 1_000_000;
+
 /// `write` runs `rounds` times beside a program that appends lines, `pause` after each few of them. Returns how many
 /// times it went through.
 fn beside_a_writer(rounds: usize, pause: Duration, write: impl Fn(&Path, usize) -> crate::error::AppResult<()>) -> usize {
@@ -31,12 +43,14 @@ fn beside_a_writer(rounds: usize, pause: Duration, write: impl Fn(&Path, usize) 
     let (written, done) = std::thread::scope(|scope| {
         let writer = scope.spawn(|| {
             let mut written = Vec::new();
-            while !stop.load(Ordering::Relaxed) {
+            let mut size = 0;
+            while !stop.load(Ordering::Relaxed) && size < PLENTY {
                 let line = format!("line {}\n", written.len());
                 // On Windows it is refused for the moment the app takes, and tries again as editors do.
                 let Ok(mut file) = OpenOptions::new().append(true).open(&path) else { continue };
                 file.write_all(line.as_bytes()).unwrap();
                 drop(file);
+                size += line.len();
                 written.push(line);
                 if written.len() % 5 == 0 {
                     std::thread::sleep(pause);
@@ -44,6 +58,7 @@ fn beside_a_writer(rounds: usize, pause: Duration, write: impl Fn(&Path, usize) 
             }
             written
         });
+        let ends = Stop(&stop);
         let mut done = 0;
         for round in 0..rounds {
             match write(&path, round) {
@@ -51,7 +66,7 @@ fn beside_a_writer(rounds: usize, pause: Duration, write: impl Fn(&Path, usize) 
                 Err(err) => assert!(["conflict", "in-use"].contains(&err.code), "{err}"),
             }
         }
-        stop.store(true, Ordering::Relaxed);
+        drop(ends);
         (writer.join().unwrap(), done)
     });
     let there = everything(dir.path());
@@ -64,44 +79,60 @@ fn beside_a_writer(rounds: usize, pause: Duration, write: impl Fn(&Path, usize) 
 
 /// The same beside a program that writes the whole file anew, a line longer, and renames it over the old one every
 /// `pause`, as many editors do. A line of its is in all it writes later, unless the app took it out of the file.
-fn beside_a_renaming_writer(rounds: usize, pause: Duration, write: impl Fn(&Path, usize) -> crate::error::AppResult<()>) -> usize {
+/// `at_once`: it writes so soon again that on macOS it can read the text of a write that is refused in the end, before
+/// that is taken back (replace.rs). What it then leaves out itself is not the app's doing; nothing else may be lost.
+fn beside_a_renaming_writer(rounds: usize, pause: Duration, at_once: bool, write: impl Fn(&Path, usize) -> crate::error::AppResult<()>) -> usize {
     let dir = tempfile::tempdir().unwrap();
     let (path, temporary) = (dir.path().join("a.md"), dir.path().join("theirs"));
     fs::write(&path, "start\n").unwrap();
     let stop = AtomicBool::new(false);
-    let (written, done) = std::thread::scope(|scope| {
+    let ((written, left_out), done) = std::thread::scope(|scope| {
         let writer = scope.spawn(|| {
             let mut written = Vec::new();
-            while !stop.load(Ordering::Relaxed) {
+            let mut size = 0;
+            // Lines that are not in a text it read, with the first line of that one, and which that was before.
+            let (mut left_out, mut before) = (Vec::new(), String::new());
+            while !stop.load(Ordering::Relaxed) && size < PLENTY {
                 std::thread::sleep(pause);
                 let line = format!("line {}\n", written.len());
                 // On Windows it can be refused for a moment, and tries again.
                 let Ok(there) = fs::read_to_string(&path) else { continue };
+                let first = there.lines().next().unwrap().to_string();
+                let missing: Vec<String> = written.iter().rev().take_while(|line: &&String| !there.contains(line.as_str())).cloned().collect();
                 fs::write(&temporary, there + &line).unwrap();
                 if fs::rename(&temporary, &path).is_ok() {
+                    size += line.len();
+                    if first != before {
+                        left_out.extend(missing.into_iter().map(|line| (line, first.clone())));
+                    }
+                    before = first;
                     written.push(line);
                 }
             }
             let _ = fs::remove_file(&temporary);
-            written
+            (written, left_out)
         });
-        let mut done = 0;
+        let ends = Stop(&stop);
+        let mut done = Vec::new();
         for round in 0..rounds {
             // At every moment of the time between two of them.
             std::thread::sleep(pause.mul_f64((round * 37 % 100) as f64 / 100.0));
             match write(&path, round) {
-                Ok(()) => done += 1,
+                Ok(()) => done.push(round),
                 Err(err) => assert!(["conflict", "in-use"].contains(&err.code), "{err}"),
             }
         }
-        stop.store(true, Ordering::Relaxed);
+        drop(ends);
         (writer.join().unwrap(), done)
     });
     let there = everything(dir.path());
     let there: HashSet<&str> = there.split_inclusive('\n').collect();
-    let lost: Vec<_> = written.iter().filter(|line| !there.contains(line.as_str())).collect();
-    println!("{} lines, {} lost, {done} of {rounds} writes went through", written.len(), lost.len());
-    assert!(lost.is_empty(), "{} of {} lines lost, {done} of {rounds} writes went through", lost.len(), written.len());
+    let refused = |first: &str| first.strip_prefix("start ").is_some_and(|round| !done.contains(&round.parse().unwrap()));
+    let own: HashSet<&str> = left_out.iter().filter(|(_, first)| at_once && cfg!(target_os = "macos") && refused(first)).map(|(line, _)| line.as_str()).collect();
+    let lost: Vec<_> = written.iter().filter(|line| !there.contains(line.as_str()) && !own.contains(line.as_str())).collect();
+    let done = done.len();
+    println!("{} lines, {} lost, {} left out by the program itself, {done} of {rounds} writes went through", written.len(), lost.len(), own.len());
+    assert!(lost.is_empty(), "{} of {} lines lost, {done} of {rounds} writes went through: {:?}", lost.len(), written.len(), left_out.iter().filter(|(line, _)| lost.contains(&line)).collect::<Vec<_>>());
     done
 }
 
@@ -141,19 +172,19 @@ fn saves_beside_a_program_that_appends() {
 
 #[test]
 fn restores_beside_a_program_that_renames_a_new_file_over_the_old_one() {
-    assert!(beside_a_renaming_writer(200, Duration::from_millis(50), restore) > 0);
+    assert!(beside_a_renaming_writer(200, Duration::from_millis(50), false, restore) > 0);
 }
 
 #[test]
 fn saves_beside_a_program_that_renames_a_new_file_over_the_old_one() {
-    assert!(beside_a_renaming_writer(200, Duration::from_millis(50), save) > 0);
+    assert!(beside_a_renaming_writer(200, Duration::from_millis(50), false, save) > 0);
 }
 
 /// So often that it comes at every moment of a replacement.
 #[test]
 fn restores_and_saves_beside_a_program_that_renames_all_the_time() {
     for write in [restore, save] {
-        beside_a_renaming_writer(200, Duration::from_micros(500), write);
+        beside_a_renaming_writer(200, Duration::from_micros(500), true, write);
     }
 }
 
@@ -242,6 +273,24 @@ fn an_error_while_writing_leaves_no_mixed_file() {
         // Another text than was meant.
         assert_eq!(write_into(open(), &path, b"x", &was, by_name, write_at, fs::File::set_len).unwrap_err().code, "conflict");
         assert_eq!(everything(dir.path()), new);
+    }
+}
+
+/// Also when it ends early, and while a program that is being started has the file too, as the copy here.
+#[test]
+fn the_lock_goes_with_the_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.md");
+    let open = || OpenOptions::new().read(true).write(true).open(&path).unwrap();
+    type Fails = fn(&mut fs::File, u64, &[u8]) -> io::Result<()>;
+    let full: Fails = |_, _, _| Err(io::ErrorKind::StorageFull.into());
+    for (was, write, code) in [("old\n", write_at as Fails, None), ("another\n", write_at, Some("conflict")), ("old\n", full, Some("half-written"))] {
+        fs::write(&path, "old\n").unwrap();
+        let file = open();
+        let copy = file.try_clone().unwrap();
+        assert_eq!(write_into(file, &path, b"new\n", &disk::hash(was.as_bytes()), false, write, fs::File::set_len).err().map(|err| err.code), code);
+        open().try_lock().unwrap();
+        drop(copy);
     }
 }
 
@@ -406,12 +455,12 @@ mod windows {
                 assert!(text == one || text == other, "{} long", text.len());
                 assert!(disk::stat(&path).unwrap().is_some());
             });
+            let _ends = Stop(&done);
             for _ in 0..100 {
                 for (was, new) in [(&one, &other), (&other, &one)] {
                     disk::overwrite(&path, &disk::hash(was.as_bytes()), new.as_bytes()).unwrap();
                 }
             }
-            done.store(true, Ordering::Relaxed);
         });
         // Not while it is in the middle of it.
         let file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
