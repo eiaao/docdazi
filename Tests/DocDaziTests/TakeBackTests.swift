@@ -738,4 +738,38 @@ final class TakeBackTests: XCTestCase {
         reader.back.onBack(page.spots[1])
         XCTAssertTrue(try text("t.csv").contains("row 499,1\nrow 500,1\nrow 501,1\n"))
     }
+
+    // MARK: What other programs write meanwhile
+
+    /// Typing goes on and is saved over it, as ever: then their text is in Version History, also right after another version.
+    func testWhatAnotherProgramWroteBeforeASaveIsKept() async throws {
+        try await open("one\n", "two\n")
+        defer { try? FileManager.default.removeItem(at: History.folder(for: at("note.md"))) }
+        store.editorDidChange("two, mine\n")
+        XCTAssertTrue(store.save())
+        try Data("theirs\n".utf8).write(to: at("note.md"))
+        store.editorDidChange("two, mine again\n")
+        XCTAssertTrue(store.save())
+        XCTAssertEqual(try text(), "two, mine again\n")
+        XCTAssertTrue(try History.versions(of: at("note.md")).map { try String(contentsOf: $0.url, encoding: .utf8) }.contains("theirs\n"))
+        XCTAssertEqual(bench.notice?.text, said("Otro programa había cambiado %@. Lo que escribió está en el historial de versiones.", "note.md"))
+        // Its own saves are nobody else's.
+        let count = History.versions(of: at("note.md")).count
+        store.editorDidChange("two, mine once more\n")
+        XCTAssertTrue(store.save())
+        XCTAssertEqual(History.versions(of: at("note.md")).count, count)
+    }
+
+    /// A program that has the file open for writing would go on in a file nobody sees.
+    func testAFileHeldOpenForWritingIsLeftAsItIs() async throws {
+        try await open("one\n\nend\n", "two\n\nend\n")
+        let held = try FileHandle(forWritingTo: at("note.md"))
+        try held.seekToEnd()
+        changes.putBack(try XCTUnwrap(store.lineChanges?.changes.first), on: store)
+        XCTAssertEqual(try text(), "two\n\nend\n")
+        XCTAssertTrue(bench.notice?.text.contains(said("Otro programa tiene %@ abierto y escribe en él. Vuelve a intentarlo cuando termine.", "note.md")) == true, bench.notice?.text ?? "")
+        try held.write(contentsOf: Data("theirs\n".utf8))
+        try held.close()
+        XCTAssertEqual(try text(), "two\n\nend\ntheirs\n")
+    }
 }

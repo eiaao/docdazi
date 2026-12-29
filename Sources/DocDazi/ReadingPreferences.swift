@@ -269,6 +269,8 @@ enum ReaderLanguage {
         "El archivo acaba de cambiar otra vez, así que no se ha tocado. Vuelve a mirarlo.": "The file has just changed again, so it was left as it is. Please look again.",
         "No se ha cambiado nada": "Nothing was changed",
         "%@ no se puede escribir. Puede que sea de solo lectura o esté bloqueado.": "%@ cannot be written. It may be read-only or locked.",
+        "Otro programa había cambiado %@. Lo que escribió está en el historial de versiones.": "Another program had changed %@. What it wrote is in Version History.",
+        "Otro programa tiene %@ abierto y escribe en él. Vuelve a intentarlo cuando termine.": "Another program has %@ open and writes to it. Try again when it is done.",
         "Ya hay otro archivo con ese nombre.": "There is another file with that name.",
         "El texto anterior tiene caracteres que no existen en la codificación del archivo.": "The earlier text has characters that the file’s encoding does not.",
         "Aquí no hay Papelera, así que el archivo se queda donde está.": "There is no Trash here, so the file stays where it is.",

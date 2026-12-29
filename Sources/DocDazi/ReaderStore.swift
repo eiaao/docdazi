@@ -947,8 +947,12 @@ final class ReaderStore: ObservableObject {
         if let leftover = History.removeKeyVersions(of: url) { History.report([leftover]) }
         // The text being replaced is kept first, so any save can be undone from Version History. Not for key files.
         History.snapshot(before: source, at: url)
+        // The file that is about to be replaced: open, it can still be read afterwards.
+        let replaced = url == fileURL ? FileHandle(forReadingAtPath: url.path) : nil
+        defer { try? replaced?.close() }
         do {
             try data.write(to: url, options: .atomic)
+            if let there = try? replaced?.readToEnd() { keepUnseen(there, of: url) }
             self.encoding = encoding
             lastBytes = SHA256.hash(data: data)
             lastWritten = source
@@ -963,6 +967,17 @@ final class ReaderStore: ObservableObject {
             self.error = "\(t("No se pudo guardar")): \(error.localizedDescription)"
             return false
         }
+    }
+
+    /// What a save replaced was not what this document had read or written last: another program wrote it, up to the very
+    /// moment of the save. Its text is kept, however short ago the last version was.
+    private func keepUnseen(_ there: Data, of url: URL) {
+        guard let lastBytes, SHA256.hash(data: there) != lastBytes, !History.isKeyFile(url),
+              let text = FileTypes.decode(there)?.text, text != source else { return }
+        do {
+            try History.keep(text, of: url)
+            workbench?.notify(String(format: t("Otro programa había cambiado %@. Lo que escribió está en el historial de versiones."), url.lastPathComponent))
+        } catch { self.error = "\(t("No se pudo guardar")): \(error.localizedDescription)" }
     }
 
     /// Asked when the text has characters its encoding does not, such as an emoji in a GBK file.

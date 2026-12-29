@@ -292,6 +292,7 @@ extension Changes {
     private func reason(_ error: Error, _ url: URL?) -> String {
         switch (error as? SeenHelper.Failure)?.code {
         case "permission-denied": return String(format: t("%@ no se puede escribir. Puede que sea de solo lectura o esté bloqueado."), url?.lastPathComponent ?? "")
+        case "in-use": return String(format: t("Otro programa tiene %@ abierto y escribe en él. Vuelve a intentarlo cuando termine."), url?.lastPathComponent ?? "")
         case "already-exists": return t("Ya hay otro archivo con ese nombre.")
         case "unencodable": return t("El texto anterior tiene caracteres que no existen en la codificación del archivo.")
         default: break

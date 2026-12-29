@@ -242,6 +242,8 @@ extension ReaderLanguage {
         "El archivo acaba de cambiar otra vez, así que no se ha tocado. Vuelve a mirarlo.": "文件刚刚又变了，所以没有动它。请再看一遍。",
         "No se ha cambiado nada": "什么都没有改动",
         "%@ no se puede escribir. Puede que sea de solo lectura o esté bloqueado.": "%@ 不能写入，可能是只读或被锁定了。",
+        "Otro programa había cambiado %@. Lo que escribió está en el historial de versiones.": "另一个程序也改过 %@，它写的内容在版本历史里。",
+        "Otro programa tiene %@ abierto y escribe en él. Vuelve a intentarlo cuando termine.": "另一个程序正打开着 %@ 写入，等它用完再试。",
         "Ya hay otro archivo con ese nombre.": "已经有另一个同名的文件。",
         "El texto anterior tiene caracteres que no existen en la codificación del archivo.": "原来的内容里有这个文件的编码存不下的字符。",
         "Aquí no hay Papelera, así que el archivo se queda donde está.": "这个位置没有废纸篓，所以文件留在原处，没有删除。",
