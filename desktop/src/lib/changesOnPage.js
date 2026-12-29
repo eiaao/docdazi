@@ -337,12 +337,12 @@ export class ChangesOnPage {
     const rows = [...this.#article.querySelectorAll('tr')];
     const [old, now] = [delimitedRows(this.#lines.result.old, separator), delimitedRows(text, separator)];
     if (!rows.length || !old.length || old[0].cells.length !== now[0].cells.length) return false;
+    /** The first row at a line or below. A long table has many places: it is not gone through for each. */
+    const from = (list, start) => { let [low, high] = [0, list.length]; while (low < high) { const middle = (low + high) >> 1; if (list[middle].line < start) low = middle + 1; else high = middle; } return low; };
     /** The rows a stretch of lines belongs to: one may take several. */
     const within = (list, start, end) => {
-      const first = list.findLastIndex(({ line }) => line <= start);
-      const last = list.findIndex(({ line }) => line >= end);
-      const stop = last < 0 ? list.length : last;
-      return start === end ? [stop, 0] : [Math.max(0, first), stop - Math.max(0, first)];
+      const [first, stop] = [Math.max(0, from(list, start + 1) - 1), from(list, end)];
+      return start === end ? [stop, 0] : [first, stop - first];
     };
     const [oldAt, nowAt] = [old, now].map((list) => new Map(list.map(({ line }, i) => [line, i])));
     /** The rows of a stretch that begins with one of them. */
@@ -355,7 +355,7 @@ export class ChangesOnPage {
         : [now.slice(first, first + count), old.slice(oldFirst, oldFirst + oldCount)];
       // Of a long table only the beginning is on the page.
       if (own.some(({ line }) => nowAt.get(line) >= rows.length) || first > rows.length) return;
-      const rowAt = (line) => rows[nowAt.get(line) ?? now.findIndex((row) => row.line >= line)];
+      const rowAt = (line) => rows[nowAt.get(line) ?? from(now, line)];
       const units = this.#compareRows(place, change.oldStart, was, own, rowAt, this.#article.querySelector('tbody') ?? rows[0].closest('table'));
       if (!units.length) return;
       this.groups.push({ key: change.oldStart, kind: change.kind, places: [place], opens: change.kind !== 'added', units, box: () => ({ top: units[0].box().top, bottom: units.at(-1).box().bottom }) });

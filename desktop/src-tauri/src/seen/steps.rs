@@ -841,21 +841,33 @@ mod tests {
     #[ignore = "a measurement: cargo test --release -- --ignored --nocapture restore_speed"]
     fn restore_speed() {
         let line = |i: usize| format!("Line {i} of a long text that has some words in it, as they have, and goes on for a while.\n\n");
-        let old: String = (0..11_000).map(line).collect();
-        let new: String = (0..11_000).map(|i| if i % 22 == 0 { line(i).replace("some", "many") } else { line(i) }).collect();
-        let place = Place::new(&[("a.md", &old)]);
+        let row = |i: usize| format!("r{i},1,{}some\n", "cell text,".repeat(9));
+        measure("a.md", (0..11_000).map(line), 22);
+        measure("a.csv", (0..10_000).map(row), 20);
+    }
+
+    fn measure(name: &str, parts: impl Iterator<Item = String>, every: usize) {
+        let parts: Vec<String> = parts.collect();
+        let new: String = parts.iter().enumerate().map(|(i, part)| if i % every == 0 { part.replace("some", "many") } else { part.clone() }).collect();
+        let place = Place::new(&[(name, &parts.concat())]);
         place.list();
-        place.write("a.md", &new);
+        place.write(name, &new);
         place.list();
-        let mut times: Vec<f64> = (0..60)
-            .map(|i| {
-                let (asked, spot) = (ask(&place, "a.md"), place.changes("a.md")[i * 7 % 400]);
+        let (mut there, mut back) = (Vec::new(), Vec::new());
+        for i in 0..60 {
+            let (asked, spot) = (ask(&place, name), place.changes(name)[i * 7 % 400]);
+            let start = std::time::Instant::now();
+            let restored = place.seen.restore_place(&asked, &spot, |_| Ok(())).unwrap();
+            there.push(start.elapsed().as_secs_f64() * 1000.0);
+            if i % 2 == 0 {
                 let start = std::time::Instant::now();
-                place.seen.restore_place(&asked, &spot, |_| Ok(())).unwrap();
-                start.elapsed().as_secs_f64() * 1000.0
-            })
-            .collect();
-        times.sort_by(f64::total_cmp);
-        println!("{} bytes, {} places: median {:.1} ms, 95 % {:.1} ms", new.len(), 500, times[30], times[56]);
+                place.seen.undo_step(restored.step, &place.inbox, |_| Ok(())).unwrap();
+                back.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        for (what, times) in [("restored", &mut there), ("taken back", &mut back)] {
+            times.sort_by(f64::total_cmp);
+            println!("{name}, {} bytes, {} places, {what}: median {:.1} ms, 95 % {:.1} ms", new.len(), parts.len() / every, times[times.len() / 2], times[times.len() * 95 / 100]);
+        }
     }
 }

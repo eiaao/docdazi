@@ -228,7 +228,7 @@ export class Changes {
     if (result.version !== doc.version && result.loads === doc.loads) {
       await lines.refresh();
       const places = lines.result?.version === doc.version ? lines.result.changes : [];
-      const same = (row ? places.flatMap(({ rows }) => rows) : places).filter((other) => other.oldStart === spot.oldStart && other.oldEnd === spot.oldEnd);
+      const same = (row ? places.flatMap(({ rows }) => rows ?? []) : places).filter((other) => other.oldStart === spot.oldStart && other.oldEnd === spot.oldEnd);
       [spot] = same.length === 1 ? same : [null];
     }
     // The marks belong to another text than the one that is there now.
