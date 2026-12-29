@@ -947,12 +947,10 @@ final class ReaderStore: ObservableObject {
         if let leftover = History.removeKeyVersions(of: url) { History.report([leftover]) }
         // The text being replaced is kept first, so any save can be undone from Version History. Not for key files.
         History.snapshot(before: source, at: url)
-        // The file that is about to be replaced: open, it can still be read afterwards.
-        let replaced = url == fileURL ? FileHandle(forReadingAtPath: url.path) : nil
-        defer { try? replaced?.close() }
         do {
-            try data.write(to: url, options: .atomic)
-            if let there = try? replaced?.readToEnd() { keepUnseen(there, of: url) }
+            if url == fileURL {
+                for there in try replace(url, with: data) { keepUnseen(there, of: url) }
+            } else { try data.write(to: url, options: .atomic) }
             self.encoding = encoding
             lastBytes = SHA256.hash(data: data)
             lastWritten = source

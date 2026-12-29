@@ -2,12 +2,15 @@
 //!
 //! Between looking at a file and renaming another over it there is always a moment. What closes it:
 //! - macOS: the two files are swapped, and the one that was displaced is looked at afterwards, once no program has it
-//!   open for writing any more. When it is not the one that was meant, they are swapped back.
+//!   open for writing any more. When it is not the one that was meant, they are swapped back; at once when another
+//!   file had been renamed over it, or a program that reads the file meanwhile goes on without what was in that one.
 //! - Windows: from the look until the replacement the file is held so that nobody else can write to it, and that is
 //!   refused while somebody has it open for writing. Only where a file cannot be replaced while it is held (FAT, some
 //!   network drives) is it let go right before.
-//! - Where files cannot be swapped (anything but APFS; other systems): what was displaced is read once
-//!   more through a handle from before, and put beside the file when it went on.
+//! - Where files cannot be swapped (anything but APFS; other systems): the old one is set aside and looked at before
+//!   the new one takes its place, which must be free. When it is not the one that was meant it goes back, or beside
+//!   the file when its place is taken. exFAT has no way to take a place only when it is free: there a file that is
+//!   renamed to it in that very moment is lost.
 
 use crate::disk;
 use crate::error::{AppError, AppResult};
@@ -135,28 +138,75 @@ fn keep_beside(file: &Path, target: &Path) -> AppResult<()> {
     unreachable!("there is always a next number")
 }
 
-/// Renames over a file on a disk that cannot swap two.
+/// The file at `target` when it has the content with this hash, and is still there after that was read.
 #[cfg(unix)]
-fn put_over(new: &Path, target: &Path, was: &str) -> AppResult<()> {
+fn looked_at(target: &Path, was: &str) -> AppResult<File> {
     let at = |e| AppError::io_at(e, target.display());
-    let displaced = same_at(target, was).and_then(|()| {
-        let old = File::open(target).map_err(at)?;
-        fs::rename(new, target).map_err(at)?;
-        Ok(old)
-    });
-    let displaced = displaced.inspect_err(|_| {
+    let file = match File::open(target) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Err(AppError::conflict(None)),
+        other => other.map_err(at)?,
+    };
+    same(file.try_clone().map_err(at)?, target, was)?;
+    if is_at(&file, target).map_err(at)? { Ok(file) } else { Err(AppError::conflict(disk::stat(target)?)) }
+}
+
+/// Whether the file at `path` is this one, and not one that was renamed over it.
+#[cfg(unix)]
+fn is_at(file: &File, path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let this = file.metadata()?;
+    match fs::metadata(path) {
+        Ok(there) => Ok((there.dev(), there.ino()) == (this.dev(), this.ino())),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// On a disk that cannot swap two: what is there is set aside and looked at, and the new file takes a place that is
+/// free. Renaming over it would lose a file that another program puts there right before, unseen. For that moment
+/// there is none.
+#[cfg(unix)]
+fn put_in(new: &Path, target: &Path, was: &str) -> AppResult<()> {
+    let at = |e| AppError::io_at(e, target.display());
+    let unused = |err| {
         let _ = fs::remove_file(new);
-    })?;
-    let mut again = displaced.try_clone().map_err(at)?;
-    same(displaced, target, was).inspect_err(|_| {
-        let kept = (|| {
-            io::Seek::rewind(&mut again)?;
-            write_beside(target, &mut again)
-        })();
-        if let Err(err) = kept.map_err(at).and_then(|file| keep_beside(&file, target)) {
-            eprintln!("DocDazi: {err}");
+        err
+    };
+    looked_at(target, was).map_err(unused)?;
+    let aside = temporary_beside(target).map_err(at).map_err(unused)?;
+    match disk::rename_new(target, &aside) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Err(unused(AppError::conflict(None))),
+        Err(err) => return Err(unused(at(err))),
+    }
+    let back = |err| {
+        disk::rename_new(&aside, target).or_else(|_| keep_beside(&aside, target))?;
+        Err(unused(err))
+    };
+    if let Err(err) = same_at(&aside, was) {
+        return back(err);
+    }
+    match disk::rename_new(new, target) {
+        Ok(()) => discard(&aside, target, was),
+        // Another program was first, and has replaced the one that is aside, as it meant to.
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(new);
+            discard(&aside, target, was)?;
+            Err(AppError::conflict(disk::stat(target)?))
         }
-    })
+        Err(err) => back(at(err)),
+    }
+}
+
+/// Deletes the file that was set aside, unless it went on.
+#[cfg(unix)]
+fn discard(aside: &Path, target: &Path, was: &str) -> AppResult<()> {
+    if let Err(err) = same_at(aside, was) {
+        keep_beside(aside, target)?;
+        return Err(err);
+    }
+    fs::remove_file(aside).unwrap_or_else(|err| eprintln!("DocDazi: {}: {err}", aside.display()));
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -181,8 +231,9 @@ mod system {
             return Err(unused(in_use(target)));
         }
         if !can_swap(target).map_err(at).map_err(unused)? {
-            return put_over(new, target, was);
+            return put_in(new, target, was);
         }
+        let looked = looked_at(target, was).map_err(unused)?;
         match swap(new, target) {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Err(unused(AppError::conflict(None))),
@@ -190,6 +241,11 @@ mod system {
         }
         // `new` is the displaced file from here on.
         let old = new;
+        // Another was renamed over it in between. It goes back at once: who reads the file now goes on without it.
+        if !is_at(&looked, old).map_err(at)? {
+            put_back(old, target, bytes)?;
+            return Err(AppError::conflict(disk::stat(target)?));
+        }
         match last_look(old, target, was) {
             Ok(()) => {
                 fs::remove_file(old).unwrap_or_else(|err| eprintln!("DocDazi: {}: {err}", old.display()));
@@ -410,7 +466,7 @@ mod system {
     use super::*;
 
     pub fn put(new: &Path, target: &Path, was: &str, _bytes: &[u8]) -> AppResult<()> {
-        put_over(new, target, was)
+        put_in(new, target, was)
     }
 
     pub fn remove(path: &Path, was: &str) -> AppResult<()> {

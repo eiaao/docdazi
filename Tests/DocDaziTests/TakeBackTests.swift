@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import DocDazi
 
 /// What other programs changed goes back, and each step can be taken back: over real files, the real helper and a real window.
@@ -795,6 +796,81 @@ final class TakeBackTests: XCTestCase {
         XCTAssertTrue(store.save())
         XCTAssertEqual(History.versions(of: at("note.md")).count, count)
     }
+
+    /// The file is locked, its folder is, a folder has its name: nothing is moved, and no file is left behind.
+    func testASaveThatCannotBeDoneLeavesAllAsItIs() async throws {
+        try await open("one\n", "two\n")
+        let file = at("note.md"), files = FileManager.default
+        defer { try? files.removeItem(at: History.folder(for: file)) }
+        try files.setAttributes([.posixPermissions: 0o640], ofItemAtPath: file.path)
+        func fails(_ why: String) throws {
+            store.error = nil
+            store.editorDidChange("mine\n")
+            XCTAssertFalse(store.save(), why)
+            XCTAssertTrue(store.isDirty, why)
+            XCTAssertTrue(store.error?.contains("note.md") == true, "\(why): \(store.error ?? "")")
+            XCTAssertEqual(try files.contentsOfDirectory(atPath: folder.work.path), ["note.md"], why)
+        }
+        try files.setAttributes([.immutable: true], ofItemAtPath: file.path)
+        try fails("locked")
+        XCTAssertEqual(try text(), "two\n")
+        try files.setAttributes([.immutable: false], ofItemAtPath: file.path)
+        try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.work.path)
+        try fails("its folder")
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.work.path)
+        XCTAssertEqual(try text(), "two\n")
+        XCTAssertTrue(store.save())
+        XCTAssertEqual(try text(), "mine\n")
+        XCTAssertEqual(try files.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int, 0o640)
+        try files.removeItem(at: file)
+        try files.createDirectory(at: file.appendingPathComponent("in it"), withIntermediateDirectories: true)
+        XCTAssertThrowsError(try replace(file, with: Data("mine\n".utf8)))
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: file.path), ["in it"])
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: folder.work.path), ["note.md"])
+        try files.removeItem(at: file)
+        store.editorDidChange("again\n")
+        XCTAssertTrue(store.save(), "one that is gone is made again")
+        XCTAssertEqual(try text(), "again\n")
+    }
+
+    /// Saves beside a program that writes the whole file anew, a line longer, and renames it over the old one every
+    /// `pause`, as many editors do: each of its lines is in the file or in Version History.
+    private func saves(_ rounds: Int, every pause: TimeInterval) async throws {
+        try await open("one\n", "two\n")
+        let file = at("note.md"), temporary = at("theirs"), stop = OSAllocatedUnfairLock(initialState: false)
+        defer { try? FileManager.default.removeItem(at: History.folder(for: file)) }
+        let writer = Task.detached {
+            var written: [String] = []
+            while !stop.withLock({ $0 }) {
+                usleep(UInt32(pause * 1_000_000))
+                let line = "theirs \(written.count)\n"
+                // On a disk without swapping there is no file for a moment.
+                guard let there = try? String(contentsOf: file, encoding: .utf8) else { continue }
+                try Data((there + line).utf8).write(to: temporary)
+                XCTAssertEqual(rename(temporary.path, file.path), 0)
+                written.append(line)
+            }
+            return written
+        }
+        var there: Set<Substring> = []
+        for round in 0..<rounds {
+            usleep(UInt32(pause * Double(round * 37 % 100) * 10_000))
+            store.editorDidChange("mine \(round)\n")
+            XCTAssertTrue(store.save())
+            // Only the last 50 are kept.
+            for version in History.versions(of: file).prefix(3) { there.formUnion(try String(contentsOf: version.url, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: true)) }
+        }
+        stop.withLock { $0 = true }
+        let written = try await writer.value
+        there.formUnion(try text().split(separator: "\n"))
+        let lost = written.filter { !there.contains($0.dropLast()) }
+        print("\(written.count) lines, \(lost.count) lost in \(rounds) saves")
+        XCTAssertEqual(lost, [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.work.path).filter { !$0.hasPrefix("._") }, ["note.md"])
+    }
+
+    func testSavesBesideAProgramThatRenamesANewFileOverTheOldOne() async throws { try await saves(200, every: 0.05) }
+    func testSavesBesideAProgramThatRenamesAllTheTime() async throws { try await saves(200, every: 0.002) }
 
     /// A program that has the file open for writing would go on in a file nobody sees.
     func testAFileHeldOpenForWritingIsLeftAsItIs() async throws {

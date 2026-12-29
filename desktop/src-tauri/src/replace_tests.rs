@@ -61,15 +61,65 @@ fn beside_a_writer(rounds: usize, pause: Duration, write: impl Fn(&Path, usize) 
     done
 }
 
+/// The same beside a program that writes the whole file anew, a line longer, and renames it over the old one every
+/// `pause`, as many editors do. A line of its is in all it writes later, unless the app took it out of the file.
+/// On Windows some are lost until the replacing there is done in another way: a file that is held so that nobody
+/// writes to it can still be renamed over.
+fn beside_a_renaming_writer(rounds: usize, pause: Duration, write: impl Fn(&Path, usize) -> crate::error::AppResult<()>) -> usize {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, temporary) = (dir.path().join("a.md"), dir.path().join("theirs"));
+    fs::write(&path, "start\n").unwrap();
+    let stop = AtomicBool::new(false);
+    let (written, done) = std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let mut written = Vec::new();
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(pause);
+                let line = format!("line {}\n", written.len());
+                // On Windows it can be refused for a moment, and tries again.
+                let Ok(there) = fs::read_to_string(&path) else { continue };
+                fs::write(&temporary, there + &line).unwrap();
+                if fs::rename(&temporary, &path).is_ok() {
+                    written.push(line);
+                }
+            }
+            let _ = fs::remove_file(&temporary);
+            written
+        });
+        let mut done = 0;
+        for round in 0..rounds {
+            // At every moment of the time between two of them.
+            std::thread::sleep(pause.mul_f64((round * 37 % 100) as f64 / 100.0));
+            match write(&path, round) {
+                Ok(()) => done += 1,
+                Err(err) => assert!(["conflict", "in-use"].contains(&err.code), "{err}"),
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        (writer.join().unwrap(), done)
+    });
+    let there = everything(dir.path());
+    let there: HashSet<&str> = there.split_inclusive('\n').collect();
+    let lost: Vec<_> = written.iter().filter(|line| !there.contains(line.as_str())).collect();
+    println!("{} lines, {} lost, {done} of {rounds} writes went through", written.len(), lost.len());
+    assert!(lost.is_empty(), "{} of {} lines lost, {done} of {rounds} writes went through", lost.len(), written.len());
+    done
+}
+
+/// On Windows a file cannot be opened for the moment in which another takes its place.
+fn after_a_moment<T, E: std::fmt::Debug>(read: impl Fn() -> Result<T, E>) -> T {
+    (0..100).find_map(|_| read().inspect_err(|_| std::thread::sleep(Duration::from_millis(5))).ok()).unwrap_or_else(|| read().unwrap())
+}
+
 /// Changes the first line, as a restore does.
 fn restore(path: &Path, round: usize) -> crate::error::AppResult<()> {
-    let there = fs::read_to_string(path).unwrap();
+    let there = after_a_moment(|| fs::read_to_string(path));
     let changed = format!("start {round}\n{}", there.split_once('\n').unwrap().1);
     disk::overwrite(path, &disk::hash(there.as_bytes()), changed.as_bytes()).map(|_| ())
 }
 
 fn save(path: &Path, round: usize) -> crate::error::AppResult<()> {
-    let read = disk::read_document(path, None).unwrap();
+    let read = after_a_moment(|| disk::read_document(path, None));
     let changed = format!("start {round}\n{}", read.text.split_once('\n').unwrap().1);
     disk::write_document(path, &changed, LineEnding::Lf, &Expected::Baseline(read.baseline)).map(|_| ())
 }
@@ -88,6 +138,24 @@ fn restores_beside_a_program_that_appends_now_and_then() {
 fn saves_beside_a_program_that_appends() {
     beside_a_writer(200, Duration::ZERO, save);
     assert!(beside_a_writer(300, Duration::from_millis(15), save) > 0);
+}
+
+#[test]
+fn restores_beside_a_program_that_renames_a_new_file_over_the_old_one() {
+    assert!(beside_a_renaming_writer(200, Duration::from_millis(50), restore) > 0);
+}
+
+#[test]
+fn saves_beside_a_program_that_renames_a_new_file_over_the_old_one() {
+    assert!(beside_a_renaming_writer(200, Duration::from_millis(50), save) > 0);
+}
+
+/// So often that it comes at every moment of a replacement.
+#[test]
+fn restores_and_saves_beside_a_program_that_renames_all_the_time() {
+    for write in [restore, save] {
+        beside_a_renaming_writer(500, Duration::from_micros(500), write);
+    }
 }
 
 #[test]
