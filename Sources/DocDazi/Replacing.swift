@@ -58,15 +58,14 @@ func fileBehind(_ url: URL) -> URL {
 }
 
 /// Gives a new file what else the old one has: Finder tags and other extended attributes, and the date it was made. The
-/// text is saved without them too.
+/// text is saved without them too. (`copyfile` would write the quarantine mark anew.)
 private func dress(_ new: URL, as old: URL, made: timespec) {
-    if copyfile(old.path, new.path, nil, copyfile_flags_t(COPYFILE_XATTR)) != 0 { said("attributes", old) }
-    // That one is not copied as it is.
-    let quarantine = "com.apple.quarantine", size = getxattr(old.path, quarantine, nil, 0, 0, 0)
-    if size > 0 {
-        var mark = [UInt8](repeating: 0, count: size)
-        removexattr(new.path, quarantine, 0)
-        if getxattr(old.path, quarantine, &mark, size, 0, 0) != size || setxattr(new.path, quarantine, mark, size, 0, 0) != 0 { said("quarantine", old) }
+    var names = [CChar](repeating: 0, count: max(0, listxattr(old.path, nil, 0, 0)))
+    names.removeLast(names.count - max(0, listxattr(old.path, &names, names.count, 0)))
+    // The system's own note of which program wrote the file.
+    for name in names.split(separator: 0).map({ String(decoding: $0.map(UInt8.init(bitPattern:)), as: UTF8.self) }) where name != "com.apple.provenance" {
+        var value = [UInt8](repeating: 0, count: max(0, getxattr(old.path, name, nil, 0, 0, 0)))
+        if getxattr(old.path, name, &value, value.count, 0, 0) != value.count || setxattr(new.path, name, value, value.count, 0, 0) != 0 { said(name, old) }
     }
     var made = made, which = attrlist()
     which.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)

@@ -311,12 +311,34 @@ mod system {
     /// Gives a new file what else the old one has: Finder tags and other extended attributes, and the date it was made.
     /// The text is written without them too.
     fn dress(new: &Path, old: &Path) {
-        let copied = copy_attributes(old, new)
-            .and_then(|()| copy_quarantine(old, new))
-            .and_then(|()| File::open(new)?.set_times(FileTimes::new().set_created(fs::metadata(old)?.created()?)));
+        let copied = copy_attributes(old, new).and_then(|()| File::open(new)?.set_times(FileTimes::new().set_created(fs::metadata(old)?.created()?)));
         if let Err(err) = copied {
             eprintln!("DocDazi: {}: attributes or date not kept: {err}", old.display());
         }
+    }
+
+    /// `copyfile` would write the quarantine mark anew.
+    fn copy_attributes(from: &Path, to: &Path) -> io::Result<()> {
+        let (from, to) = (name(from)?, name(to)?);
+        // What `read` gives with room for nothing is how much there is.
+        let whole = |read: &dyn Fn(*mut u8, usize) -> isize| {
+            let mut bytes = vec![0u8; usize::try_from(read(std::ptr::null_mut(), 0)).map_err(|_| io::Error::last_os_error())?];
+            let size = usize::try_from(read(bytes.as_mut_ptr(), bytes.len())).map_err(|_| io::Error::last_os_error())?;
+            bytes.truncate(size);
+            Ok::<_, io::Error>(bytes)
+        };
+        let names = whole(&|into, size| unsafe { libc::listxattr(from.as_ptr(), into.cast(), size, 0) })?;
+        for name in names.split_inclusive(|&byte| byte == 0).filter_map(|name| std::ffi::CStr::from_bytes_with_nul(name).ok()) {
+            // The system's own note of which program wrote the file.
+            if name == c"com.apple.provenance" {
+                continue;
+            }
+            let value = whole(&|into, size| unsafe { libc::getxattr(from.as_ptr(), name.as_ptr(), into.cast(), size, 0, 0) })?;
+            if unsafe { libc::setxattr(to.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
     }
 
     /// Not before the new file has its name, or it could keep that one from being deleted.
@@ -334,34 +356,12 @@ mod system {
         }
     }
 
-    /// <sys/acl.h>. `copyfile` can do it too, but writes the quarantine mark anew.
+    /// <sys/acl.h>
     const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
     unsafe extern "C" {
         fn acl_get_file(path: *const libc::c_char, kind: libc::c_int) -> *mut libc::c_void;
         fn acl_set_file(path: *const libc::c_char, kind: libc::c_int, list: *mut libc::c_void) -> libc::c_int;
         fn acl_free(list: *mut libc::c_void) -> libc::c_int;
-    }
-
-    fn copy_attributes(from: &Path, to: &Path) -> io::Result<()> {
-        let (from, to) = (name(from)?, name(to)?);
-        if unsafe { libc::copyfile(from.as_ptr(), to.as_ptr(), std::ptr::null_mut(), libc::COPYFILE_XATTR) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
-    }
-
-    /// `copyfile` writes another time and program into that mark.
-    fn copy_quarantine(from: &Path, to: &Path) -> io::Result<()> {
-        let (from, to, mark) = (name(from)?, name(to)?, c"com.apple.quarantine".as_ptr());
-        let size = unsafe { libc::getxattr(from.as_ptr(), mark, std::ptr::null_mut(), 0, 0, 0) };
-        if size <= 0 {
-            return Ok(());
-        }
-        let mut bytes = vec![0u8; size as usize];
-        unsafe {
-            libc::removexattr(to.as_ptr(), mark, 0);
-            if libc::getxattr(from.as_ptr(), mark, bytes.as_mut_ptr().cast(), bytes.len(), 0, 0) == size && libc::setxattr(to.as_ptr(), mark, bytes.as_ptr().cast(), bytes.len(), 0, 0) == 0 {
-                return Ok(());
-            }
-        }
-        Err(io::Error::last_os_error())
     }
 
     pub fn remove(path: &Path, was: &str) -> AppResult<()> {
