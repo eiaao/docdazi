@@ -169,7 +169,7 @@ npx playwright install chromium
 
 ## 看改动（本仓库新增）
 
-左栏的“改动”列出别的程序改过、还没看的文件；改动条逐处看（F8 / Shift+F8，跨文件），“看过了”（Ctrl+D）可撤销。
+左栏的“改动”列出别的程序改过、还没看的文件；改动条逐处看（F8 / Shift+F8，跨文件），“看过了”（Ctrl+D）可撤销。不想要的改动可以还原：一处、表格里的一行，或整个文件。
 
 **什么算改动**（`src-tauri/src/seen.rs`，不用 Git）：
 - 每个工作文件夹有一份留底，记每个文件“上次看过”的样子。第一次打开时全部算看过；应用关着时发生的改动，下次打开能看到。
@@ -184,7 +184,18 @@ npx playwright install chromium
 **前端**：`changes.svelte.js`（清单、逐处走、看过了）、`lineChanges.svelte.js`（一个文档的改动）、`changesOnPage.js`（画在页面上）。改过的词用 CSS 高亮，不改动页面；插入的旧内容用 `.was`、`.gone`、`.row-was`、`.cell-was`，查找、复制和运行都要避开它们（`codeOf`）。
 
 - 一处 = 连续改动的几行，清单和改动条的数字同一来源（`compare.rs`）；表格里相邻几行算一处。
-- 命令：`unseen_files(folder, names)`、`compare_seen(folder, path, hash, text)`、`mark_seen(folder, files)`、`undo_seen(folder)`、`seen_size()`、`clear_seen()`。
+- 命令：`unseen_files(folder, names)`、`compare_seen(folder, path, hash, text)`、`mark_seen(files)`、`restore_place(folder, path, hash, encoding, place)`、`restore_file(folder, path, hash, encoding, listed)`、`undo_step(step)`、`seen_size()`、`clear_seen()`。
+
+**还原**（`seen/steps.rs`；文本怎么拼回去在 `restore.rs`）：回到“上次看过”的样子，不会更早，也不用 Git。
+- 一处：指着它、焦点在它上面或用 F8 走到时，右边出现“还原”，右键菜单里也有。表格按行还原，挨着的行一起变了也只还原一行；CSV 的一条记录可以占几行。哪些行能单独还原由核心算好（`compare_seen` 的 `rows`），两个应用都照用。
+- 整个文件：改动条和清单右键菜单各一个入口，按状态是还原、恢复（已删除）、删除（新文件，进回收站）、改回原名。没有回收站的地方（网络盘、`\\wsl$`）不删，说明原因。没留内容的文件不能还原，但新文件可以删。
+- 以磁盘为准：写之前在锁里再核对一次指纹，文件又变了就什么也不写，页面跟上，请用户再看。清单上写着“改名”的文件，若原名刚被占用，不会当成新文件删掉。没存的字先存，再还原。每次写之前把现有内容放进版本历史。
+- 只动那一处：编码、BOM、每一行的换行符和文件末尾原样保留。已删除的文件按留下的指纹推出原来的编码和换行符；混用换行符的从现在起另外记下，以前记的只能按 UTF-8、LF 恢复。
+- “看过了”和每次还原都是一步，`undo_step` 按编号撤销，后做的先撤；只在内存里，关掉应用或换文件夹就没有了。Ctrl+Z 撤的是最后做的那件事：前端给每一步和每次输入都记了时间，谁晚先撤谁。编辑器自己的撤销历史跨过还原继续有效。
+- 应用还原出来的内容不算新改动；全部还原后文件离开清单。
+- 浏览器替身是 `platform/restore.js`，和 Rust 共用 `tests/restore-cases.json`。
+
+实测（Apple 芯片的 Mac，从点“还原”到画出来的 p95，页面和 Rust 分开量再相加）：普通文件约 40 ms；1 MB、500 处改动的 Markdown 62 ms，同样大小的 CSV 171 ms。真实的 Windows 还没有测。
 
 ## Git 历史（本仓库新增）
 

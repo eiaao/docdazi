@@ -225,6 +225,31 @@ test('Ctrl+Z takes back what was done last, whether typed or put back', async ({
   await expect.poll(() => app.docText()).toBe(typed);
 });
 
+test('typed in and pressed at once: the place is found where it is now, and what was typed is kept', async ({ app, page }) => {
+  await app.changed('/w', { '/w/a.md': [OLD, NOW] });
+  await app.open('/w/a.md');
+  await page.keyboard.press(`${mod}+4`);
+  /** Before the page can show what was typed. */
+  const press = (typed) => page.evaluate((insert) => {
+    window.docdazi.view.editor.view.dispatch({ changes: { from: 0, insert } });
+    document.querySelector('.p-back').click();
+  }, typed);
+  await page.locator('.p-doc li').nth(2).hover();
+  await press('new\n\nlines\n\n');
+  await expect(toast(page)).toHaveText('Change restored');
+  const typed = `new\n\nlines\n\n${NOW.replace('sign in', 'faster')}`;
+  expect(await app.file('/w/a.md')).toBe(typed);
+  expect(await app.docText()).toBe(typed);
+
+  // Another program wrote as well: nothing goes back, and neither text is lost.
+  await page.locator('.p-doc p', { hasText: 'Five' }).hover();
+  await page.evaluate(() => { window.docdazi.platform.core.disk.get('/w/a.md').text = 'theirs\n'; });
+  await press('mine\n\n');
+  await expect(page.locator('.p-conflict')).toBeVisible();
+  expect(await app.file('/w/a.md')).toBe('theirs\n');
+  expect(await app.docText()).toBe(`mine\n\n${typed}`);
+});
+
 test('a file that went on meanwhile is not touched: the page follows, and the user looks again', async ({ app, page }) => {
   await app.changed('/w', { '/w/a.md': [OLD, NOW] });
   await page.keyboard.press('F8');
