@@ -336,7 +336,7 @@ describe('2.8 the same questions before a switch as before a quit', () => {
     expect(workbench.tab).toBe(one);
     expect(one.doc.dirty).toBe(true);
     expect(one.doc.frozen).toBe(false);
-    expect(workbench.message.text).toContain('permission-denied');
+    expect(workbench.message.text).toBe('No tienes permiso para escribir ahí, así que no se guardó.');
   });
 
   it('a tab from another window is not taken during the switch', async () => {

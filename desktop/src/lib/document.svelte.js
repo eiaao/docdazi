@@ -4,10 +4,20 @@
 
 import { isReadOnly, kindOf, viewerOf } from './fileTypes.js';
 import { webKind } from './web.js';
+import { t } from '../i18n.svelte.js';
 
 export const AUTOSAVE_DELAY = 900;
 export const RECOVERY_IDLE = 1000;
 export const RECOVERY_MAX = 5000;
+
+/** A failure to write a file, in plain words where they are known. */
+export function notSaved(error) {
+  const why = {
+    'in-use': t('Otro programa está usando el archivo, así que no se guardó. Inténtalo de nuevo cuando termine.'),
+    'permission-denied': error?.readOnly ? t('El archivo es de solo lectura, así que no se guardó.') : t('No tienes permiso para escribir ahí, así que no se guardó.'),
+  }[error?.code];
+  return why ? Object.assign(error, { message: why }) : error;
+}
 
 export class Document {
   origin = $state('welcome');
@@ -206,7 +216,7 @@ export class Document {
       try {
         return { encoding, result: await store(encoding) };
       } catch (error) {
-        if (error?.code !== 'unencodable') throw error;
+        if (error?.code !== 'unencodable') throw notSaved(error);
         encoding = await this.#chooseEncoding(this, error.encodings);
         if (!encoding) return null;
       }

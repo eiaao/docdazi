@@ -15,6 +15,9 @@ pub struct AppError {
     /// Only on `unencodable`: the encodings that hold the text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encodings: Option<Vec<Encoding>>,
+    /// Only on `permission-denied`: the file, or its disk, is read-only.
+    #[serde(rename = "readOnly", skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -23,11 +26,11 @@ impl AppError {
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
         // Windows' other spelling of long paths says nothing to people.
         let message = message.into().replace(r"\\?\UNC\", r"\\").replace(r"\\?\", "");
-        AppError { code, message, disk: None, encodings: None }
+        AppError { code, message, disk: None, encodings: None, read_only: false }
     }
 
     pub fn conflict(disk: Option<Baseline>) -> Self {
-        AppError { code: "conflict", message: "the file on disk differs from the expected version".into(), disk: Some(disk), encodings: None }
+        AppError { disk: Some(disk), ..Self::new("conflict", "the file on disk differs from the expected version") }
     }
 
     pub fn unencodable(encodings: Vec<Encoding>) -> Self {
@@ -51,7 +54,7 @@ impl AppError {
     /// Adds the path or step to an I/O failure, keeping the code the kind maps to.
     pub fn io_at(err: io::Error, context: impl std::fmt::Display) -> Self {
         let error = AppError::from(err);
-        AppError::new(error.code, format!("{context}: {}", error.message))
+        AppError { read_only: error.read_only, ..AppError::new(error.code, format!("{context}: {}", error.message)) }
     }
 }
 
@@ -60,11 +63,11 @@ impl From<io::Error> for AppError {
         let code = match err.kind() {
             _ if AppError::is_in_use(&err) => "in-use",
             io::ErrorKind::NotFound => "not-found",
-            io::ErrorKind::PermissionDenied => "permission-denied",
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => "permission-denied",
             io::ErrorKind::AlreadyExists => "already-exists",
             _ => "io",
         };
-        AppError::new(code, err.to_string())
+        AppError { read_only: err.kind() == io::ErrorKind::ReadOnlyFilesystem, ..AppError::new(code, err.to_string()) }
     }
 }
 

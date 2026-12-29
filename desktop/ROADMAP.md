@@ -386,7 +386,7 @@ macOS 任务若显示 “not acquired by Runner”，是 GitHub 当时没有空�
 
 早期方案曾把文档状态放到 Rust，审查后放弃了，不要改回去。
 
-命令失败时返回 `{ code, message }`。错误码：not-found、permission-denied、already-exists、io、invalid-argument、not-a-file、not-an-image、locked、not-a-folder、not-text、too-large、unencodable（带 `encodings`，能存下这段文字的编码）、conflict、owned、busy、stale。
+命令失败时返回 `{ code, message }`。错误码：not-found、permission-denied（文件或磁盘只读时带 `readOnly`）、in-use、already-exists、io、invalid-argument、not-a-file、not-an-image、locked、not-a-folder、not-text、too-large、unencodable（带 `encodings`，能存下这段文字的编码）、conflict、owned、busy、stale。
 
 `windowLabel` 是 `doc-<uuid>`，首个窗口也由 Rust 创建。`tabId`、`docId` 由前端生成，移动标签时不变。权限只开放给 `doc-*` 窗口，且只有 `core:default` 和 `dialog:default`；其余能力都走 Rust 命令。
 

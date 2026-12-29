@@ -2,7 +2,7 @@
 // A window shows one pane, or two side by side. Tabs move between panes and between windows.
 
 import { SvelteSet } from 'svelte/reactivity';
-import { Document } from './document.svelte.js';
+import { Document, notSaved } from './document.svelte.js';
 import { Prefs, Recent } from './prefs.svelte.js';
 import { t, currentLanguage } from '../i18n.svelte.js';
 import { welcome } from '../welcome.js';
@@ -209,7 +209,7 @@ export class Workbench {
 
   /** `action` is `{ label, run }`: something that can be done about it, while the message shows. */
   notify = (error, action = null) => {
-    const text = typeof error === 'string' ? error : error?.code === 'in-use' ? t('Otro programa está usando el archivo, así que no se guardó. Inténtalo de nuevo cuando termine.') : `${error?.message ?? error}`;
+    const text = typeof error === 'string' ? error : `${error?.message ?? error}`;
     this.message = { text, action, id: (this.message?.id ?? 0) + 1 };
   };
 
@@ -821,7 +821,7 @@ export class Workbench {
   async saveCopy(path) {
     const copy = await this.platform.saveDialog(path, extensionOf(path));
     if (!copy) return;
-    await this.invoke('copy_file', { from: path, to: copy });
+    await this.invoke('copy_file', { from: path, to: copy }).catch((error) => { throw notSaved(error); });
     await this.#openCopy(copy);
   }
 
@@ -968,7 +968,7 @@ export class Workbench {
     if (!path) return;
     if (format === 'pdf') await writePDF(this, doc, path);
     // The dialog has asked about a file that is there already.
-    else await this.invoke('write_document', { path, text: await toHTML(doc), lineEnding: 'lf', encoding: 'utf-8', expected: null, based: null });
+    else await this.invoke('write_document', { path, text: await toHTML(doc), lineEnding: 'lf', encoding: 'utf-8', expected: null, based: null }).catch((error) => { throw notSaved(error); });
     this.notify(t('Exportado: %s', fileName(path)));
     this.act(this.refreshWorkspace());
   }

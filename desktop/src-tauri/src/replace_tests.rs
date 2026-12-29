@@ -118,6 +118,43 @@ fn a_file_another_program_holds_open_for_writing_is_not_replaced() {
     assert_eq!(everything(dir.path()), "start 2\ntheirs\ntheirs\n");
 }
 
+#[test]
+fn a_file_that_is_read_only_is_said_to_be() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.md");
+    fs::write(&path, "start\n").unwrap();
+    let lock = |on| {
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(on);
+        fs::set_permissions(&path, permissions).unwrap();
+    };
+    lock(true);
+    for write in [restore, save] {
+        let err = write(&path, 1).unwrap_err();
+        assert_eq!((err.code, err.read_only), ("permission-denied", true));
+    }
+    assert_eq!(everything(dir.path()), "start\n");
+    lock(false);
+    restore(&path, 1).unwrap();
+}
+
+/// Windows says "access denied" when a program that has the file open does not let it be replaced.
+#[cfg(windows)]
+#[test]
+fn a_file_another_program_does_not_let_be_replaced_is_said_to_be_in_use() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.md");
+    fs::write(&path, "start\n").unwrap();
+    let _held = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(&path).unwrap();
+    for write in [restore, save] {
+        assert_eq!(write(&path, 1).unwrap_err().code, "in-use");
+    }
+    assert_eq!(crate::replace::remove(&path, &disk::hash(b"start\n")).unwrap_err().code, "in-use");
+    assert_eq!(everything(dir.path()), "start\n");
+}
+
 /// Deleting is no different: a restored file that is taken back may just be written to.
 #[test]
 fn a_file_that_is_written_to_while_it_is_deleted_stays() {

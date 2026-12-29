@@ -81,7 +81,7 @@ pub fn replace(target: &Path, bytes: &[u8], was: Option<&str>) -> AppResult<()> 
     same_at(target, was)?;
     // Renaming over a file works wherever its folder is writable, even when this user may not
     // write the file itself (read-only, someone else's). Opening it for writing asks the OS.
-    patiently(|| OpenOptions::new().write(true).open(target)).map_err(at)?;
+    patiently(|| OpenOptions::new().write(true).open(target)).map_err(|err| refused(err, target))?;
     let new = write_beside(target, bytes).map_err(at)?;
     system::put(&new, target, was, bytes)
 }
@@ -89,6 +89,18 @@ pub fn replace(target: &Path, bytes: &[u8], was: Option<&str>) -> AppResult<()> 
 /// Deletes a file with this content.
 pub fn remove(path: &Path, was: &str) -> AppResult<()> {
     system::remove(path, was)
+}
+
+/// What it is that does not let a file be written, replaced or deleted.
+fn refused(err: io::Error, path: &Path) -> AppError {
+    let denied = err.kind() == io::ErrorKind::PermissionDenied;
+    let read_only = denied && fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly());
+    // Windows also says "access denied" when a program has the file open and does not let it go.
+    if cfg!(windows) && denied && !read_only && OpenOptions::new().write(true).open(path).is_ok() {
+        return AppError::new("in-use", path.display().to_string());
+    }
+    let error = AppError::io_at(err, path.display());
+    AppError { read_only: error.read_only || read_only, ..error }
 }
 
 /// Tries again for a moment while another program has the file. Only Windows says so.
@@ -387,7 +399,7 @@ mod system {
             match done {
                 // A virus scanner or an indexer may be looking at one of the two.
                 Err(err) if (AppError::is_in_use(&err) || err.kind() == io::ErrorKind::PermissionDenied) && since.elapsed() < PATIENCE => std::thread::sleep(Duration::from_millis(10)),
-                other => return other.map_err(at),
+                other => return other.map_err(|err| refused(err, path)),
             }
         }
     }

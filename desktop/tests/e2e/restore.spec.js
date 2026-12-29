@@ -401,14 +401,26 @@ test('the menu key opens the menu of the place gone to, whatever kind of event t
   await expect.poll(() => app.file('/w/a.md')).toBe(NOW.replace('sign in', 'faster').replace('Five', 'Ten'));
 });
 
-test('a save that another program stands in the way of says so in plain words, and the text stays to be saved', async ({ app, page }) => {
+test('a save that does not go through says why in plain words, and the text stays to be saved', async ({ app, page }) => {
   await app.open('/w/a.md', 'text\n');
   await page.keyboard.press(`${mod}+3`);
   await type(page, 'more ');
-  await page.evaluate(() => { window.docdazi.platform.failNext('write_document', 'in-use', { message: 'C:\\\\a.md: (os error 32)' }); });
-  await page.keyboard.press(`${mod}+s`);
-  await expect(toast(page)).toHaveText('Another program is using the file, so it was not saved. Try again when it is done.');
-  expect((await app.tabs())[0].dirty).toBe(true);
+  const raw = 'C:\\Users\\a.md: 拒绝访问。 (os error 5)';
+  for (const [code, readOnly, ...told] of [
+    ['in-use', undefined, 'Another program is using the file, so it was not saved. Try again when it is done.', '另一个程序正在使用这个文件，所以没有保存，等它用完再试'],
+    ['permission-denied', true, 'The file is read-only, so it was not saved.', '这个文件是只读的，所以没有保存'],
+    ['permission-denied', undefined, 'You are not allowed to write there, so it was not saved.', '你没有权限写入那里，所以没有保存'],
+  ]) {
+    for (const [i, language] of ['en', 'zh-Hans'].entries()) {
+      await page.evaluate(([value, ...given]) => {
+        window.docdazi.workbench.prefs.update({ language: value });
+        window.docdazi.platform.failNext('write_document', given[0], given[1]);
+      }, [language, code, { message: raw, readOnly }]);
+      await page.keyboard.press(`${mod}+s`);
+      await expect(toast(page)).toHaveText(told[i]);
+      expect((await app.tabs())[0].dirty).toBe(true);
+    }
+  }
   await page.keyboard.press(`${mod}+s`);
   await expect.poll(() => app.file('/w/a.md')).toBe('more text\n');
 });
