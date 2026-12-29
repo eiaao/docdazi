@@ -5,9 +5,11 @@ import AppKit
 @MainActor
 final class BackButtons: NSResponder {
     private unowned let text: MDTextView
-    var spots: [PageChanges.Spot] = [] { didSet { if spots != oldValue { pointed = nil; reached = nil; update() } } }
+    private(set) var spots: [PageChanges.Spot] = []
     /// The place gone to last.
-    var here: PageChanges.Spot? { didSet { if here != oldValue { update() } } }
+    private(set) var here: PageChanges.Spot?
+    /// The button had the keyboard focus when its place went, or went off the screen: the next one, or when it is back, has it again.
+    private var hadFocus = false
     /// Puts a place back as it was.
     var onBack: (PageChanges.Spot) -> Void = { _ in }
     /// The one under the pointer.
@@ -42,6 +44,16 @@ final class BackButtons: NSResponder {
         text.needsDisplay = true
     }
 
+    func show(_ spots: [PageChanges.Spot], here: PageChanges.Spot?) {
+        guard spots != self.spots || here != self.here else { return }
+        let isOther = spots != self.spots
+        self.spots = spots
+        self.here = here
+        if here == nil { hadFocus = false }
+        if isOther { pointed = nil; reached = nil }
+        update()
+    }
+
     // MARK: Where they are
 
     /// What of a place is on the screen or near it.
@@ -56,7 +68,14 @@ final class BackButtons: NSResponder {
     func place() {
         let beside = reached ?? pointed
         for (button, spot) in [(atHere, here), (atPointer, beside == here ? nil : beside)] {
-            guard let spot, spots.contains(spot), let area = area(of: spot), let container = text.textContainer else { button.removeFromSuperview(); continue }
+            guard let spot, spots.contains(spot), let area = area(of: spot), let container = text.textContainer else {
+                if let window = button.window, window.firstResponder === button {
+                    hadFocus = button === atHere && here != nil
+                    window.makeFirstResponder(text)
+                }
+                button.removeFromSuperview()
+                continue
+            }
             let size = button.fittingSize, top = text.visibleRect.minY + text.coveredTop + 4
             // Beside the first line; of one that began above the screen, at its top.
             let first = min(area.height, text.lineHeight)
@@ -67,6 +86,10 @@ final class BackButtons: NSResponder {
             frame.origin.x = min(frame.origin.x, text.bounds.width - size.width - 4)
             if button.frame != frame { button.frame = frame }
             if button.superview !== text { text.addSubview(button) }
+            if button === atHere, hadFocus {
+                hadFocus = false
+                if text.window?.firstResponder === text { text.window?.makeFirstResponder(button) }
+            }
         }
     }
 
@@ -84,10 +107,15 @@ final class BackButtons: NSResponder {
         // Those before it begin before it; the last of them may reach here.
         var low = 0, high = spots.count
         while low < high { let middle = (low + high) / 2; if spots[middle].range.location <= index { low = middle + 1 } else { high = middle } }
-        guard let found = spots[..<low].last(where: { $0.range.length > 0 }), NSLocationInRange(index, found.range), let area = area(of: found),
+        guard let found = spots[..<low].last(where: { $0.range.length > 0 }), covers(found.range, index), let area = area(of: found),
               area.minY - 3 <= point.y, point.y <= area.maxY + 3 else { return nil }
         // Several in one paragraph: the one gone to, or the first.
         return here?.range == found.range ? here : spots[..<low].first { $0.range == found.range }
+    }
+
+    /// Right of the last words of a line of code the character there is the line break, which is not marked.
+    private func covers(_ range: NSRange, _ index: Int) -> Bool {
+        NSLocationInRange(index, range) || (index == NSMaxRange(range) && (text.string as NSString).character(at: index) == 10)
     }
 
     private func spot(of line: EarlierText) -> PageChanges.Spot? {
@@ -126,6 +154,8 @@ final class BackButton: NSButton {
         focusRingType = .exterior
         target = self
         action = #selector(pressed)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -139,6 +169,7 @@ final class BackButton: NSButton {
     }
 
     @objc private func pressed() { press() }
+    override func accessibilityPerformPress() -> Bool { press(); return true }
 
     private var accent: NSColor { (superview as? MDTextView)?.mdLayoutManager?.accent ?? .controlAccentColor }
     private var words: NSAttributedString {

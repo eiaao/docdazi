@@ -67,7 +67,10 @@ final class TakeBackTests: XCTestCase {
     private func onPage() async throws {
         try await waitUntil { self.store.lineChanges == nil || self.store.changesAreCurrent }
         store.controller.sync()
-        try await waitUntil { self.reader.pageChanges.spots.isEmpty == (self.store.lineChanges?.changes.isEmpty ?? true) }
+        try await waitUntil {
+            let now = self.store.lineChanges?.changes ?? [], spots = self.reader.pageChanges.spots.map(\.change)
+            return Set(spots.map(\.lines)) == Set(now.flatMap { $0.rows.isEmpty ? [$0] : $0.rows }.map(\.lines))
+        }
         store.controller.container.layoutSubtreeIfNeeded()
         reader.back.place()
     }
@@ -453,5 +456,228 @@ final class TakeBackTests: XCTestCase {
         undo()
         XCTAssertEqual(try state(), before)
         XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: at("note.md").path)[.posixPermissions] as? Int, mode)
+    }
+
+    // MARK: On the page
+
+    private static let page = (old: """
+    # Plan
+
+    The quick brown fox jumps over the lazy dog, and then it goes on for quite a while so that the line is long enough to be broken in two.
+
+    | Name | Price |
+    | --- | ---: |
+    | Tea | 30 |
+    | Milk | 8 |
+    | Rice | 55 |
+
+    - one
+    - two
+
+    Middle.
+
+    WENTAWAY entirely.
+
+    Stays.
+
+    ```swift
+    let a = 1
+    let b = 2
+    ```
+
+    """, new: """
+    # Plan
+
+    The quick red fox jumps over the lazy dog, and then it goes on for quite a while so that the line is long enough to be broken in two.
+
+    | Name | Price |
+    | --- | ---: |
+    | Tea | 36 |
+    | Milk | 9 |
+    | Rice | 55 |
+
+    - one
+    - 2
+
+    Middle.
+
+    Stays.
+
+    ```swift
+    let a = 5
+    let b = 2
+    ```
+
+    """)
+
+    private var buttons: [BackButton] { reader.subviews.compactMap { $0 as? BackButton }.sorted { $0.frame.minY < $1.frame.minY } }
+    private func area(_ words: String) -> NSRect { reader.area(of: (reader.string as NSString).range(of: words)) }
+
+    private func mouse(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(with: type, location: reader.convert(point, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+    private func point(at words: String) throws { let area = area(words); reader.back.mouseMoved(with: try mouse(.mouseMoved, NSPoint(x: area.midX, y: area.midY))) }
+    private func click(_ button: BackButton) throws {
+        let point = NSPoint(x: button.frame.midX, y: button.frame.midY)
+        XCTAssertTrue(window.contentView!.hitTest(window.contentView!.superview!.convert(reader.convert(point, to: nil), from: nil)) === button)
+        NSApp.postEvent(try mouse(.leftMouseUp, point), atStart: false)
+        window.sendEvent(try mouse(.leftMouseDown, point))
+        while NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) != nil {}
+    }
+    private func press(_ code: UInt16, _ characters: String) throws {
+        window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                        context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)))
+    }
+
+    func testTheButtonIsBesideThePlaceGoneToAndTheOnePointedAt() async throws {
+        try await open(Self.page.old, Self.page.new)
+        try await show()
+        try await pass()
+        XCTAssertEqual(store.changeAt, 0)
+        XCTAssertEqual(buttons.count, 1)
+        let here = try XCTUnwrap(buttons.first), text = area("The quick red")
+        XCTAssertEqual(here.title, said("Restaurar"))
+        XCTAssertEqual(here.frame.midY, text.minY + reader.lineHeight / 2, accuracy: 8, "beside the first line")
+        XCTAssertGreaterThanOrEqual(here.frame.minX, reader.textContainerOrigin.x + reader.textContainer!.size.width - reader.textContainer!.lineFragmentPadding, "over none of the text")
+
+        for (words, there) in [("36", 2), ("9", 2), ("let a", 2), ("Rice", 1), ("Stays", 1), ("one", 1), ("The quick", 1)] {
+            try point(at: words)
+            XCTAssertEqual(buttons.count, there, words)
+        }
+        try point(at: "Tea")
+        let row = area("Tea")
+        XCTAssertEqual(buttons[1].frame.midY, row.midY, accuracy: 12)
+        // On the way from the row to its button it stays.
+        reader.back.mouseMoved(with: try mouse(.mouseMoved, NSPoint(x: buttons[1].frame.midX, y: buttons[1].frame.midY)))
+        XCTAssertEqual(buttons.count, 2)
+        try click(buttons[1])
+        XCTAssertEqual(try self.text(), Self.page.new.replacingOccurrences(of: "| 36 |", with: "| 30 |"), "one row, though its neighbour changed too")
+        try await onPage()
+        reader.back.mouseExited(with: try mouse(.mouseMoved, .zero))
+        XCTAssertEqual(buttons.count, 1)
+    }
+
+    /// Each place of the page by its own button, down to the last; and after each the page is the one a new render gives.
+    func testEveryPlaceOfThePageGoesBack() async throws {
+        try await open(Self.page.old, Self.page.new)
+        try await show()
+        XCTAssertEqual(reader.pageChanges.spots.count, 6)
+        for left in (0..<6).reversed() {
+            let spot = try XCTUnwrap(reader.back.here ?? reader.pageChanges.spots.first)
+            reader.back.onBack(spot)
+            try await onPage()
+            try await pass()
+            XCTAssertEqual(reader.pageChanges.spots.count, left)
+            XCTAssertEqual(reader.back.here == nil, left == 0, "the next place is the current one")
+            XCTAssertEqual(store.rendered.text.string, reader.string)
+            store.renderNow()
+            XCTAssertEqual(store.rendered.text.string, reader.string)
+        }
+        XCTAssertEqual(try text(), Self.page.old)
+        XCTAssertEqual(buttons.count, 0)
+        for _ in 0..<6 { undo(); try await pass() }
+        XCTAssertEqual(try text(), Self.page.new)
+        try await onPage()
+        XCTAssertEqual(reader.pageChanges.spots.count, 6)
+    }
+
+    func testAllOfItByTheKeyboard() async throws {
+        try await open(Self.page.old, Self.page.new)
+        try await show()
+        try await pass()
+        window.makeFirstResponder(reader)
+        await changes.step(1)
+        store.controller.sync()
+        try await pass()
+        XCTAssertEqual(store.changeAt, 1)
+        try press(48, "\t")
+        let button = try XCTUnwrap(window.firstResponder as? BackButton)
+        XCTAssertTrue(buttons.contains(button))
+        try press(49, " ")
+        XCTAssertFalse(try text().contains("| 36 |"))
+        try await onPage()
+        try await pass()
+        XCTAssertTrue(window.firstResponder === button, "and the next can go back at once")
+        try press(36, "\r")
+        XCTAssertFalse(try text().contains("| 9 |"))
+        try await onPage()
+        XCTAssertTrue(window.firstResponder?.tryToPerform(Selector(("undo:")), with: nil) == true)
+        XCTAssertTrue(try text().contains("| 9 |"))
+        try await pass()
+        window.makeFirstResponder(button)
+        try press(53, "\u{1b}")
+        XCTAssertTrue(window.firstResponder === reader)
+    }
+
+    func testTheMenuOfAPlace() async throws {
+        try await open(Self.page.old, Self.page.new)
+        try await show()
+        func entry(_ words: String) throws -> NSMenuItem? {
+            let area = area(words)
+            return reader.menu(for: try mouse(.rightMouseDown, NSPoint(x: area.midX, y: area.midY)))?.items.first { $0.title == said("Restaurar este cambio") }
+        }
+        XCTAssertNil(try entry("Stays"))
+        XCTAssertNil(try entry("Rice"))
+        let item = try XCTUnwrap(entry("Milk"))
+        NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item)
+        XCTAssertEqual(try text(), Self.page.new.replacingOccurrences(of: "| 9 |", with: "| 8 |"))
+    }
+
+    func testInANarrowWindowItCoversNothing() async throws {
+        try await open(Self.page.old, Self.page.new)
+        try await show(width: 360)
+        try await pass()
+        for place in reader.pageChanges.spots.indices {
+            store.goToChange(reader.pageChanges.spots[place].place)
+            store.controller.sync()
+            try await pass()
+            let button = try XCTUnwrap(buttons.first)
+            XCTAssertLessThanOrEqual(button.frame.maxX, reader.bounds.width)
+            let ends = reader.textContainerOrigin.x + reader.textContainer!.size.width - reader.textContainer!.lineFragmentPadding
+            XCTAssertGreaterThanOrEqual(button.frame.minX, ends)
+        }
+    }
+
+    func testItIsNamedForScreenReaders() async throws {
+        try await open(Self.page.old, Self.page.new)
+        try await show()
+        try await pass()
+        let button = try XCTUnwrap(buttons.first)
+        XCTAssertEqual(button.accessibilityLabel(), said("Restaurar este cambio"))
+        XCTAssertEqual(button.accessibilityRole(), .button)
+        XCTAssertTrue(button.isAccessibilityElement())
+        XCTAssertTrue((reader.accessibilityChildren() ?? []).contains { ($0 as AnyObject) === button || ($0 as AnyObject) === button.cell }, "\(reader.accessibilityChildren() ?? [])")
+        XCTAssertTrue(button.accessibilityPerformPress())
+        XCTAssertTrue(try text().contains("brown"))
+    }
+
+    func testThereIsNoneWhereThePageShowsNoPlaces() async throws {
+        try await open(Self.page.old, Self.page.new)
+        try await show()
+        store.setMode(.split)
+        store.controller.sync()
+        XCTAssertEqual(buttons.count, 0, "beside the source")
+        store.setMode(.read)
+        store.controller.sync()
+        store.clearChanges()
+        store.controller.sync()
+        XCTAssertEqual(buttons.count, 0)
+        XCTAssertEqual(reader.back.room, 0)
+    }
+
+    /// Rows of a CSV, one of them over several lines.
+    func testRowsOfACSV() async throws {
+        let old = "k,v\na,\"one\ntwo\"\nb,2\nc,3\n", new = "k,v\na,\"one\n2\"\nb,20\nc,3\n"
+        try await open(["t.csv": old], ["t.csv": new])
+        try await show()
+        XCTAssertEqual(reader.pageChanges.spots.count, 2)
+        reader.back.onBack(reader.pageChanges.spots[1])
+        XCTAssertEqual(try text("t.csv"), "k,v\na,\"one\n2\"\nb,2\nc,3\n")
+        try await onPage()
+        XCTAssertEqual(reader.pageChanges.spots.count, 1)
+        reader.back.onBack(reader.pageChanges.spots[0])
+        XCTAssertEqual(try text("t.csv"), old)
+        XCTAssertEqual(list, [])
     }
 }

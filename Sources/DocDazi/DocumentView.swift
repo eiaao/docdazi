@@ -486,8 +486,8 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
     private func showHere() {
         let page = reader.pageChanges
         reader.here = store.changeAt.flatMap { page.group(of: $0)?.range }
-        reader.back.spots = store.mode == .read ? page.spots : []
-        reader.back.here = store.mode == .read ? store.changeAt.flatMap(page.spot(of:)) : nil
+        let isShown = store.mode == .read
+        reader.back.show(isShown ? page.spots : [], here: isShown ? store.changeAt.flatMap(page.spot(of:)) : nil)
     }
 
     private func mark(_ page: PageChanges) {
@@ -658,7 +658,9 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
               reader.pageChanges.group(of: place) != nil || !reader.lineChanges.isEmpty, reader.visibleRect.height > 0 else { return }
         changeRequest = id
         // After what the mode and the document just opened still have to scroll.
-        DispatchQueue.main.async { [weak self] in DispatchQueue.main.async { self?.goTo(place, quietly) } }
+        DispatchQueue.main.async { [weak self, weak store] in
+            DispatchQueue.main.async { if store != nil { self?.goTo(place, quietly) } }  // The tab may be closed by then.
+        }
     }
 
     private func goTo(_ place: Int, _ quietly: Bool) {
@@ -684,7 +686,12 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
             let above = reader.mdLayoutManager?.room(above: target.location) ?? 0
             reader.scrollCharacterToTop(target.location, offset: min(max(40, (room - height - above) / 3) + above, max(40, room - 60)))
         }
-        if !quietly, let cell = reader.pageChanges.cells.first(where: { $0.place == place }) { reader.show(cell) }
+        if !quietly, let cell = reader.pageChanges.cells.first(where: { $0.place == place }) {
+            let focused = container.window?.firstResponder
+            reader.show(cell)
+            // What says what it was takes the keyboard: that stays with the page.
+            container.window?.makeFirstResponder(focused)
+        }
     }
 
     // MARK: Remarks

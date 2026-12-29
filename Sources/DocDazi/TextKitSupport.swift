@@ -680,6 +680,9 @@ final class MDTextView: NSTextView {
         return menu
     }
 
+    /// A text view names only its text and what stands in it.
+    override func accessibilityChildren() -> [Any]? { (super.accessibilityChildren() ?? []) + subviews.filter { $0 is BackButton } }
+
     @objc private func writeNote() { onWriteNote?() }
     @objc private func putBack(_ item: NSMenuItem) { if let spot = item.representedObject as? PageChanges.Spot { back.onBack(spot) } }
 
