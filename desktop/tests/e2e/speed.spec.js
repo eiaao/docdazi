@@ -231,6 +231,8 @@ test.describe('a long page', () => {
       return [...document.querySelectorAll('.git-mark')].some((mark) => { const box = mark.getBoundingClientRect(); return Math.abs(box.top - top) < 1 && Math.abs(box.bottom - bottom) < 1; });
     }, name);
     await expect.poll(() => aligned('Paragraph 0 ')).toBe(true);
+    // The headings are read in the background.
+    await expect.poll(() => page.evaluate(() => window.docdazi.workbench.tab.outline.length)).toBe(160);
     await page.evaluate(() => window.docdazi.view.navigate(window.docdazi.workbench.tab.outline[100]));
     await expect.poll(() => aligned('Paragraph 100 ')).toBe(true);
   });

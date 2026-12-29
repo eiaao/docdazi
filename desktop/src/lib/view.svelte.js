@@ -629,7 +629,7 @@ export class PaneView {
 
   #placeBacks() {
     const known = (id) => this.#spots.find((spot) => spot.id === id);
-    const shown = new Set([this.#current, this.#pointed === null ? null : this.#spotAt(this.#pointed), known(this.#focused)].filter(Boolean));
+    const shown = new Set([this.#current, known(this.#pointed), known(this.#focused)].filter(Boolean));
     const at = this.shown?.lines.at ?? null;
     const backs = [...shown].sort((a, b) => a.top - b.top).map(({ id, unit, top, bottom }) => {
       // In the middle of a line or a row, at the top of anything higher; under the number of a remark.
@@ -641,11 +641,17 @@ export class PaneView {
     if (backs.length || this.backs.length) this.backs = backs;
   }
 
-  /** The pointer is at a height of the page, or away (null). Remembered as such: marks come and go under it while it rests. */
+  /**
+   * The pointer is at a height of the page, or away (null). The place it was on is remembered, not where it is: when the
+   * text moves under it, the button goes along with its place instead of standing for another one.
+   */
   pointAt(clientY) {
-    const before = this.#pointed === null ? null : this.#spotAt(this.#pointed);
-    this.#pointed = clientY;
-    if ((clientY === null ? null : this.#spotAt(clientY)) !== before) this.#placeBacks();
+    // Until the marks are made again after typing.
+    if (clientY !== null && !this.#spots.length) return;
+    const id = clientY === null ? null : this.#spotAt(clientY)?.id ?? null;
+    if (id === this.#pointed) return;
+    this.#pointed = id;
+    this.#placeBacks();
   }
 
   /** The focus is on something in the page, on the button of a place, or elsewhere (null). */

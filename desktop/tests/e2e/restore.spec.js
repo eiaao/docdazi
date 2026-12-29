@@ -12,7 +12,8 @@ const menu = (page) => page.locator('#context-menu button');
 const outside = (page, path, text) => page.evaluate(([p, t]) => { const { platform } = window.docdazi; if (t === null) platform.externalDelete(p); else platform.externalWrite(p, t); platform.folderChanged(); }, [path, text]);
 /** The files something here has written, moved or removed since the page was loaded. */
 const asked = (page) => page.evaluate(() => window.docdazi.platform.state.calls.filter(({ cmd }) => /^(save_document|restore_|undo_step)/.test(cmd)).map(({ cmd, args }) => [cmd, args.path ?? args.step]));
-const type = async (page, text) => { await page.locator('.cm-content').focus(); await page.keyboard.press(`${mod}+Home`); await page.keyboard.type(text); };
+// The editor takes the keyboard in the frame after it is shown.
+const type = async (page, text) => { await expect(page.locator('.cm-content')).toBeFocused(); await page.keyboard.press(`${mod}+Home`); await page.keyboard.type(text); };
 
 const OLD = '# Plan\n\nTen minutes to start.\n\n- guide\n- export\n- faster\n\nThe end is near.\n';
 const NOW = '# Plan\n\nFive minutes to start.\n\n- guide\n- export\n- sign in\n\nThe end is near, or not.\n';
