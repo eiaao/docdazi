@@ -303,9 +303,17 @@ mod system {
             }
             pids.resize(pids.len() * 2, 0);
         }
+        // Side by side: somebody waits for it.
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = pids.chunks(pids.len().div_ceil(6)).map(|pids| scope.spawn(move || one_writes(pids, dev, ino))).collect();
+            Ok(parts.into_iter().map(|part| part.join().expect("a look at open files")).fold(false, |any, one| any | one))
+        })
+    }
+
+    fn one_writes(pids: &[i32], dev: u64, ino: u64) -> bool {
         let empty = libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 };
         let mut open = vec![empty; 1024];
-        for pid in pids {
+        for &pid in pids {
             let count = loop {
                 let size = std::mem::size_of_val(&open[..]);
                 let filled = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, open.as_mut_ptr().cast(), size as i32) };
@@ -328,11 +336,11 @@ mod system {
                 let info = unsafe { info.assume_init() };
                 let stat = &info.node.vi_stat;
                 if info.flags & FWRITE != 0 && stat.vst_ino == ino && u64::from(stat.vst_dev) == dev {
-                    return Ok(true);
+                    return true;
                 }
             }
         }
-        Ok(false)
+        false
     }
 }
 
