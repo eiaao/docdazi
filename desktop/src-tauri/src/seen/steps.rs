@@ -19,6 +19,9 @@ pub struct Asked {
     pub hash: Option<String>,
     /// The encoding the document is known by, when it is open.
     pub encoding: Option<Encoding>,
+    /// What the user was shown it is: one that was listed as renamed is never thrown away as new, nor the other way round.
+    #[serde(default)]
+    pub state: Option<State>,
 }
 
 #[derive(Debug, Serialize)]
@@ -274,6 +277,9 @@ impl Seen {
             }
             book.renamed.get(&key_of(&inner)).and_then(|from| book.files.get(from)).cloned()
         };
+        if asked.state.is_some_and(|state| (state == State::Renamed) != was.is_some()) {
+            return Err(went_on(&path)?);
+        }
         let now = is_still(&path, hash)?;
         let Some(was) = was else {
             let bin = discard(&path)?;
@@ -443,7 +449,7 @@ mod tests {
     /// What a request asks for, of a file as it is now.
     fn ask(place: &Place, name: &str) -> Asked {
         let path = place.path(name);
-        Asked { folder: place.root(), path: text_of(&path), hash: fs::read(&path).ok().map(|bytes| disk::hash(&bytes)), encoding: None }
+        Asked { folder: place.root(), path: text_of(&path), hash: fs::read(&path).ok().map(|bytes| disk::hash(&bytes)), encoding: None, state: None }
     }
 
     fn back(place: &Place, name: &str, at: usize) -> AppResult<Restored> {
@@ -722,6 +728,20 @@ mod tests {
         let asked = ask(&place, "b.md");
         assert_eq!(place.seen.restore_file(&asked, &place.inbox, |_| Ok(()), |_| Ok(None)).unwrap_err().code, "already-exists");
         assert_eq!((bytes(&place, "b.md"), bytes(&place, "docs/a.md")), (b"text\n".to_vec(), b"taken\n".to_vec()));
+    }
+
+    /// Another program took the old name since the list was shown: the file is a new one now.
+    #[test]
+    fn what_was_listed_as_renamed_is_not_thrown_away_as_new() {
+        let place = Place::new(&[("old.md", "# The same text\n")]);
+        place.unlooked();
+        fs::rename(place.path("old.md"), place.path("other.md")).unwrap();
+        assert_eq!(place.unlooked().files[0].state, State::Renamed);
+        place.write("old.md", "taken\n");
+        assert_eq!(place.unlooked().files.iter().map(|file| file.state).collect::<Vec<_>>(), [State::Changed, State::New]);
+        let restore = |state| place.seen.restore_file(&Asked { state: Some(state), ..ask(&place, "other.md") }, &place.inbox, |_| Ok(()), |_| Ok(None));
+        assert_eq!(restore(State::Renamed).unwrap_err().code, "conflict");
+        restore(State::New).unwrap();
     }
 
     #[test]

@@ -450,7 +450,7 @@ mod tests {
         assert!(matches!(services.claim_open(&path, "w", "t", "r").unwrap(), ClaimResult::Claimed { .. }));
         let key = pathkey::resolve(&path).unwrap().key;
         services.registry.commit_open(&key, "r").unwrap();
-        let ask = || Asked { folder: p(&work), path: path.clone(), hash: Some(disk::hash(&fs::read(&path).unwrap())), encoding: None };
+        let ask = || Asked { folder: p(&work), path: path.clone(), hash: Some(disk::hash(&fs::read(&path).unwrap())), encoding: None, state: None };
         let place = Change { start: 0, end: 1, old_start: 0, old_end: 1 };
         let first = services.restore_place(&ask(), &place).unwrap();
         let second = services.restore_file(&ask(), |_| Ok(None)).unwrap();

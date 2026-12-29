@@ -19,7 +19,7 @@ use crate::place::{Found, Place};
 use crate::print;
 use crate::recovery::{self, RecoveryEntry, RecoveryRecord};
 use crate::registry::ClaimResult;
-use crate::seen::{Asked, Based, Compared, Looked, Restored, Undone, Unlooked};
+use crate::seen::{self, Asked, Based, Compared, Looked, Restored, Undone, Unlooked};
 use crate::services::{SaveAsResult, Services, Versions};
 use crate::session::Snapshot;
 use crate::store::{Prefs, Recent};
@@ -635,13 +635,13 @@ pub async fn mark_seen(state: State<'_, AppState>, files: Vec<Looked>) -> AppRes
 /// Puts a place back, or one of its rows, in a file that is on screen as it is on disk.
 #[tauri::command]
 pub async fn restore_place(state: State<'_, AppState>, folder: String, path: String, hash: Option<String>, encoding: Option<Encoding>, place: Change) -> AppResult<Restored> {
-    blocking(&state.services, move |s| s.restore_place(&Asked { folder, path, hash, encoding }, &place)).await
+    blocking(&state.services, move |s| s.restore_place(&Asked { folder, path, hash, encoding, state: None }, &place)).await
 }
 
 /// Puts a whole file back: its text, the file itself when it is gone, or its name. A new one goes to the recycle bin.
 #[tauri::command]
-pub async fn restore_file(app: AppHandle, state: State<'_, AppState>, folder: String, path: String, hash: Option<String>, encoding: Option<Encoding>) -> AppResult<Restored> {
-    let restored = blocking(&state.services, move |s| s.restore_file(&Asked { folder, path, hash, encoding }, trash::discard)).await?;
+pub async fn restore_file(app: AppHandle, state: State<'_, AppState>, folder: String, path: String, hash: Option<String>, encoding: Option<Encoding>, listed: seen::State) -> AppResult<Restored> {
+    let restored = blocking(&state.services, move |s| s.restore_file(&Asked { folder, path, hash, encoding, state: Some(listed) }, trash::discard)).await?;
     broadcast(&app, "notes-changed", &());
     Ok(restored)
 }
