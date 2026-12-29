@@ -298,16 +298,17 @@ test('what cannot be done is said, and all stays as it was', async ({ app, page 
   await whole(page).click();
   await expect(toast(page)).toHaveText('other.md was left as it is: another file has that name already.');
   await app.open('/w/n.md');
-  for (const [code, told, message = 'The disk said something.'] of [
-    ['permission-denied', 'n.md cannot be written to. It may be read-only.'],
+  for (const [code, told, extra] of [
+    ['permission-denied', 'You are not allowed to write to n.md, so nothing was done.'],
+    ['permission-denied', 'n.md is read-only, so nothing was done.', { readOnly: true }],
     ['in-use', 'Another program is using n.md, so nothing was done.'],
     ['not-trashed', 'n.md could not be moved to the Recycle Bin, so it is still where it was.'],
-    ['half-written', 'Writing failed and left the file half done.', ''],
-    ['half-written', 'Writing failed and left the file half done. The new text is whole in n (2).md.', 'n (2).md'],
+    ['half-written', 'Writing failed and left the file half done.', { message: '' }],
+    ['half-written', 'Writing failed and left the file half done. The new text is whole in n (2).md.', { message: 'n (2).md' }],
     // Nothing better is known.
     ['io', 'Could not change n.md: The disk said something.'],
   ]) {
-    await page.evaluate(([given, message]) => { window.docdazi.platform.failNext('restore_file', given, { message }); }, [code, message]);
+    await page.evaluate(([given, extra]) => { window.docdazi.platform.failNext('restore_file', given, { message: 'The disk said something.', ...extra }); }, [code, extra]);
     await whole(page).click();
     await expect(toast(page)).toHaveText(told);
   }
@@ -488,3 +489,96 @@ for (const count of [2500, 9150]) {
     await shows(8);
   });
 }
+
+// As on a slow disk: the answer comes when the user is somewhere else.
+for (const [slow, name] of [['undo_step', 'the step itself'], ['unseen_files', 'the list'], ['read_document', 'the file']]) {
+  test(`who has gone to another file stays there when a step is taken back late: ${name}`, async ({ app, page }) => {
+    await app.changed('/w', { '/w/a.md': [OLD, NOW], '/w/b.md': ['b\n', 'B\n'], '/w/c.md': ['c\n', 'c\n'], '/w/d.md': ['d\n', 'd\n'] });
+    await app.open('/w/c.md');
+    await app.open('/w/a.md');
+    await page.evaluate(() => { const { workbench } = window.docdazi; return workbench.changes.restoreFile('/w/a.md', 'changed'); });
+    await expect(title(page)).toHaveText('b');
+    // Its file is to be opened again.
+    await page.evaluate(async () => { const { workbench } = window.docdazi; await workbench.closeTab(workbench.tabs.find((tab) => tab.doc.path === '/w/a.md')); });
+    for (const go of slow === 'read_document' ? ['c'] : ['c', 'd']) {
+      await page.evaluate((cmd) => window.docdazi.platform.hold(cmd), slow);
+      await undo(page);
+      const calls = (cmd) => page.evaluate((c) => window.docdazi.platform.state.calls.filter((call) => call.cmd === c).length, cmd);
+      const before = await calls(slow);
+      await expect.poll(() => calls('undo_step')).toBeGreaterThan(0);
+      if (slow === 'read_document') await expect.poll(() => page.evaluate(() => window.docdazi.platform.state.calls.at(-1).cmd)).toBe(slow);
+      expect(before).toBeGreaterThan(0);
+      // One that is open, by its tab, and one that is not.
+      if (go === 'c') await page.evaluate(() => { const { workbench } = window.docdazi; workbench.select(workbench.tabs.find((tab) => tab.doc.path === '/w/c.md')); });
+      else await app.open('/w/d.md');
+      await page.evaluate((cmd) => window.docdazi.platform.resume(cmd), slow);
+      await page.evaluate(() => window.docdazi.workbench.changes.refresh());
+      await page.waitForTimeout(150);
+      await expect(title(page)).toHaveText(go);
+      expect(await app.file('/w/a.md')).toBe(NOW);
+      await app.open('/w/b.md');
+      await page.evaluate(() => window.docdazi.workbench.changes.restoreFile('/w/a.md', 'changed'));
+    }
+    // Who stays is taken to it.
+    await undo(page);
+    await expect(title(page)).toHaveText('a');
+  });
+}
+
+test('who has gone to another file stays there when one is seen or put back late', async ({ app, page }) => {
+  await app.changed('/w', { '/w/a.md': [OLD, NOW], '/w/b.md': ['b\n', 'B\n'], '/w/n.md': [null, 'n\n'], '/w/c.md': ['c\n', 'c\n'] });
+  await app.open('/w/c.md');
+  for (const [path, cmd, press] of [['/w/a.md', 'mark_seen', () => page.keyboard.press(`${mod}+d`)], ['/w/b.md', 'restore_file', () => whole(page).click()], ['/w/n.md', 'restore_file', () => whole(page).click()]]) {
+    await app.open(path);
+    await expect(where(page)).toBeVisible();
+    await page.evaluate((name) => window.docdazi.platform.hold(name), cmd);
+    await press();
+    await expect.poll(() => page.evaluate(() => window.docdazi.platform.state.calls.at(-1).cmd)).toBe(cmd);
+    await app.open('/w/c.md');
+    await page.evaluate((name) => window.docdazi.platform.resume(name), cmd);
+    await expect(page.locator('#changes .change-row', { hasText: path.slice(3) })).toHaveCount(0);
+    await page.waitForTimeout(100);
+    await expect(title(page)).toHaveText('c');
+  }
+});
+
+test('a file that opens late does not take the place of what was gone to since', async ({ app, page }) => {
+  await app.open('/w/a.md', '# A\n');
+  await app.open('/w/b.md', '# B\n', { newTab: true });
+  await page.evaluate(() => { const { platform } = window.docdazi; platform.writeFile('/w/late.md', '# Late\n'); platform.writeFile('/w/later.md', '# Later\n'); platform.hold('read_document'); });
+  const opened = page.evaluate(() => window.docdazi.workbench.openPath('/w/late.md'));
+  await page.locator('.tab', { hasText: 'a' }).first().click();
+  await page.evaluate(() => window.docdazi.platform.resume('read_document'));
+  await opened;
+  await expect(title(page)).toHaveText('a');
+  expect((await app.tabs()).map((tab) => tab.title)).toEqual(['/w/a.md', '/w/b.md', '/w/late.md']);
+  // Of two that were asked for, the last.
+  await page.evaluate(() => { const { workbench } = window.docdazi; return Promise.all([workbench.openPath('/w/late.md'), workbench.openPath('/w/later.md')]); });
+  await expect(title(page)).toHaveText('later');
+});
+
+test('a file that is no text any more offers its earlier versions', async ({ app, page }) => {
+  await app.changed('/w', { '/w/a.md': [OLD, NOW], '/w/x.md': ['x\n', 'x\0'] });
+  const row = page.locator('#changes .change-row', { hasText: 'x.md' });
+  await row.click();
+  await expect(toast(page)).toHaveText('Unable to open x.md. This is not a text file in UTF-8, UTF-16, GBK or GB18030.');
+  await expect(page.locator('#toast button')).toHaveCount(0);
+  await page.evaluate(async () => { await window.docdazi.platform.invoke('keep_version', { path: '/w/x.md', text: 'one\n\ntwo\n' }); });
+  await row.click();
+  await page.locator('#toast button', { hasText: 'Version history…' }).click();
+  await expect(page.locator('#history')).toContainText('x.md');
+  await expect(page.locator('#history .diff-line.same')).toHaveText(['one', '', 'two', '']);
+  await expect(page.locator('#history input')).toHaveCount(0);
+  await page.locator('#history-restore').click();
+  await expect(title(page)).toHaveText('x');
+  expect(await app.file('/w/x.md')).toBe('one\n\ntwo\n');
+  // Something else made it whole while the dialog was open: that stays.
+  await page.evaluate(async () => { const { platform, workbench } = window.docdazi; await workbench.closeTab(workbench.tab); platform.externalWrite('/w/x.md', 'x\0'); });
+  await page.evaluate(() => window.docdazi.workbench.openPath('/w/x.md'));
+  await page.locator('#toast button', { hasText: 'Version history…' }).click();
+  await expect(page.locator('#history-restore')).toBeEnabled();
+  await outside(page, '/w/x.md', 'theirs\n');
+  await page.locator('#history-restore').click();
+  await expect(title(page)).toHaveText('x');
+  expect(await app.file('/w/x.md')).toBe('theirs\n');
+});

@@ -3,19 +3,21 @@
   import { getContext, onMount, untrack } from 'svelte';
   import { t, currentLanguage } from '../i18n.svelte.js';
   import { titleOf } from '../lib/workbench.svelte.js';
+  import { fileName } from '../lib/fileTypes.js';
   import { lineDiff } from '../lib/versions.js';
   import VirtualList from './VirtualList.svelte';
   const wb = getContext('wb');
-  const tab = untrack(() => wb.historyOf);
-  const { path } = tab.doc;
+  const file = untrack(() => wb.historyOf);
+  const { path, tab } = file;
   let dialog = $state();
   /** `{ secret, left, versions }`: nothing is kept of a file with keys; `left` tells why something of it still is. */
   let history = $state.raw(null);
   /** `{ time, text }` of the version looked at. */
   let chosen = $state.raw(null);
   let onlyChanges = $state(true);
-  const lines = $derived(chosen ? lineDiff(chosen.text, tab.doc.text).map((line, id) => ({ ...line, id })) : []);
-  const shown = $derived(onlyChanges ? lines.filter(({ kind }) => kind !== 'same') : lines);
+  // What cannot be read as text has nothing to be compared with.
+  const lines = $derived(chosen ? lineDiff(chosen.text, tab ? tab.doc.text : chosen.text).map((line, id) => ({ ...line, id })) : []);
+  const shown = $derived(tab && onlyChanges ? lines.filter(({ kind }) => kind !== 'same') : lines);
 
   onMount(() => {
     dialog.showModal();
@@ -37,9 +39,9 @@
   }
 
   function restore() {
-    const { text } = chosen;
+    const version = chosen;
     dialog.close();
-    wb.act(wb.restoreVersion(tab, text));
+    wb.act(wb.restoreVersion(file, version));
   }
 </script>
 
@@ -49,8 +51,8 @@
 
 <dialog id="history" bind:this={dialog} onclose={() => { wb.historyOf = null; }}>
   <div class="history-head">
-    <h2>{t('Historial de versiones')}</h2><span class="muted">{titleOf(tab.doc)}</span><span class="spacer"></span>
-    <label><input type="checkbox" bind:checked={onlyChanges}>{t('Solo cambios')}</label>
+    <h2>{t('Historial de versiones')}</h2><span class="muted">{tab ? titleOf(tab.doc) : fileName(path)}</span><span class="spacer"></span>
+    {#if tab}<label><input type="checkbox" bind:checked={onlyChanges}>{t('Solo cambios')}</label>{/if}
   </div>
   {#if history?.versions.length}
     <div class="history-body">

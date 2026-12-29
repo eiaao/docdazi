@@ -158,6 +158,9 @@ export class Workbench {
   returns = $state(0);
   /** The last change of the folder that is watched; they are made in order. */
   #watching = Promise.resolve();
+  /** The last number given by `ask`, and that of what is shown. */
+  #asked = 0;
+  #shown = 0;
   frozen = $state(false);
   ready = $state(false);
   message = $state(null);
@@ -169,7 +172,7 @@ export class Workbench {
   dropTarget = $state.raw(null);
   /** The list on screen: 'files' (quick open), 'text' (search in the folder), 'tabs', or null. */
   picker = $state(null);
-  /** The tab whose earlier versions are shown, or null. */
+  /** The file whose earlier versions are shown, and its tab if it could be opened: `{ path, tab }`, or null. */
   historyOf = $state.raw(null);
   /** A script waiting for a yes or a no: `{ title, folder, text, answer }` (RunDialog.svelte). */
   confirmation = $state.raw(null);
@@ -291,7 +294,17 @@ export class Workbench {
     this.reportLayout();
   }
 
-  select(tab) {
+  /**
+   * A number for each time something is to be shown. What takes a while asks for it when it is started, and shows
+   * nothing once the user has gone to something else (`wentOn`).
+   */
+  ask() { return ++this.#asked; }
+
+  wentOn(asked) { return asked < this.#shown; }
+
+  select(tab, asked = this.ask()) {
+    if (this.wentOn(asked)) { this.reportLayout(); return; }
+    this.#shown = asked;
     const pane = this.paneOf(tab);
     pane.selected = tab;
     this.focusedPane = this.panes.indexOf(pane);
@@ -320,16 +333,16 @@ export class Workbench {
    * Shows a new tab in `pane`, or beside it on `side`, in place of a reusable tab unless a new tab
    * or a position (`before` a tab; null for the end) is asked for.
    */
-  place(tab, { newTab = false, pane = this.pane, side = null, before } = {}) {
+  place(tab, { newTab = false, pane = this.pane, side = null, before, asked } = {}) {
     const target = this.#paneFor(pane, side);
     const current = target.selected;
-    if (!newTab && before === undefined && current && reusable(current)) {
+    if (!newTab && before === undefined && current && reusable(current) && !this.wentOn(asked)) {
       target.tabs[target.tabs.indexOf(current)] = tab;
       this.act(current.doc.close());
     } else {
       this.#insert(tab, target, before);
     }
-    this.select(tab);
+    this.select(tab, asked);
     return tab;
   }
 
@@ -494,14 +507,14 @@ export class Workbench {
    * open (that tab is shown instead) or cannot be opened (the user is told). `restoring`: a file
    * open elsewhere stays there, and nothing comes to the front.
    */
-  async #load(path, tabId, { restoring = false, line = null } = {}) {
+  async #load(path, tabId, { restoring = false, line = null, asked } = {}) {
     const requestId = crypto.randomUUID();
     const claim = await this.invoke('claim_open', { path, windowLabel: this.windowLabel, tabId, requestId });
     if (claim.status === 'owned' && restoring) return null;
     if (claim.status === 'owned') {
       if (claim.windowLabel === this.windowLabel) {
         const tab = this.tabs.find((item) => item.tabId === claim.tabId);
-        if (tab) this.#show(tab, line);
+        if (tab) this.#show(tab, line, asked);
       } else {
         await this.invoke('focus_window', { windowLabel: claim.windowLabel, tabId: claim.tabId, line });
       }
@@ -513,7 +526,8 @@ export class Workbench {
       result = await this.invoke('read_document', { path });
     } catch (error) {
       await this.invoke('cancel_open', { key: claim.key, requestId });
-      this.notify(openError(path, error));
+      const kept = error?.code === 'not-text' && (await this.invoke('file_versions', { path })).versions.length;
+      this.notify(openError(path, error), kept ? { label: t('Historial de versiones…'), run: async () => { this.historyOf = { path, tab: null }; } } : null);
       return null;
     }
     return { requestId, key: claim.key, result };
@@ -527,8 +541,9 @@ export class Workbench {
   }
 
   /** Brings a tab to the front, at `line` when there is one. */
-  #show(tab, line = null) {
-    this.select(tab);
+  #show(tab, line = null, asked = this.ask()) {
+    if (this.wentOn(asked)) return;
+    this.select(tab, asked);
     if (line === null) return;
     const place = { line, exact: true };
     const { view } = this.paneOf(tab);
@@ -536,29 +551,29 @@ export class Workbench {
   }
 
   /** The file of a tab is another one now, or has another name: that one takes its place. */
-  async exchange(tab, path) {
+  async exchange(tab, path, asked) {
     const pane = this.paneOf(tab);
     const { mode } = tab;
     const shown = pane.selected === tab;
     await this.openPath(path, { pane, before: tab, behind: true });
     const other = this.tabs.find((item) => item.doc.path === path);
-    if (other) { other.mode = mode; other.fitMode(); if (shown) this.select(other); }
+    if (other) { other.mode = mode; other.fitMode(); if (shown) this.select(other, asked); }
     await this.closeTab(tab);
   }
 
   /** Every open goes through one chain (see openPaths): close and quit wait for it. */
   openPath(path, options) {
     // The pane it was asked for in, wherever the focus is when the file has been read.
-    const at = { pane: this.pane, ...options };
+    const at = { pane: this.pane, asked: this.ask(), ...options };
     return this.#enqueueOpen(() => this.#openOne(path, at));
   }
 
   /**
    * `dropped`: a file already open in this window moves to where it was dropped, and an image goes
    * into the document. `line`: the line to show, instead of where reading stopped. `behind`: what is
-   * on screen stays there.
+   * on screen stays there, as it does when the user has gone on since this was `asked` for.
    */
-  async #openOne(path, { newTab = false, pane, side, before, dropped = false, line = null, behind = false } = {}) {
+  async #openOne(path, { newTab = false, pane, side, before, dropped = false, line = null, behind = false, asked = this.ask() } = {}) {
     // A tab on its way out still owns its file; only what is left after that can be shown.
     await this.#operationsDone();
     if (await this.invoke('is_dir', { path })) { await this.#openFolder(path); return; }
@@ -571,18 +586,18 @@ export class Workbench {
     if (existing) {
       if (behind) return;
       if (dropped) this.moveTab(existing, { pane, side, before });
-      else this.#show(existing, line);
+      else this.#show(existing, line, asked);
       return;
     }
     const tabId = crypto.randomUUID();
-    const loaded = await this.#load(path, tabId, { line });
+    const loaded = await this.#load(path, tabId, { line, asked });
     if (!loaded) return;
     const tab = this.makeTab({ origin: 'file', ...fieldsOf(loaded.result), path, key: loaded.key, tabId });
     // A log opens at its end.
     const stopped = tab.doc.readOnly ? null : await this.invoke('get_position', { path });
     if (line !== null) tab.goTo = { line, exact: true };
     else if (stopped) tab.goTo = { line: stopped, exact: false };
-    if (behind) { this.#insert(tab, this.#paneFor(pane), before); this.reportLayout(); } else this.place(tab, { newTab, pane, side, before });
+    if (behind) { this.#insert(tab, this.#paneFor(pane), before); this.reportLayout(); } else this.place(tab, { newTab, pane, side, before, asked });
     await this.#install(path, loaded);
   }
 
@@ -592,15 +607,16 @@ export class Workbench {
    */
   openLink(href, { pane = this.pane } = {}) {
     const link = rawURL(href);
+    const asked = this.ask();
     return this.#enqueueOpen(async () => {
       await this.#operationsDone();
       const existing = this.tabs.find((tab) => tab.doc.link === link);
-      if (existing) { this.#show(existing); return; }
+      if (existing) { this.#show(existing, null, asked); return; }
       for (const { windowLabel, snapshot } of await this.invoke('other_windows', { windowLabel: this.windowLabel })) {
         const ref = snapshot.panes.flatMap((item) => item.tabs).find((item) => item.link === link);
         if (ref) { await this.invoke('focus_window', { windowLabel, tabId: ref.tabId }); return; }
       }
-      this.place(this.makeTab({ origin: 'web', link }), { pane });
+      this.place(this.makeTab({ origin: 'web', link }), { pane, asked });
     });
   }
 
@@ -981,7 +997,7 @@ export class Workbench {
 
   // ------------------------------------------------------------ version history
 
-  showHistory(tab) { this.select(tab); this.historyOf = tab; }
+  showHistory(tab) { this.select(tab); this.historyOf = { path: tab.doc.path, tab }; }
 
   /** Says which earlier versions of files with keys could not be deleted. Each is told once, in one window. */
   async tellHistoryLeft() {
@@ -990,7 +1006,13 @@ export class Workbench {
   }
 
   /** Puts an earlier version back and saves it. The text on screen is kept first, so this can be taken back too. */
-  async restoreVersion(tab, text) {
+  async restoreVersion({ path, tab }, { time, text }) {
+    if (!tab) {
+      // Another program may have mended it: then that is what is shown.
+      await this.invoke('restore_version', { path, time }).catch((error) => { if (error?.code !== 'conflict') throw notSaved(error); });
+      await this.openPath(path);
+      return;
+    }
     await this.invoke('keep_version', { path: tab.doc.path, text: tab.doc.text });
     const { view } = this.paneOf(tab);
     if (view.shown !== tab) return;

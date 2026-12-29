@@ -1,9 +1,9 @@
 //! The write services behind the commands, without Tauri: startup with the data directory lock,
 //! file ownership plus disk access, recovery, and the shared store.
 
-use crate::disk::{self, Baseline, Expected, Format, KeyLocks, Known, ReadResult};
+use crate::disk::{self, Baseline, Expected, Format, KeyLocks, Known, LineEnding, ReadResult};
 use crate::error::{AppError, AppResult};
-use crate::history::{History, Version};
+use crate::history::{History, Moment, Version};
 use crate::inbox::Inbox;
 use crate::lifecycle::SessionSink;
 use crate::pathkey;
@@ -264,6 +264,22 @@ impl Services {
         self.write_based(path, text, format, expected, None)
     }
 
+    /// Writes an earlier version over a file that is no text, as a crash in the middle of a save can leave it. Its lines
+    /// end as those of the file. One that can be read is a conflict: it goes back in its tab, where its text is kept.
+    pub fn restore_version(&self, path: &str, time: Moment) -> AppResult<()> {
+        let file = pathkey::resolve(path)?;
+        let there = disk::stat(&file.path)?.ok_or_else(|| AppError::conflict(None))?;
+        match disk::read_document(&file.path, None) {
+            Ok(_) => return Err(AppError::conflict(Some(there))),
+            Err(err) if err.code == "not-text" => {}
+            Err(err) => return Err(err),
+        }
+        let bytes = disk::read_bytes(&file.path).map_err(|e| AppError::io_at(e, path))?;
+        let line_ending = if bytes.windows(2).any(|pair| pair == b"\r\n") { LineEnding::Crlf } else { LineEnding::Lf };
+        self.write_based(path, &self.history.text(&file.key, time)?, line_ending, &Expected::Baseline(there), None)?;
+        Ok(())
+    }
+
     /// `based`: the hash the document was read or saved with last; without it all of the text was made here.
     pub fn write_based(&self, path: &str, text: &str, format: impl Into<Format>, expected: &Expected, based: Option<&str>) -> AppResult<Baseline> {
         let file = pathkey::resolve(path)?;
@@ -376,7 +392,6 @@ impl Services {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::disk::LineEnding;
     use crate::lifecycle::Coordinator;
     use crate::folder::Names;
     use crate::session::{tests::snapshot, Debouncer, WindowLayout, SESSION_DELAY};
@@ -469,6 +484,24 @@ mod tests {
         drop(guard);
         waiting.join().unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "third");
+    }
+
+    /// What a crash in the middle of a save leaves need not be text.
+    #[test]
+    fn a_version_goes_over_a_file_that_is_no_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let services = Services::open(&dir.path().join("data")).unwrap();
+        let path = dir.path().join("a.md");
+        let name = p(&path);
+        services.write_document(&name, "one\ntwo\n", LineEnding::Crlf, &Expected::Absent).unwrap();
+        services.write_document(&name, "new\n", LineEnding::Crlf, &Expected::Any).unwrap();
+        let time = services.versions(&name).unwrap().versions[0].time;
+        // Its text would not be kept.
+        assert_eq!(services.restore_version(&name, time).unwrap_err().code, "conflict");
+        fs::write(&path, b"ne\0\0\r\n\xff").unwrap();
+        assert_eq!(disk::read_document(&path, None).unwrap_err().code, "not-text");
+        services.restore_version(&name, time).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one\r\ntwo\r\n");
     }
 
     // 3.4: a save keeps the text it replaces, once every few minutes; a refused one keeps nothing.

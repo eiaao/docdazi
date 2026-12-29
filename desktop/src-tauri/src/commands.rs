@@ -921,6 +921,12 @@ pub async fn version_text(state: State<'_, AppState>, path: String, time: u64) -
     blocking(&state.services, move |s| s.history.text(&pathkey::resolve(&path)?.key, time)).await
 }
 
+/// Puts an earlier version over a file that cannot be read as text.
+#[tauri::command]
+pub async fn restore_version(state: State<'_, AppState>, path: String, time: u64) -> AppResult<()> {
+    blocking(&state.services, move |s| s.restore_version(&path, time)).await
+}
+
 /// Keeps the text on screen before an earlier version takes its place.
 #[tauri::command]
 pub async fn keep_version(state: State<'_, AppState>, path: String, text: String) -> AppResult<()> {

@@ -526,6 +526,15 @@ export function createMemoryPlatform({ windowLabel = 'doc-memory', files = {}, p
     file_versions({ path }) { return { secret: isSecret(path), left: state.historyLeft, versions: (core.versions.get(path) ?? []).map(({ time }) => ({ time })) }; },
     take_history_left() { const { historyLeft } = state; return historyLeft ? [historyLeft] : []; },
     version_text({ path, time }) { return core.versions.get(path).find((version) => version.time === time).text; },
+    restore_version({ path, time }) {
+      try { this.read_document({ path }); } catch {
+        const { lineEnding } = disk.get(path);
+        put(path, this.version_text({ path, time }), { lineEnding, encoding: 'utf-8' });
+        savedHere(path);
+        return;
+      }
+      throw fail('conflict');
+    },
     keep_version({ path, text }) { if (!isSecret(path)) core.versions.set(path, [{ time: Date.now(), text }, ...(core.versions.get(path) ?? [])]); },
     find_folder({ path }) {
       const folder = normalize(path);

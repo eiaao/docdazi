@@ -39,7 +39,7 @@ export function wholeOf(state, why) {
 }
 
 /** Why something was not put back. Nothing was changed then. */
-function refusal({ code, message }, path) {
+function refusal({ code, message, readOnly }, path) {
   const name = fileName(path);
   if (code === 'conflict') return t('%s acaba de cambiar otra vez, así que no se tocó. Míralo de nuevo.', name);
   if (code === 'already-exists') return t('%s no se tocó: ya hay otro archivo con ese nombre.', name);
@@ -47,7 +47,7 @@ function refusal({ code, message }, path) {
   if (code === 'not-trashed') return t('No se pudo mover %s a la papelera de reciclaje, así que sigue en su sitio.', name);
   if (code === 'in-use') return t('Otro programa está usando %s, así que no se tocó.', name);
   if (code === 'half-written') return halfWritten(message);
-  if (code === 'permission-denied') return t('No se puede escribir en %s. Puede que sea de solo lectura.', name);
+  if (code === 'permission-denied') return readOnly ? t('%s es de solo lectura, así que no se tocó.', name) : t('No tienes permiso para escribir en %s, así que no se tocó.', name);
   if (code === 'not-in-trash') return t('%s ya no está en la papelera de reciclaje.', name);
   if (code === 'unencodable') return t('El texto anterior de %s tiene caracteres que no existen en su codificación, así que no se tocó.', name);
   return `${t('No se pudo cambiar %s', name)}: ${message}`;
@@ -112,9 +112,10 @@ export class Changes {
 
   #tabOf(path) { return this.#wb.tabs.find((tab) => tab.lines.path === path && (tab.doc.path || tab.doc.earlier.gone)); }
 
-  /** Shows a file at its first change, or its last with `end: -1`. One that is gone shows what it was. */
-  async open({ path, state }, { end = 0, line = null } = {}) {
-    if (state === 'deleted') await this.#openGone(path); else await this.#wb.openPath(path);
+  /** Shows a file at its first change, or its last with `end: -1`. One that is gone shows what it was. `asked`: see `Workbench.ask`. */
+  async open({ path, state }, { end = 0, line = null, asked = this.#wb.ask() } = {}) {
+    if (this.#wb.wentOn(asked)) return;
+    if (state === 'deleted') await this.#openGone(path, asked); else await this.#wb.openPath(path, { asked });
     const tab = this.#tabOf(path);
     // Open in another window, or it could not be read: that was said.
     if (!tab || this.#wb.tab !== tab) return;
@@ -126,15 +127,15 @@ export class Changes {
     view.goToChange(line !== null ? Math.max(0, changes.findLastIndex(({ oldStart }) => oldStart <= line)) : end < 0 ? Math.max(0, changes.length - 1) : 0, { next: line !== null });
   }
 
-  async #openGone(path) {
+  async #openGone(path, asked) {
     const open = this.#tabOf(path);
-    if (open) { this.#wb.select(open); return; }
+    if (open) { this.#wb.select(open, asked); return; }
     const { old } = await this.#wb.invoke('compare_seen', { folder: this.#wb.folder.path, path, hash: '', text: null });
-    this.#showEarlier(path, old ?? '', true);
+    if (!this.#wb.wentOn(asked)) this.#showEarlier(path, old ?? '', true, asked);
   }
 
-  #showEarlier(path, text, gone) {
-    this.#wb.place(this.#wb.makeTab({ origin: 'earlier', text, kind: kindOf(path, text), earlier: { path, gone } }));
+  #showEarlier(path, text, gone, asked) {
+    this.#wb.place(this.#wb.makeTab({ origin: 'earlier', text, kind: kindOf(path, text), earlier: { path, gone } }), { asked });
   }
 
   /** The whole earlier text of a file that was written anew. */
@@ -142,6 +143,7 @@ export class Changes {
 
   /** The next change, or the one before; after the last of a file the next file. */
   async step(by) {
+    const asked = this.#wb.ask();
     const { tab } = this.#wb;
     const { lines } = tab;
     if (!this.#wb.prefs.values.lineChanges) await this.#wb.prefs.update({ lineChanges: true });
@@ -151,12 +153,13 @@ export class Changes {
       if (to >= 0 && to < count) { this.#wb.paneOf(tab).view.goToChange(to); return; }
     }
     const next = this.beside(lines.path, by);
-    if (next) await this.open(next, { end: by > 0 ? 0 : -1 });
+    if (next) await this.open(next, { end: by > 0 ? 0 : -1, asked });
     else this.#wb.notify(t(!lines.result ? 'No hay cambios sin ver' : by > 0 ? 'Es el último cambio' : 'Es el primer cambio'));
   }
 
   /** What is on screen of the shown file was seen; on to the next. What another program writes meanwhile stays to be seen. */
   async see(tab = this.#wb.tab) {
+    const asked = this.#wb.ask();
     const { doc, lines } = tab;
     if (tab.mode !== 'read' || !lines.result) return;
     if (doc.path && doc.dirty && (!(await this.#wb.save(tab)) || doc.dirty)) return;
@@ -167,7 +170,7 @@ export class Changes {
     const text = doc.viewer || doc.text.length > KEPT ? null : doc.text;
     await this.#mark([lines.result.state === 'deleted' ? { path, hash: null, text: null } : { path, hash: doc.baseline.hash, text }], path);
     this.#say(this.finished ? t('Ya viste todos los cambios') : t('Visto: %s', fileName(path)));
-    if (next) await this.open(next);
+    if (next) await this.open(next, { asked });
   }
 
   /** All files in the list, as they are listed. */
@@ -206,12 +209,14 @@ export class Changes {
   /** What was just done, with the way back. */
   #say(text) {
     const step = this.steps.at(-1);
-    this.#wb.notify(text, { label: t('Deshacer'), run: () => this.#inTurn(() => this.#takeBack(step)) });
+    this.#wb.notify(text, { label: t('Deshacer'), run: () => this.#inTurn((asked) => this.#takeBack(step, asked)) });
   }
 
+  /** `op` gets what `Workbench.ask` gave when this was called. */
   #inTurn(op) {
     this.#waiting++;
-    const run = this.#turn.then(op).finally(() => { this.#waiting--; });
+    const asked = this.#wb.ask();
+    const run = this.#turn.then(() => op(asked)).finally(() => { this.#waiting--; });
     // The chain only orders the steps; the caller still receives its failure through `run`.
     this.#turn = run.catch(() => {});
     return run;
@@ -221,9 +226,9 @@ export class Changes {
   canRestore(result) { return result.state === 'changed' && !result.why; }
 
   /** Puts a place back, or `row`, one of its rows in a table. */
-  restore(tab, place, row = null) { return this.#inTurn(() => this.#restore(tab, place, row)); }
+  restore(tab, place, row = null) { return this.#inTurn((asked) => this.#restore(tab, place, row, asked)); }
 
-  async #restore(tab, place, row) {
+  async #restore(tab, place, row, asked) {
     const { doc, lines } = tab;
     const { path, result } = lines;
     const change = result?.changes[place];
@@ -244,7 +249,7 @@ export class Changes {
       this.#wb.invoke('restore_place', { folder: this.#wb.folder.path, path, hash, encoding, place: { start, end, oldStart, oldEnd } })), {}));
     if (!restored) return;
     this.#made({ id: restored.step, path, kind: 'place', line: oldStart, editor });
-    if (!lines.result) { await this.#leaveFor(path, t('%s: todo restaurado', fileName(path))); return; }
+    if (!lines.result) { await this.#leaveFor(path, t('%s: todo restaurado', fileName(path)), asked); return; }
     const { changes, rewritten, hash } = lines.result;
     this.files = this.files.map((file) => (file.path === path ? { ...file, hash, count: rewritten ? null : changes.length } : file));
     this.#say(t('Cambio restaurado'));
@@ -257,9 +262,9 @@ export class Changes {
   }
 
   /** Puts a whole file back that is shown as `state`. */
-  restoreFile(path, state) { return this.#inTurn(() => this.#restoreFile(path, state)); }
+  restoreFile(path, state) { return this.#inTurn((asked) => this.#restoreFile(path, state, asked)); }
 
-  async #restoreFile(path, state) {
+  async #restoreFile(path, state, asked) {
     const file = this.of(path);
     const tab = this.#tabOf(path);
     if (!file || tab?.doc.frozen) return;
@@ -273,19 +278,19 @@ export class Changes {
     const restored = await this.#attempt(open, path, () => (open && state !== 'deleted' ? open.doc.rewrite(ask, {}) : ask({ hash: file.hash, encoding: null })));
     if (!restored) return;
     this.#made({ id: restored.step, path, kind: state, editor, to: restored.path });
-    if (state === 'deleted' && tab && !open) await this.#wb.exchange(tab, path);
-    if (state === 'renamed' && open) await this.#wb.exchange(open, restored.path);
+    if (state === 'deleted' && tab && !open) await this.#wb.exchange(tab, path, asked);
+    if (state === 'renamed' && open) await this.#wb.exchange(open, restored.path, asked);
     const done = { new: t('%s está en la papelera de reciclaje', name), deleted: t('%s: recuperado', name), renamed: t('%s vuelve a llamarse %s', name, fileName(restored.path ?? '')) }[state] ?? t('%s: restaurado', name);
-    await this.#leaveFor(path, done);
+    await this.#leaveFor(path, done, asked);
     if (state === 'new' && open) await this.#wb.closeTab(open);
   }
 
   /** Off the list, and on to the next file. */
-  async #leaveFor(path, text) {
+  async #leaveFor(path, text, asked) {
     const next = this.beside(path);
     this.#leave([path]);
     this.#say(text);
-    if (next) await this.open(next);
+    if (next) await this.open(next, { asked });
   }
 
   /** What went wrong is said, and the page follows what the file is now. Null then, or when the user decides first what becomes of what was typed. */
@@ -315,15 +320,17 @@ export class Changes {
 
   /** Takes back what was done last: a step, or something typed in the document on screen. */
   undo() {
-    return this.#inTurn(async () => {
+    const { doc } = this.#wb;
+    return this.#inTurn(async (asked) => {
       const step = this.steps.at(-1);
-      const typed = this.#wb.doc.typed.at(-1);
-      if (step && !(typed > step.at)) await this.#takeBack(step);
-      else if (typed !== undefined) this.#wb.view.format('undo');
+      const wentOn = this.#wb.wentOn(asked);
+      const typed = (wentOn ? doc : this.#wb.doc).typed.at(-1);
+      if (step && !(typed > step.at)) await this.#takeBack(step, asked);
+      else if (typed !== undefined && !wentOn) this.#wb.view.format('undo');
     });
   }
 
-  async #takeBack(step) {
+  async #takeBack(step, asked) {
     if (!this.steps.includes(step)) return;
     const { path, kind, line } = step;
     const file = step.to ?? path;
@@ -346,11 +353,11 @@ export class Changes {
     const there = undone.path ?? path;
     // The file is gone again, or has the other name again.
     if (kind === 'deleted' && tab) await this.#wb.closeTab(tab);
-    if (kind === 'renamed' && tab) await this.#wb.exchange(tab, there);
+    if (kind === 'renamed' && tab) await this.#wb.exchange(tab, there, asked);
     await this.refresh();
     const back = there && this.of(there);
     if (!back) return;
-    await this.open(back, { line });
+    await this.open(back, { line, asked });
     const again = this.#tabOf(there);
     if (kind === 'new' && again && step.editor) this.#wb.paneOf(again).view?.resume(again, step.editor);
   }

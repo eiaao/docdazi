@@ -178,6 +178,7 @@ pub fn run() {
             commands::add_image,
             commands::file_versions,
             commands::version_text,
+            commands::restore_version,
             commands::keep_version,
             commands::take_history_left,
             commands::is_dir,
