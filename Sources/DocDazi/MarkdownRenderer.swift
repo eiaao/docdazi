@@ -14,12 +14,16 @@ struct OutlineItem: Identifiable, Equatable {
 
 struct RenderedDocument {
     let text: NSAttributedString
-    let outline: [OutlineItem]
+    var outline: [OutlineItem]
     /// The text it was rendered from, as the file has it. The source moves on while you type; the render catches up later.
     var source = ""
     /// One entry per rendered block, in source order: where it is in the Markdown source and in the rendered text.
     var blocks: [RenderedBlock] = []
     var remoteImages: [URL] = []
+    /// Where each of the outermost blocks of a Markdown document begins: its line in the source, and its place in the
+    /// rendered text. Not for those inside of HTML that spans blocks.
+    struct Top { let source: Int, rendered: Int }
+    var tops: [Top] = []
 
     func renderedOffset(forSource offset: Int) -> Int {
         guard var best = blocks.first else { return 0 }
@@ -162,11 +166,7 @@ final class MarkdownRenderer {
     }
 
     func render(_ text: String) -> RenderedDocument {
-        output = NSMutableAttributedString()
-        outline = []; blocks = []; remote = []; decorations = []; html = []; htmlTables = []
-        hiddenDepth = 0; linkDepth = 0; listDepth = 0; capturing = 0; slugs = [:]; pictureSource = nil
-        source = text as NSString
-        map = SourceMap(text)
+        begin(text)
         var parseText = text
         if let front = GFM.frontMatter(in: text) {
             parseText = front.masked
@@ -176,11 +176,35 @@ final class MarkdownRenderer {
             let length = (text.components(separatedBy: "\n").prefix(lines).joined(separator: "\n") as NSString).length
             blocks.append(RenderedBlock(source: NSRange(location: 0, length: length), rendered: NSRange(location: 0, length: output.length)))
         }
+        return render(parsing: parseText, of: text)
+    }
+
+    /// Some blocks out of a document: a line of dashes in front begins no front matter.
+    func part(_ text: String) -> RenderedDocument {
+        begin(text)
+        return render(parsing: text, of: text)
+    }
+
+    private func begin(_ text: String) {
+        output = NSMutableAttributedString()
+        outline = []; blocks = []; remote = []; decorations = []; html = []; htmlTables = []
+        hiddenDepth = 0; linkDepth = 0; listDepth = 0; capturing = 0; slugs = [:]; pictureSource = nil
+        source = text as NSString
+        map = SourceMap(text)
+    }
+
+    private func render(parsing parseText: String, of text: String) -> RenderedDocument {
         let document = Document(parsing: parseText, options: [.disableSmartOpts])
         SyntaxHighlighter.prepare(document.children.compactMap { ($0 as? CodeBlock).map { (code: $0.shownCode, language: $0.shownLanguage) } })
-        for child in document.children { block(child, Context()) }
+        var tops: [RenderedDocument.Top] = []
+        for child in document.children {
+            if html.isEmpty, let range = map.range(child.range) {
+                tops.append(.init(source: source.lineRange(for: NSRange(location: range.location, length: 0)).location, rendered: output.length))
+            }
+            block(child, Context())
+        }
         while !html.isEmpty { closeHTMLFrame(Context()) }
-        return RenderedDocument(text: output.copy() as! NSAttributedString, outline: outline, source: text, blocks: blocks, remoteImages: remote)
+        return RenderedDocument(text: output.copy() as! NSAttributedString, outline: outline, source: text, blocks: blocks, remoteImages: remote, tops: tops)
     }
 
     /// A file that is not Markdown, shown as it is: code in a highlighted block, text and logs as written.
@@ -299,11 +323,19 @@ final class MarkdownRenderer {
         guard capturing == 0 else { return }
         let clean = title.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
-        let base = GFM.slug(clean)
-        let count = slugs[base, default: 0]
+        outline.append(OutlineItem(id: outline.count, title: clean, level: level, range: range, source: source, anchor: anchor(clean)))
+    }
+
+    /// Headings of the same words are told apart by a number.
+    private func anchor(_ title: String) -> String {
+        let base = GFM.slug(title), count = slugs[base, default: 0]
         slugs[base] = count + 1
-        outline.append(OutlineItem(id: outline.count, title: clean, level: level, range: range, source: source,
-                                   anchor: count == 0 ? base : "\(base)-\(count)"))
+        return count == 0 ? base : "\(base)-\(count)"
+    }
+
+    func numbered(_ headings: [OutlineItem]) -> [OutlineItem] {
+        slugs = [:]
+        return headings.enumerated().map { OutlineItem(id: $0, title: $1.title, level: $1.level, range: $1.range, source: $1.source, anchor: anchor($1.title)) }
     }
 
     private func localized(_ key: String) -> String { ReaderLanguage.text(key, language: language) }
