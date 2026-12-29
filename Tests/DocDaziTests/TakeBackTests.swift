@@ -372,7 +372,19 @@ final class TakeBackTests: XCTestCase {
         changes.putBack(file)
         XCTAssertEqual(try text("new.md"), "and more\n")
         XCTAssertFalse(bench.undoManager.canUndo)
+        XCTAssertEqual(trashed, [], "it was not even moved")
         XCTAssertEqual(bench.notice?.text, said("El archivo acaba de cambiar otra vez, así que no se ha tocado. Vuelve a mirarlo."))
+    }
+
+    /// Written to in the very moment it is moved.
+    func testANewFileThatWentOnMeanwhileComesOutOfTheTrash() async throws {
+        try await open(["a.md": "a\n"], ["new.md": "new\n"])
+        let toTrash = changes.toTrash
+        changes.toTrash = { url in try Data("and more\n".utf8).write(to: url); return try toTrash(url) }
+        changes.putBack(try XCTUnwrap(changes.files.first))
+        XCTAssertEqual(trashed.count, 1)
+        XCTAssertEqual(try text("new.md"), "and more\n")
+        XCTAssertFalse(bench.undoManager.canUndo)
     }
 
     func testWhereThereIsNoTrashAFileIsNotDeleted() async throws {
