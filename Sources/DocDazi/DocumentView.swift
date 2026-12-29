@@ -490,10 +490,11 @@ final class DocumentController: NSObject, NSTextViewDelegate, DocumentEditing {
 
     /// The place gone to last. While the source is beside the page only that is worked on.
     private func showHere() {
-        let page = reader.pageChanges
-        reader.here = store.changeAt.flatMap { page.group(of: $0)?.range }
+        let page = reader.pageChanges, spot = store.changeAt.flatMap(page.spot(of:))
+        // Of a table the row that would go back, not all that changed beside it.
+        reader.here = store.changeAt.flatMap { place in page.spots.count { $0.place == place } > 1 ? spot?.range : page.group(of: place)?.range }
         let isShown = store.mode == .read
-        reader.back.show(isShown ? page.spots : [], here: isShown ? store.changeAt.flatMap(page.spot(of:)) : nil)
+        reader.back.show(isShown ? page.spots : [], here: isShown ? spot : nil)
     }
 
     private func mark(_ page: PageChanges) {

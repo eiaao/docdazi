@@ -17,7 +17,7 @@ enum WholeFile {
 
     var label: String {
         switch self {
-        case .restore: "Restaurar todo el archivo"
+        case .restore: "Restaurar archivo"
         case .recreate: "Recuperar este archivo"
         case .remove: "Eliminar este archivo"
         case .rename: "Volver al nombre anterior"

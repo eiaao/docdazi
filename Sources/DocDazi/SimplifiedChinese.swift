@@ -229,7 +229,7 @@ extension ReaderLanguage {
         "Restaurar": "还原",
         "Restaurar este cambio": "还原这一处",
         "Deja este lugar como estaba": "把这一处改回原来的样子",
-        "Restaurar todo el archivo": "还原整个文件",
+        "Restaurar archivo": "还原整个文件",
         "Recuperar este archivo": "恢复这个文件",
         "Eliminar este archivo": "删除这个文件",
         "Volver al nombre anterior": "改回原名",

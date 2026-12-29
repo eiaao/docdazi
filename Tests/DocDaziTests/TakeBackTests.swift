@@ -448,6 +448,34 @@ final class TakeBackTests: XCTestCase {
         XCTAssertEqual(other.changes.files.first?.count, 3)
     }
 
+    /// A remark stays with its words when a place above goes back, and with its file when that has its name back.
+    func testRemarksStayWhereTheyBelong() async throws {
+        let old = "gone one\n\ngone two\n\nabout this\n"
+        try await open(["note.md": old, "name.md": "# Named\n\nsome words that stay\n"], ["note.md": "about this\n", "name.md": nil, "named.md": "# Named\n\nsome words that stay\n"], show: "note.md")
+        let helper = SeenHelper.shared
+        func remark(_ path: String, _ words: String) async throws -> Int {
+            let text = try self.text(path), page = try XCTUnwrap(PageLines(MarkdownRenderer().render(text), .markdown))
+            try await helper.beginNote(at(path).standardizedFileURL.path, text, try XCTUnwrap(page.place(of: (page.page.text.string as NSString).range(of: words))))
+            return try await helper.addNote("why?").id
+        }
+        func line(_ id: Int, _ path: String) async throws -> Int? { try await helper.locateNotes(at(path).standardizedFileURL.path, in: try text(path))[id]?.start }
+        let first = try await remark("note.md", "about this"), second = try await remark("named.md", "some words")
+        try putBack()
+        var there = try await line(first, "note.md")
+        XCTAssertEqual(there, 4)
+        undo()
+        there = try await line(first, "note.md")
+        XCTAssertEqual(there, 0)
+        try await pass()
+        changes.putBack(try XCTUnwrap(changes.files.first { $0.url.lastPathComponent == "named.md" }))
+        there = try await line(second, "name.md")
+        XCTAssertEqual(there, 2)
+        undo()
+        there = try await line(second, "named.md")
+        XCTAssertEqual(there, 2)
+        for id in [first, second] { _ = try await helper.removeNote(id) }
+    }
+
     /// Only the file concerned is written, and beside the app's own data nothing else comes or goes.
     func testNothingElseIsWritten() async throws {
         var old = ["note.md": Self.three.old]

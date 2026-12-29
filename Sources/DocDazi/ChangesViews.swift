@@ -152,6 +152,11 @@ struct ChangeBar: View {
                     text(result)
                     HStack(spacing: 6) { buttons(result, labels: false) }
                 }
+                VStack(alignment: .leading, spacing: 6) {
+                    text(result)
+                    HStack(spacing: 6) { steps(result, labels: false) }
+                    HStack(spacing: 6) { ends(result) }
+                }
             }
             .buttonStyle(ChangeButtonStyle())
             .padding(.horizontal, 14).padding(.vertical, 6)
@@ -166,6 +171,12 @@ struct ChangeBar: View {
     }
 
     @ViewBuilder private func buttons(_ result: LineResult, labels: Bool) -> some View {
+        steps(result, labels: labels)
+        Spacer(minLength: 0)
+        ends(result)
+    }
+
+    @ViewBuilder private func steps(_ result: LineResult, labels: Bool) -> some View {
         if count > 0 {
             button("chevron.up", store.t("Anterior"), labels, tip: store.t("Cambio anterior") + " · ⌃⌘↑") { await changes.step(-1) }
                 .disabled((store.changeAt ?? 0) == 0 && next == nil)
@@ -195,7 +206,10 @@ struct ChangeBar: View {
                 .accessibilityAddTraits(store.showsOriginals ? .isSelected : [])
                 .tip(store.t("Muestra u oculta el texto anterior de todos los cambios"))
         }
-        Spacer(minLength: 0)
+    }
+
+    /// What is done with the file as a whole.
+    @ViewBuilder private func ends(_ result: LineResult) -> some View {
         if let file = changes.of(Changes.subject(of: store)), let whole = WholeFile(result.state, result.why) {
             Button(store.t(whole.label)) { changes.putBack(file) }.fixedSize()
         }

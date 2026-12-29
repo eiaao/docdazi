@@ -256,7 +256,7 @@ enum ReaderLanguage {
         "Restaurar": "Restore",
         "Restaurar este cambio": "Restore this change",
         "Deja este lugar como estaba": "Puts this place back as it was",
-        "Restaurar todo el archivo": "Restore whole file",
+        "Restaurar archivo": "Restore whole file",
         "Recuperar este archivo": "Bring this file back",
         "Eliminar este archivo": "Delete this file",
         "Volver al nombre anterior": "Undo the renaming",
