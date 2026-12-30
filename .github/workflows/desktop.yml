@@ -6,6 +6,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      trial:
+        description: Only build, sign and notarize the macOS disk image. No Windows, no draft release.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,8 +33,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PUSHED_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          TRIAL: ${{ inputs.trial }}
         run: |
           VERSION=$(./scripts/release-version.py ${PUSHED_TAG:+"$PUSHED_TAG"})
+          # A trial releases nothing, so the version may be public already.
+          if [ "$TRIAL" = true ]; then echo "version=$VERSION" >> "$GITHUB_OUTPUT"; exit; fi
           export TAG="v$VERSION"
           # An annotated tag lists its commit last.
           TAGGED=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)
@@ -54,19 +62,67 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+      - run: ./scripts/test-signing.sh
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: ./scripts/build-helper.sh
       - run: swift test
-      - run: ./scripts/build-dmg.sh
+      - run: ./scripts/build-app.sh
+      # An artifact does not keep which files can be run; an archive does.
+      - run: tar -C dist.noindex -cf DocDazi.app.tar DocDazi.app
       - uses: actions/upload-artifact@v7
+        with:
+          name: macos-unsigned
+          path: DocDazi.app.tar
+          if-no-files-found: error
+
+  # The only job that sees the Apple certificate and the notary key. It builds nothing, so that code of others never
+  # runs beside them. The environment lets only main and v* tags in; see desktop/ROADMAP.md.
+  macos-sign:
+    needs: macos
+    runs-on: macos-26
+    timeout-minutes: 75
+    environment: release
+    env:
+      DOCDAZI_TEAM_ID: RY3KT7LYMP
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: macos-unsigned
+          path: dist.noindex
+      - run: tar -C dist.noindex -xf dist.noindex/DocDazi.app.tar
+      - name: Import the certificate
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+        run: ./scripts/import-signing.sh
+      - name: Sign and notarize the app and the disk image
+        env:
+          DOCDAZI_SKIP_BUILD: 1
+          ASC_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER }}
+        run: ./scripts/notarize-app.sh
+      - name: Delete the certificate and the key
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/signing.keychain-db" ]; then security delete-keychain "$RUNNER_TEMP/signing.keychain-db"; fi
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary.p8"
+      # Before the check, so that a disk image that fails it can be looked at. No draft is made then.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: macos
           path: dist.noindex/*.dmg
           if-no-files-found: error
+      - run: ./scripts/check-dmg.sh dist.noindex/*.dmg "$DOCDAZI_TEAM_ID"
 
   windows:
     needs: version
-    if: needs.version.outputs.public == ''
+    if: needs.version.outputs.public == '' && !inputs.trial
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -107,7 +163,7 @@ jobs:
           path: desktop/installers/*
           if-no-files-found: error
 
-  # The only job that sees the signing key, in the one step that signs.
+  # The only job that sees the key for updates on Windows, in the one step that signs.
   sign:
     needs: [version, windows]
     runs-on: ubuntu-latest
@@ -169,7 +225,8 @@ jobs:
 
   # Runs only when everything above succeeded. The one job that may write to the repository.
   draft:
-    needs: [version, macos, sign, update]
+    needs: [version, macos-sign, sign, update]
+    if: ${{ !inputs.trial }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -178,6 +235,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          pattern: '{macos,windows,signatures}'
           path: installers
           merge-multiple: true
       - run: sha256sum -- * | tee SHA256SUMS.txt

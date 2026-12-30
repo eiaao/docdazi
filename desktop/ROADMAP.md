@@ -324,6 +324,8 @@ macOS 和 Windows 的安装包由 `.github/workflows/desktop.yml` 从同一个�
 
 重复运行会用新草稿替换旧草稿，在网页上改过的说明不保留，要改就改 `.github/release-notes.md`。已公开的版本不会被改动，要重新发布就提高版本号。直接推送 `v*` 标签也会构建，标签必须与版本号一致。
 
+发布说明写的是已签名的版本。第一个签名的 macOS 版公开后，把两份 README 里 macOS 首次打开的说明一并改掉；在那之前能下载到的 0.1.0 仍是未签名的。
+
 macOS 任务若显示 “not acquired by Runner”，是 GitHub 当时没有空闲的 macOS 机器，与代码无关，点 Re-run failed jobs 即可，用的仍是同一个提交。
 
 0.1.0 不提供 Linux 包，等在真实桌面上测过再加进发布流程。代码和 Tauri 配置都保留，在 Linux 上用 `npx tauri build` 仍可自行构建。
@@ -335,8 +337,34 @@ macOS 任务若显示 “not acquired by Runner”，是 GitHub 当时没有空�
 - 私钥和密码在 GitHub 机密 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 里，仓库所有者另存一份。丢失后，已安装的旧版本无法再自动更新。
 - 只有发布工作流的 `sign` 任务用到私钥，平时构建不需要。安装包就是更新包，签名后得到 `.sig`；`scripts/update-manifest.mjs` 先用应用里的公钥验证签名，再写出 `latest.json`。
 - `update` 任务装一个 0.0.1，让它自己更新到即将发布的安装包，并确认改过的安装包和改过的版本号会被拒绝。
-- macOS 的应用内更新需要 Developer ID 签名，目前只能手动下载。
+- macOS 的应用内更新不用这把密钥：`Updater.swift` 只装同一团队签名并经过公证的版本。0.1.0 没有团队签名，不会自己安装，要手动换一次；以后的版本可以在应用里更新。
 
+### macOS 的签名和公证
+
+`macos` 任务测试并构建，`macos-sign` 任务签名、公证、检查。后者不编译任何东西，免得别人的代码和证书待在同一台机器上。缺任何一项、Apple 没有给出 Accepted、或者 `scripts/check-dmg.sh` 有一项不对，都会停下，不会有草稿，也不会换成未签名的包。
+
+1. `scripts/sign-app.sh` 由里到外签：命令行工具、Quick Look 扩展（保留它的 entitlements）、应用。都开 Hardened Runtime，带时间戳。
+2. `scripts/notarize-app.sh` 公证应用并贴票据，再做磁盘映像，签名、公证、贴票据。校验和在这之后才算。
+3. `scripts/check-dmg.sh <磁盘映像> RY3KT7LYMP` 检查成品，下载后在本机也能跑。
+
+密钥在 `release` 环境里，不放仓库级的机密。环境只允许 `main` 分支和 `v*` 标签，PR 和别的分支拿不到。不要在 `pull_request_target`、`workflow_run`、`issue_comment` 触发的工作流里用这个环境：它们由外人触发，却按 `main` 算。
+
+| 机密 | 内容 |
+| --- | --- |
+| `MACOS_CERTIFICATE` | Developer ID Application 证书和私钥，`.p12` 的 base64 |
+| `MACOS_CERTIFICATE_PASSWORD` | 上面那个文件的密码 |
+| `MACOS_NOTARY_KEY` | App Store Connect 团队密钥（Developer 权限），`.p8` 的 base64 |
+| `MACOS_NOTARY_KEY_ID`、`MACOS_NOTARY_ISSUER` | 这把密钥的编号和 Issuer ID |
+
+证书 2028-01-28 到期。换证书要用同一团队（`RY3KT7LYMP`），否则已安装的版本会拒绝更新。
+
+只想验证签名和公证，不发布：运行工作流时勾选 `trial`。它只做 macOS 这一半，不看版本是否已公开，不建草稿，成品在那次运行的 `macos` 产物里。
+
+```bash
+gh workflow run desktop.yml -R eiaao/docdazi --ref main -f trial=true
+```
+
+`macos-sign` 失败要重跑时，先在日志里找提交编号，用 `xcrun notarytool info <编号>` 看它是不是已经通过，免得重复提交。
 ## 第 4 期：更多文件类型和编码
 
 参考 `Viewers.swift`、`Notebook.swift`、`TextDetection.swift`、`MoreFileTypesTests.swift`。

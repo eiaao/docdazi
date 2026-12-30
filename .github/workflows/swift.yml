@@ -12,6 +12,7 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - run: ./scripts/test-signing.sh
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: ./scripts/build-helper.sh
       - run: cargo test --locked --no-default-features --test serve
